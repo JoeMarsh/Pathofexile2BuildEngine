@@ -167,6 +167,46 @@ def test_a_second_skill_can_be_left_out(gd):  # noqa: F811
         g["gems"][0]["name"] for g in found[0][1]["skills"]]
 
 
+def _fake_tuner(monkeypatch, gd, **fakes):
+    """`tune_entry` without a calculator. Every full pricing gives 50 points unless `reprice_entry` is given."""
+    ev = NS(ok=True, stats=BuildStats.from_dict({}))
+    done = dict(fitness=50., hc_stress_passed=False)
+    b = NS(tier=NS(max_divines=150., is_ssf=False), gem=None, asc=NS(name="Titan"), spec={}, encounter=None, report=None, mult=1.,
+           evaluation=ev, sim=NS(to_dict=dict))
+    fight = NS(granted=None, simulate=lambda **k: NS(combined_sim_score=50., hc_stress=None))
+    for name, fake in {**dict(
+            restore_priced_build=lambda *a: b, reprice_entry=lambda *a, **k: (done, None), scored_evaluation=lambda ev, *a: (ev, 1.),
+            shifted=lambda *a: fight, _entry_with=lambda *a: entry(TRAP), _wither_aura=lambda *a: None, _choice_edits=lambda *a: [],
+            _affix_edits=lambda *a: [], _anoint_edits=lambda *a: [], _tree_edits=lambda *a: [], _support_edits=lambda *a: [],
+            _spare_skills=lambda *a: []), **fakes}.items():
+        monkeypatch.setattr(tune_search, name, fake)
+    return tune_search.tune_entry(NS(evaluate_spec=lambda s: ev), gd, None, entry(TRAP).to_dict(), seed=1, boss_runs=1, map_runs=1)[1]["rounds"]
+
+
+def test_a_support_that_the_estimate_overrates_is_priced_once(gd, monkeypatch):  # noqa: F811
+    """Rage is not paid in the estimate. The same support in another slot would mislead it again."""
+    fitness, calls = iter([50., 45., 45., 45.]), iter(range(10 ** 6))
+    rounds = _fake_tuner(
+        monkeypatch, gd, reprice_entry=lambda *a, **k: (dict(fitness=next(fitness), hc_stress_passed=False), None),
+        score_evaluation=lambda *a, **k: NS(feasible=True, overall=50. + next(calls), violations=[]),
+        _support_edits=lambda *a: [(1., "support", f"{old} > Rageforged II", {}, 0.) for old in ("Heft", "Heavy Swing")])
+    priced = [r["steps"] for r in rounds if r.get("status")]
+    assert priced == [["support Heft > Rageforged II"]] or priced == [["support Heavy Swing > Rageforged II"]]
+
+
+@pytest.mark.parametrize("violation, tuned", [("Chaos Res {}% < 60%", True), ("Ele Max Hit {} (eff 8159) < 8250", False)])
+def test_a_build_that_misses_a_target_can_be_tuned(gd, monkeypatch, violation, tuned):  # noqa: F811
+    """The build has 58% Chaos Resistance. An edit that misses the same target counts, one that misses another does not."""
+    calls = iter(range(10 ** 6))
+
+    def score(*a, **k):
+        first = next(calls) == 0
+        return NS(feasible=False, overall=50. if first else 60., violations=["Chaos Res 58% < 60%"] if first else [violation.format(55)])
+
+    row = _fake_tuner(monkeypatch, gd, score_evaluation=score, _choice_edits=lambda *a: [("another choice", {})])[0]
+    assert (row["family"], row["tried"], row["steps"]) == ("ascendancy", 1, ["another choice"] if tuned else [])
+
+
 def test_a_tuning_try_returns_an_exact_and_never_worse_build(gd, econ, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tune_search, "PER_KIND", {"affix": 3, "anoint": 1, "tree": 2, "support": 1})
     monkeypatch.setattr(trainer, "FINALS_PROMOTION_TRIALS", {"boss": 40, "map": 28})
@@ -200,3 +240,18 @@ def test_a_burning_build_with_spare_spirit_tries_the_withering_aura(gd):  # noqa
     out = tune_search._entry_with(gd, e, trial, e.ascendancy_name, 0.0, spec)
     assert out.spirit_gems == [*e.spirit_gems, "Withering Presence"]
     assert len(trainer.saved_priced_spec(out)["skills"]) == len(spec["skills"]) + 1
+
+
+def test_the_choices_of_an_ascendancy_are_tried(gd):  # noqa: F811
+    """99% of Master at Arms Eviscerate players take Defensive Styles. Ours kept Lessons in War, which gave them nothing."""
+    path = [34463, 50042, 18262, 45394, 30726, 27144, 34566, 1718, 42459, 635]
+    spec = {"nodes": path, "attributeChoices": {"30726": 49529, "635": 19007}, "weaponSets": {}, "skills": []}
+    edits = dict(tune_search._choice_edits(gd, "Master at Arms", spec, set()))
+    assert {f"Lessons in War > Defensive Styles: {o}" for o in ("Restraint", "Abundance", "Bait and Switch")} <= set(edits)
+    trial = edits["Lessons in War > Defensive Styles: Abundance"]
+    assert 57008 in trial["nodes"] and 635 not in trial["nodes"] and "635" not in trial["attributeChoices"]
+    assert 49874 in edits["Vaal Artefacts > Karui Artefacts"]["nodes"]
+    assert any(n.startswith("Formative Years >") for n in edits)
+    granted = dict(spec, skills=[{"gems": [{"name": "Blood of the Arena"}]}])
+    assert not any(n.startswith("Formative Years >") for n in dict(tune_search._choice_edits(gd, "Master at Arms", granted, set())))
+    assert spec["nodes"] == path

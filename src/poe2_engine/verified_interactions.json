@@ -399,7 +399,7 @@
         "validation": "Client set 427 gives active_skill_required_number_of_combo_stacks 4, bell_hit_limit 10, base_skill_effect_duration 6000 and base_number_of_tempest_bells_allowed 3 at level 20. Set 429 gives bell_shockwave_cooldown_ms 300 and a 2.6 m radius. The placement cooldown is 500 ms. Set 427 and MoltenForgeFallPlayer set 430 carry cannot_damage_bell_or_anvil."
       },
       "verification_questions": [
-        "Does one strike trigger every bell in range, and do all shockwaves hit the same target?",
+        "How many shockwaves of three bells that ring together hit one boss?",
         "Does a strike that misses the enemy but hits the bell still trigger the shockwave?",
         "Can the Tempest Bell shockwave (set 429) itself damage an anvil?"
       ],
@@ -515,7 +515,7 @@
         "shockwave_rate": {
           "kind": "frequency",
           "state": "supported",
-          "scope": "At most one shockwave per 300 ms per bell and ten per bell.",
+          "scope": "At most one shockwave every 300 ms and ten for each bell. Each needs a hit after the cooldown, so five attacks a second give 2.5 and not 3.33.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -538,23 +538,49 @@
         "multi_bell_overlap": {
           "kind": "benefit",
           "state": "unresolved",
-          "scope": "Whether one strike triggers several bells and whether their shockwaves all hit one target.",
-          "evidence": [],
+          "scope": "How many shockwaves of several bells hit one boss. Three bells ring in the same moment.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=cCWydUAGcKg",
+              "conditions": "17.43, 17.73 and 18.10 s, one boss: three bells ring in the same frame. The damage counter jumps by 12,500 to 22,700, the hits of the player included"
+            }
+          ],
           "next": "EV1 question. Count shockwaves on a single boss with one and three bells in continuous footage."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, stat sets 427 to 429",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=cCWydUAGcKg 13 to 19 s"
+        ],
+        "checked_by": "Two auditors, the second one from the sources on 23 December 2026. The integrator checked the deciding claims in the code and the client text.",
+        "refutation": "Tried: bells that ring one after another, a cooldown that all bells share, shockwaves that ring other bells. The film shows several at once and the client rules out the last. One bell stays the paid count. Heralds and Warcries no longer count as strikes on it.",
+        "score_effect": "-0.2 to 0.9 points on the five best builds.",
+        "overturned_by": "A film in which a ringing bell next to the boss does not hurt it, or a patch that changes the cooldown or the limit.",
+        "rate": {
+          "value": 1,
+          "unit": "bell paid, ten shockwaves for each four combo hits",
+          "basis": "The lowest possible count"
         }
       }
     },
     {
       "id": "molten_forge_anvil_strike",
       "coverage": {
-        "priority": 2,
-        "next": "Compare Ice Strike and a non-strike projectile on the anvil in footage. Measure ignite uptime and Forged in Flame stacks before pricing either.",
+        "priority": 3,
+        "next": "Find a film of the anvil. No build of today strikes it.",
         "systems": {
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "The shared resolver rejects any consumer carrying cannot_damage_bell_or_anvil, also when the rule is named directly. Eligible strikes keep the 300 ms cooldown and six-hit cap. Contact, ignition and Forged in Flame are not priced.",
-            "test": "tests/test_bell_forge_exclusions.py::test_forbidden_directions_earn_zero_however_profitable"
+            "note": "Pays nothing while the rule is unverified. A Herald, a Warcry or a skill without a use of its own never strikes, also when the rule is open.",
+            "test": "tests/test_bell_forge_exclusions.py::test_a_herald_or_warcry_strikes_nothing"
           },
           "pob2": {
             "state": "partial",
@@ -562,8 +588,8 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "The paid boss cycle rejects Tempest Bell on an anvil at any damage and keeps the denial trace. Ice Strike keeps bounded credit. Full trainer scoring on a Forge finalist is not replayed yet.",
-            "test": "tests/test_bell_forge_exclusions.py::test_paid_cycle_rejects_both_directions_at_any_damage"
+            "note": "Pays nothing while the rule is unverified. A Herald, a Warcry or a skill without a use of its own never strikes, also when the rule is open.",
+            "test": "tests/test_bell_forge_exclusions.py::test_a_herald_or_warcry_strikes_nothing"
           },
           "combat_lab": {
             "state": "missing",
@@ -590,9 +616,14 @@
             "note": "Partner screening uses the shared resolver and no longer pairs Molten Forge with Tempest Bell. Reprice and import round trip are unassessed.",
             "test": "tests/test_bell_forge_exclusions.py::test_selection_paths_do_not_pair_bell_with_forge"
           }
+        },
+        "parked": {
+          "effect": "1.3 to 3.6 points on three builds, all of them paid by mistake. No saved build strikes the anvil.",
+          "measured_on": "The best builds with Molten Forge under rules v3.20, 23 December 2026",
+          "returns_when": "A build with Molten Forge and a Strike enters a top 20, or a film shows the anvil in use."
         }
       },
-      "status": "verified",
+      "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
         "name": "Molten Forge",
@@ -600,10 +631,10 @@
       },
       "consumer": {
         "kind": "tag",
-        "name": "strike|attack",
+        "name": "strike",
         "primitive": "per_target_aoe_payoff"
       },
-      "summary": "Striking a Molten Forge Anvil triggers a 2.4m AoE shockwave bounded by anvil_hit_limit (6) and anvil_shockwave_cooldown_ms (300ms), gaining +50% phys as fire when ignited and granting Forged in Flame stacks.",
+      "summary": "A Strike on the anvil of Molten Forge sends out a shockwave, at most one every 0.3 seconds and six for each anvil. Nothing is paid. The payment went to Heralds, which never strike anything, and no film of patch 1.0 shows how often a player strikes the anvil.",
       "pricing_constraints": {
         "interaction_mode": "shockwave_on_hit",
         "friendly_hit_allowed": true,
@@ -633,8 +664,8 @@
         "validation": "The anvil effect gives anvil_hit_limit 6, anvil_shockwave_cooldown_ms 300 and a ten-second duration. MoltenForgeFallPlayer set 430 and TempestBellPlayer set 427 carry cannot_damage_bell_or_anvil. The placement cooldown is 6000 ms."
       },
       "verification_questions": [
-        "Which attacks count as a strike hit on the anvil?",
-        "How often is the anvil ignited in a sustained rotation?"
+        "How often does a player strike the anvil next to a boss?",
+        "Do Slams and other attacks set off the anvil, or Strikes only?"
       ],
       "eligibility": {
         "consumer_excludes_stats": [
@@ -706,8 +737,8 @@
         },
         "shockwave_rate": {
           "kind": "frequency",
-          "state": "supported",
-          "scope": "At most one shockwave per 300 ms and six per anvil.",
+          "state": "unresolved",
+          "scope": "How often a player strikes the anvil next to a boss. The client allows one shockwave every 0.3 seconds and six for each anvil.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -725,7 +756,7 @@
             }
           ],
           "control": "tests/test_bell_forge_exclusions.py::test_eligible_strike_still_earns_shockwaves",
-          "next": "Confirm from footage which hits count as strikes on the anvil."
+          "next": "Find a film of patch 1.0 in which a player strikes the anvil next to a boss, and count the shockwaves."
         },
         "ignite_and_stacks": {
           "kind": "benefit",
@@ -734,6 +765,19 @@
           "evidence": [],
           "next": "Compare an ignited and a cold anvil on matched hits. Neither is priced today."
         }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, ActiveSkills 735 (\"Striking the Anvil creates a damaging shockwave\"), stat set 430 and MoltenForgeAnvilPlayer",
+          "https://poe2db.tw/us/Molten_Forge"
+        ],
+        "checked_by": "Two auditors, the second one from the sources on 23 December 2026. The integrator checked the deciding claims in the code and the client text.",
+        "refutation": "Succeeded against the payment. In all three builds the paid striker was Herald of Thunder, a skill with speed 0 and damage 0, and the code took speed 0 as one strike a second.",
+        "score_effect": "Without the payment: Amazon 53.2 to 49.6, Assassin 34.0 to 31.6, Chronomancer 20.4 to 19.1.",
+        "overturned_by": "Up: a film of patch 1.0 with a count of strikes on the anvil. Down: client text that takes the shockwave away."
       }
     },
     {
@@ -1473,7 +1517,7 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "The shared resolver requires the spell tag and rejects attacks. The pricer credits interval bolts within duration and the six-bolt limit. A cast-triggered bolt needs observed proximity, an active orb and a paid cast. Proximity radius and per-cast rate stay unresolved.",
+            "note": "The shared resolver requires the spell tag and rejects attacks. The pricer credits interval bolts within duration and the six-bolt limit. A cast-triggered bolt needs observed proximity, an active orb and a paid cast. Proximity radius and per-cast rate stay unresolved. The bolts come on top of the priced spells. Until v3.20 the path also charged the orb once in 12 seconds instead of once in four, which made up three quarters of its gain.",
             "test": "tests/test_orb_of_storms.py::test_attack_never_matches_cast_trigger"
           },
           "pob2": {
@@ -1618,7 +1662,7 @@
         "interval_bolts": {
           "kind": "frequency",
           "state": "supported",
-          "scope": "One bolt per full four-second interval inside the twelve-second duration, capped by the hit limit. No bolt is assumed at placement.",
+          "scope": "One bolt for every four seconds within the twelve of the orb, without the one that falls on its last moment: two for each orb. No bolt is assumed at placement.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -1654,6 +1698,25 @@
           "scope": "Damage actually landed by chained bolts on the priced target.",
           "evidence": [],
           "next": "Compare bolt hits on a single boss against the Preview per-bolt value. Chains need additional targets."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, stat set 100",
+          "https://poe2db.tw/us/Orb_of_Storms",
+          "https://pathofexile2.com/community/post/683"
+        ],
+        "checked_by": "Two auditors, the second one from the sources on 23 December 2026. The integrator checked the deciding claims in the code and the client text.",
+        "refutation": "The bolts stand. The gain did not: for two Lightning Conduit builds they were 4,900 of 19,000 and 8,600 of 34,300 damage per second. The rest came from a cheaper charge for the time of the orb and is gone.",
+        "score_effect": "0.0 to 1.5 points on the five best builds before the correction, about a quarter of it from bolts.",
+        "overturned_by": "A film with another interval, or a patch.",
+        "rate": {
+          "value": 2,
+          "unit": "bolts of one orb in 12 seconds on one target",
+          "basis": "Interval and duration from the client, without the bolt on the last moment"
         }
       }
     },
@@ -8641,7 +8704,8 @@
         "patch": "poe2_1.0",
         "stat_ids": [
           "toxic_pustule_poison_damage_taken_for_max_damage_and_area_bonus",
-          "toxic_pustule_max_burst_damage_+%_final_from_stored_poison"
+          "toxic_pustule_max_burst_damage_+%_final_from_stored_poison",
+          "number_of_poisonbloom_arrow_bloom_allowed"
         ],
         "validation": "Level 20 needs 2,071 Poison damage for the full bonus. A cloud of Gas Arrow deals about 9,100 per second to a pustule, one impact about 3,000, so any real source gives all of it, worth 4.1 times the damage. Alone a pustule waits out its fuse and gets nothing. The linked fight shows about 583,000 damage per second where the engine pays 3,605. With growth and one pustule on the boss the same character is priced at 78,956, before mana. The best saved build with a cloud it casts itself goes from 48,330 to 362,312 paid damage per second and from 13.9 to 52.7 points, still below the film. 98% of the Pathfinders with Poisonburst Arrow socket this skill. Status set by the project owner on 22 December 2026 on this evidence."
       },
@@ -8701,7 +8765,7 @@
               "patch": "poe2_1.0",
               "effect": "ToxicGrowthPlayer",
               "ids": [
-                "toxic_pustule_poison_damage_taken_for_max_damage_and_area_bonus"
+                "number_of_poisonbloom_arrow_bloom_allowed"
               ]
             }
           ],
@@ -8749,7 +8813,7 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Let the search add a cloud to Toxic Growth builds.",
+        "next": "Read a cloud cast by hand on film. The filmed cloud came from a copy of the player.",
         "systems": {
           "trainer": {
             "state": "tested",
@@ -8767,6 +8831,25 @@
             "test": "tests/test_audited_prices.py::test_twelve_pustules_are_alive_at_most",
             "patch": "poe2_1.0"
           }
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, stat sets 8762 and 8763",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=GzepA2PgSMc 441 to 455.5 s"
+        ],
+        "checked_by": "Two auditors, the second one from the sources on 23 December 2026. The integrator checked the deciding claims in the code and the client text.",
+        "refutation": "Tried: growth that needs a poisoned enemy, growth only from other pustules. No text says so. The cloud on film came from a copy of the player, so nobody has seen one cast by hand yet.",
+        "score_effect": "0.0 on the four best builds of rules v3.19 (10.5 to 15.8), because none casts a cloud. With the cloud that the search adds from v3.20 on 14.8 to 34.7 for a Deadeye and 11.4 to 23.4 for a Pathfinder.",
+        "overturned_by": "A film or a patch text in which a gas cloud does not poison pustules.",
+        "rate": {
+          "value": 1,
+          "unit": "grown pustule for each use on a lone boss",
+          "basis": "The lowest possible count"
         }
       }
     },
@@ -12208,6 +12291,645 @@
           ],
           "next": "Compare one hit that kills with one that does not, on the same monster, with the life bar in view."
         }
+      }
+    },
+    {
+      "id": "elemental_discharge",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "support",
+        "name": "Elemental Discharge"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Elemental Discharge"
+      },
+      "summary": "A spell with the support Elemental Discharge consumes an Ignite when it hits and sets off a blast. The spell can no longer ignite anything itself, so a second skill has to do it, and the enemy is immune to Ignite for a second after each blast. The engine counts one blast on a boss for each such round: the igniting casts at the chance that Path of Building shows, the next hit of the spell and one second of immunity, never more than 0.41 blasts a second. The igniting casts take their time and their Mana from the main skill. Blasts from Freeze and Shock, blasts on packs, and the version that a wand can grant earn nothing.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client. GemEffects 449, the support's own text. Stat set 476: the supported skill consumes Ignite, Freeze and Shock and inflicts none of them. Stat set 477, the blast: radius of 2 m, only damage of the consumed kinds. KeywordPopups 176: a second of immunity after a debuff was consumed.",
+        "url": "https://poe2db.tw/us/Elemental_Discharge",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "consume_ignite_freeze_shock_on_hit_to_trigger_elemental_discharge",
+          "active_skill_never_freeze_shock_ignite",
+          "triggered_by_supported_spell_consuming_ignite_freeze_shock_on_hit",
+          "elemental_discharge_no_physical_chaos_damage"
+        ],
+        "validation": "Client data and two films of 1.0 boss fights settle what the support does. How often it works for a player who casts both skills was never filmed. Preview shows the damage of the blast once a check box says that something was consumed, but no rate."
+      },
+      "verification_questions": [
+        "How often does a budget build without permanent storms keep a boss ignited for the next blast?",
+        "How many monsters of a pack are ignited when the supported spell hits them?"
+      ],
+      "coverage": {
+        "priority": 3,
+        "next": "Parked. Teach Preview the wand suffix first, which most players use.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Behind the gate, on bosses, for spells that the player casts.",
+            "test": "tests/test_discharge.py::test_a_round_pays_for_the_igniting_casts"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The support is offered with an open rule. It only wins a slot when the build already has a skill that ignites.",
+            "test": "tests/test_discharge.py::test_the_support_is_offered_only_with_an_open_rule"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "An imported spell with the support keeps its own hits and gets no blast while the rule is closed.",
+            "test": "tests/test_discharge.py::test_a_closed_rule_pays_nothing"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "Combat Lab shows no blasts."
+          }
+        },
+        "parked": {
+          "effect": "0.0 points. In the trial the support moves the damage on bosses from 194,147 to 194,890 a second.",
+          "measured_on": "One Infernalist with Fireball, rule open, 23 December 2026",
+          "returns_when": "Preview reads the wand version, or a film shows a player who ignites with one skill and hits with a supported spell."
+        }
+      },
+      "parts": {
+        "consumes": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "A spell that hits, no Minion skill and none that already consumes Elemental Ailments. It cannot ignite, freeze or shock.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GemEffects 449",
+              "text": "causing it to [Consume|Consume] [ElementalAilments|Elemental Ailments] on hit to trigger an Elemental Discharge"
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 1,
+              "quality": 0,
+              "supports": [],
+              "effect": "Elemental Discharge",
+              "stat_set": 476,
+              "ids": [
+                "consume_ignite_freeze_shock_on_hit_to_trigger_elemental_discharge",
+                "active_skill_never_freeze_shock_ignite"
+              ]
+            }
+          ],
+          "next": "None."
+        },
+        "blast": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "One hit of a spell in a radius of 2 m, only Fire damage after an Ignite. It has no cooldown from level 2 on.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Elemental Discharge",
+              "stat_set": 477,
+              "ids": [
+                "spell_minimum_base_fire_damage",
+                "is_area_damage",
+                "elemental_discharge_no_physical_chaos_damage"
+              ]
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 809",
+              "text": "to deal damage of [DamageTypes|Types] matching the [Consume|Consumed] [Ailments]"
+            },
+            {
+              "kind": "reference",
+              "namespace": "web",
+              "url": "https://pathofexile2.com/community/post/683"
+            }
+          ],
+          "next": "None."
+        },
+        "immunity": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "An enemy is immune for one second to a debuff that was consumed.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 176",
+              "text": "immune to that debuff for 1 second"
+            }
+          ],
+          "next": "None."
+        },
+        "ignites_on_a_boss": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "unit": "blasts a second on one boss",
+          "range": [
+            0.0,
+            0.41
+          ],
+          "scope": "A boss that a second skill ignites again and again. The only film with a counter shows storms of a belt, ice of gloves and a wand that work without a cast of the player.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=xm0vGHzk990",
+              "conditions": "0:37 to 0:47 and 1:11 to 1:19, a boss with a damage counter, storms of a belt keep igniting it: eight jumps of 0.7 to 2.2 million, at 0:40.67, 0:43.07, 0:44.47, 0:46.47, 1:11.60, 1:14.53, 1:16.13 and 1:17.47, between hits of 10,000 to 150,000. The Ignite icon shows up before each one and is gone right after it. The ice, the blast of the support and the blast of the wand fall on the same moment"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=xm0vGHzk990",
+              "conditions": "0:22 to 0:29.7, a second fight of the same player: the Ignite icon at 0:23.4, 0:24.6, 0:26.2 and 0:28.1, and right after each one the life of the boss jumps down. That is 0.64 blasts a second, not used for the rate"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=6pmJvl4kilw",
+              "conditions": "0:05.8 to 0:08.2, another player and boss: Freeze and Ignite build up for 2.4 s, then one hit of 6.9 million, and both icons are gone"
+            }
+          ],
+          "depends_on": [
+            "consumes",
+            "blast",
+            "immunity"
+          ],
+          "next": "Find a boss fight in which a player ignites with one skill and hits with a supported spell, without the wand version."
+        },
+        "freeze_and_shock": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Cold blasts from Freeze and Lightning blasts from Shock.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 22",
+              "text": "[Freeze] can be [Consume|Consumed] 1 additional time on Rare Enemies, and 2 additional times on Unique Enemies."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=6pmJvl4kilw",
+              "conditions": "0:05.8 to 0:08.2, another player and boss: Freeze and Ignite build up for 2.4 s, then one hit of 6.9 million, and both icons are gone"
+            }
+          ],
+          "next": "Find a fight in which only Freeze or only Shock is consumed."
+        },
+        "on_packs": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Blasts on groups of monsters.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Elemental Discharge",
+              "stat_set": 477,
+              "ids": [
+                "active_skill_base_area_of_effect_radius"
+              ]
+            }
+          ],
+          "next": "Count the monsters that a blast reaches on film."
+        },
+        "wand_version": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "The wand suffix Trigger Elemental Discharge when you Consume Ignite. It grants a skill of its own with own supports, Fire damage and a cooldown of one second. Preview ignores the suffix.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "Mods 18164 and ActiveSkills 812",
+              "text": "[Trigger|Triggered] when supported skill [Consume|Consumes] [Ignite], to deal [Fire] Damage."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=xm0vGHzk990",
+              "conditions": "0:37 to 0:47 and 1:11 to 1:19, a boss with a damage counter, storms of a belt keep igniting it: eight jumps of 0.7 to 2.2 million, at 0:40.67, 0:43.07, 0:44.47, 0:46.47, 1:11.60, 1:14.53, 1:16.13 and 1:17.47, between hits of 10,000 to 150,000. The Ignite icon shows up before each one and is gone right after it"
+            }
+          ],
+          "depends_on": [
+            "immunity"
+          ],
+          "next": "Teach Preview the suffix, then give the skill a rate."
+        },
+        "skills_from_items": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Frostflame, Storm Caster and Geyser, which unique items grant and which run the chain without a button.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 1204",
+              "text": "While active, ice latches onto enemies you [Ignite], rapidly [Freeze|Freezing] them"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=xm0vGHzk990",
+              "conditions": "0:37 to 0:47 and 1:11 to 1:19, a boss with a damage counter, storms of a belt keep igniting it: eight jumps of 0.7 to 2.2 million, at 0:40.67, 0:43.07, 0:44.47, 0:46.47, 1:11.60, 1:14.53, 1:16.13 and 1:17.47, between hits of 10,000 to 150,000. The Ignite icon shows up before each one and is gone right after it"
+            }
+          ],
+          "next": "Give Volatile Ice and Storm Caster a rate in Preview."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, GemEffects 449, GrantedEffects 840, 1011 and 1012, stat sets 476, 477 and 1076, KeywordPopups 22 and 176",
+          "https://www.youtube.com/watch?v=xm0vGHzk990 0:37 to 0:47 and 1:11 to 1:19",
+          "https://www.youtube.com/watch?v=6pmJvl4kilw 0:05.8 to 0:08.2"
+        ],
+        "checked_by": "Two auditors, the second one from the sources on 23 December 2026.",
+        "refutation": "The effect and the one second of immunity hold. The count can be repeated (12 blasts in 24.5 seconds), but it shows a chain that runs by itself, not the hand-cast round that the engine would pay.",
+        "score_effect": "Trial with the rule open, one Infernalist with Fireball, 200 fights: a blast of 308,608 at 0.41 a second. The support instead of Considered Casting, with Living Bomb to ignite, deals 194,890 damage a second on bosses. The build without both deals 194,147, and the score stays 22.4. In a Cold build with Comet no blast pays off.",
+        "overturned_by": "A 1.0 boss fight in which a player ignites with one skill and hits with a supported spell, without the wand version, with countable blasts.",
+        "rate": {
+          "value": 0.41,
+          "unit": "blasts a second on a boss that is ignited again and again",
+          "basis": "six gaps of 1.34 to 2.93 seconds between eight blasts of one player, longer end of a 90% interval"
+        }
+      }
+    },
+    {
+      "id": "doedre_toads",
+      "status": "verified",
+      "producer": {
+        "kind": "support",
+        "name": "Doedre's Undoing"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Dark Consequences"
+      },
+      "summary": "A Curse with the lineage support Doedre's Undoing leaves cursed areas that spawn Witchtoads. They leap at enemies and explode, which is the damage of the build. The engine counts 1.35 explosions a second on a lone boss for each of at most two cursed areas while the Curse is cast without a break, below the low end of six filmed boss fights. It charges Mana, Life and time of every cast. Path of Building lists 4 a second for each area and charges nothing. A Curse with an activation delay earns nothing, because the fights behind the rate wear the boots Windscream, which remove it. Neither do areas beyond the second, more than four casts a second, areas that are not cast again, nor Doom Blast of the support Imminent Doom.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client. GemEffects 644, the support's own text. Stat set 1313: two areas at once, four toads for each area, one toad every 250 ms. Stat set 787, Dark Consequences: Chaos spell damage in a radius of 1.6 m.",
+        "url": "https://poe2db.tw/us/Doedres_Undoing",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "maximum_curse_zones_allowed",
+          "max_toads_per_doedre_cursed_ground",
+          "doedre_cursed_ground_toad_spawn_interval_ms",
+          "spawn_doedre_toads_on_cursed_ground",
+          "curse_apply_as_curse_zone",
+          "curse_delay_duration_ms"
+        ],
+        "validation": "Client data and three boss fights of two players, counted twice by different auditors at the damage counter on the boss life bar. Every filmed player links Imminent Doom, so its Doom Blasts are in the counter as well. They have 1.75 times the base damage of a toad, and the amounts of 42 hits fall into two groups with exactly that ratio: 45 to 65% of them are toads. Three fights of a third player, outside the paid scope, give 1.15 to 1.92 for each area. Preview pays 8 explosions a second for two areas, the filmed mean is about 4. Preview knows neither the limit of four toads nor the time they need to emerge (0.83 s) and leap (0.27 s), nor the activation delay."
+      },
+      "verification_questions": [
+        "How often do toads hit a boss when the Curse still has its activation delay?",
+        "How often do toads hit a boss from areas that are not cast again?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Find a boss fight without Spell Cascade and Imminent Doom, and one with an activation delay.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Behind the gate. Counts the areas and casts that Path of Building reports, one use is one explosion.",
+            "test": "tests/test_toads.py::test_toads_earn_the_filmed_rate_and_pay_for_every_cast"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Offers Curses as main skills only with an open rule, always with the support and the boots.",
+            "test": "tests/test_toads.py::test_a_closed_rule_offers_nothing_and_pays_nothing"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "An imported Curse with the support is read as a toad build. While the rule is closed it has no damage.",
+            "test": "tests/test_toads.py::test_toads_never_leak_into_a_curse"
+          },
+          "combat_lab": {
+            "state": "missing",
+            "note": "Combat Lab shows no toads."
+          }
+        }
+      },
+      "parts": {
+        "spawn_limits": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "One toad every 250 ms for each area, four living toads for each area, two areas at once.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Doedre's Undoing",
+              "stat_set": 1313,
+              "ids": [
+                "maximum_curse_zones_allowed",
+                "max_toads_per_doedre_cursed_ground",
+                "doedre_cursed_ground_toad_spawn_interval_ms"
+              ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=igih950a2ls",
+              "conditions": "2:07.6 to 2:14.6, one cast on an empty floor with Spell Cascade: two areas with about four toads each"
+            }
+          ],
+          "next": "None."
+        },
+        "explosion": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "One Chaos hit of a spell in a radius of 1.6 m before area bonuses. Its level is that of the Curse. A toad is no Minion of the player, so spell damage scales it.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Dark Consequences",
+              "stat_set": 787,
+              "ids": [
+                "spell_minimum_base_chaos_damage",
+                "is_area_damage"
+              ]
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "ActiveSkills 1198",
+              "text": "Explodes a Witchtoad to deal spell damage in an area."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=uALUDetU_3w",
+              "conditions": "20:58, the game's own panel at Curse level 40: Chaos and Lightning damage, radius 1.8 m, 2.36 casts a second"
+            },
+            {
+              "kind": "reference",
+              "namespace": "web",
+              "url": "https://pathofexile2.com/community/post/683"
+            }
+          ],
+          "next": "None."
+        },
+        "bursts_on_a_boss": {
+          "kind": "frequency",
+          "state": "supported",
+          "unit": "explosions a second for each area",
+          "range": [
+            1.35,
+            2.5
+          ],
+          "scope": "A lone boss, the Curse cast again and again, at most four times a second, no activation delay, two areas at most. Never more than four explosions for each cast, the number of toads a new area holds. Supports that raise the limit fit this Curse, but nobody filmed a third area.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "row": "GemEffects 644",
+              "text": "Witchtoads leap at targets that get close, and seek out [Curse|Cursed] targets with higher aggression."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=XCcyPQKHwN8",
+              "conditions": "2:40.40 to 2:44.43, boss life bar with a damage counter, Curse cast every 0.365 s, boots without activation delay: 36 hits, 11 of them Doom Blasts, 25 toads or 6.2 a second"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=XCcyPQKHwN8",
+              "conditions": "0:10.53 to 0:16.87, second boss, same player: 3.7 toads a second by the amounts of the hits"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=uALUDetU_3w",
+              "conditions": "0:46.07 to 0:50.73, another player in a party of six, 2.36 casts a second, same boots: 23 toads or 4.9 a second by the first count, 3.8 by the second. Hits of others cannot be ruled out"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=lKVWvpWqFlA",
+              "conditions": "0:47.5 to 0:50.8, 1:07.1 to 1:10.3 and 1:13.3 to 1:16, a third player who shortens the activation delay with jewels: 1.69, 1.92 and 1.15 toads a second for each area"
+            }
+          ],
+          "depends_on": [
+            "spawn_limits",
+            "explosion"
+          ],
+          "next": "None."
+        },
+        "bursts_on_packs": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "The same number of explosions, each on the monsters within its radius, the first one 1.5 seconds after the cast.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Dark Consequences",
+              "stat_set": 787,
+              "ids": [
+                "is_area_damage"
+              ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=igih950a2ls",
+              "conditions": "2:07.6 to 2:09.2, the first toad bursts 1.5 s after the cast"
+            }
+          ],
+          "depends_on": [
+            "bursts_on_a_boss"
+          ],
+          "next": "None."
+        },
+        "with_activation_delay": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "A Curse that needs 1.5 seconds until it applies.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "level": 20,
+              "quality": 0,
+              "supports": [],
+              "effect": "Despair",
+              "stat_set": 125,
+              "ids": [
+                "curse_delay_duration_ms"
+              ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=BfAPAiIqgYw",
+              "conditions": "14:42.6 to 14:44.65, an Infernalist with rare boots and a shortened delay: 13 large hits in 2.03 s on a boss, toads, Doom Blasts and Elemental Discharges together"
+            }
+          ],
+          "next": "Count a player with the full delay. The third player shortens it with jewels and gets about 1.6 a second for each area."
+        },
+        "areas_left_alone": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Areas that stay on the floor while the player does something else.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=uALUDetU_3w",
+              "conditions": "4:46.2 to 4:50.5, in the hideout: toads burst and new ones appear without another cast. No boss."
+            }
+          ],
+          "next": "Find a boss fight in which the player stops casting for some seconds."
+        },
+        "doom_blast": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Imminent Doom, which triggers Doom Blast at every new Curse.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=XCcyPQKHwN8",
+              "conditions": "2:42.90 to 2:44.47, one Doom Blast for every cast"
+            }
+          ],
+          "next": "Audit it as a rule of its own. 70% of the public toad builds link it."
+        },
+        "supports_of_the_explosion": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "Supports that fit the explosion but not the Curse.",
+          "evidence": [
+            {
+              "kind": "reference",
+              "namespace": "web",
+              "url": "https://poe.ninja/poe2/builds"
+            }
+          ],
+          "next": "Compare the panel of Dark Consequences with and without such a support."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, GemEffects 644, GrantedEffects 603, 1088 and 8932 to 8934, stat sets 787 and 1313",
+          "https://www.youtube.com/watch?v=XCcyPQKHwN8 0:10.53 to 0:16.87 and 2:40.40 to 2:44.47",
+          "https://www.youtube.com/watch?v=uALUDetU_3w 0:46.07 to 0:50.73 and 20:58",
+          "https://www.youtube.com/watch?v=lKVWvpWqFlA 0:47.5 to 1:16",
+          "https://pathofexile2.com/community/post/683"
+        ],
+        "checked_by": "Two auditors, the second one from the sources on 23 December 2026. The integrator checked the limit supports in the client data and the price in the code.",
+        "refutation": "The count holds. Doom Blasts alone or toads alone fit the amounts far worse than a mix. The first rate of 1.53 was too high, and the code would have paid a third and fourth area that nobody filmed. Both are corrected. The second count depends on how many Doom Blasts are taken off: with six fights the low end runs from 1.36 to 1.51, so the engine pays 1.35.",
+        "score_effect": "Trial with the rule open at 1.53, private trainings of five rounds each, about 140 Divine Orbs, 200 fights: Lich with Despair scores 28.4, kills 84% of the bosses and survives 85% of the maps. Blood Mage with Elemental Weakness 23.4, 60% and 83%. Acolyte of Chayula with Despair 17.7, 72% and 66%. Infernalist with Despair 17.4, 20% and 0%, too fragile. With the rule closed none of them is offered, and a saved one is refused.",
+        "overturned_by": "A 1.0 boss fight without activation delay in which fewer than 1.35 toads a second for each area hit a boss that stays in reach, or a cast rate at which the count falls.",
+        "rate": {
+          "value": 1.35,
+          "unit": "explosions a second for each cursed area on a lone boss, two areas at most",
+          "basis": "Second count of six fights of three players: 2.5, 1.84, 1.9, 1.69, 1.92 and 1.15. Lower end of a 90% interval 1.36 to 1.51, depending on the Doom Blasts taken off"
+        }
+      }
+    },
+    {
+      "id": "phased_form_delayed_damage",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Phased Form"
+      },
+      "consumer": {
+        "kind": "archetype",
+        "name": "Chronomancer"
+      },
+      "summary": "Phased Form takes 30% off all damage and returns 30% of each hit 4 seconds later. Unproven is whether the returned part is reduced as well.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Client text: Take 30% less Damage. 4 seconds after being Damaged by an Enemy Hit, take Damage equal to 30% of that Hit's Damage. Boss fights and, since v3.21, maps charge the stricter reading: what comes back is 30/70 of the damage taken, so a hit costs as much as without the passive.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "chronomancer_damage_taken_+%_final",
+          "chronomancer_take_%_of_hit_damage_4_seconds_after_being_hit"
+        ]
+      },
+      "verification_questions": [
+        "Is the returned damage reduced by the 30% less damage as well, and by resistances and armour a second time?",
+        "Does it stop the recharge of Energy Shield?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Bosses take it back as one hit after 4 seconds, maps spread it over 4 seconds and leave the recharge of Energy Shield alone."
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "The best Chronomancer Flameblast survives 63 of 100 maps. With the returned part reduced as well it would be 74 and with nothing charged 93."
+          }
+        },
+        "next": "Find a 1.0 film of a Chronomancer that shows a hit and the life or Energy Shield lost 4 seconds later."
       }
     }
   ]

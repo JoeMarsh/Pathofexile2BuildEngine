@@ -22,11 +22,12 @@ from poe2_engine.data_extractor import GemInfo, load_game_constants
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult
 from poe2_engine import pinnacle as ash
 from .research_search import applying, pack_pattern
-from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_FROM_PLAYER_M, SLAM_CONTACT_M
+from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_FROM_PLAYER_M, SLAM_CONTACT_M, TOAD_BURST
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
+from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.20"
-ENCOUNTER_RULES_VERSION = "v3.20"
+SIM_VERSION = "v3.21"
+ENCOUNTER_RULES_VERSION = "v3.21"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -1369,7 +1370,7 @@ def _skill_coverage_factor(
             base = _around_reach(reach + 0.3 * walked)  # counted: of each metre they walk, 0.3 m count as reach
         elif (rad or sec_rad) > 0.0 and getattr(geometry, "granted_effect_id", "") in SLAM_CONTACT_M:
             base = _slam_reach(rad or sec_rad)
-        elif rad > 0.0 and (effect in LEAPS_TO_A_PLACE or effect == "CometPlayer"):
+        elif rad > 0.0 and (effect in LEAPS_TO_A_PLACE or effect in ("CometPlayer", TOAD_BURST)):
             base = _burst_reach(rad)
         elif arch in ("slam_aoe", "nova_ring", "sky_drop", "ground_hazard"):
             if getattr(geometry, "granted_effect_id", "") in ("FirestormPlayer", "IcestormPlayer", "RainOfArrowsPlayer"):
@@ -4215,6 +4216,8 @@ def _first_clear_seconds(gem, stats: BuildStats, coverage: float, geometry, dela
             seconds = 1.45
         elif name in ("lightning warp", "detonate dead", "living bomb"):
             seconds = 1.05  # setup and detonation
+        elif stats.skill_flags.get("toads"):
+            seconds = FIRST_BURST
     arch = str(getattr(geometry, "archetype", "") or "") if geometry is not None else ""
     if arch:
         action = float(geometry.effective_action_time_s(move_speed_mod=float(stats.move_speed_mod or 1.0), engage_dist_m=4.5))
@@ -4927,8 +4930,39 @@ def simulate_map_run(
             ghost_regen_timer = 4.0
         return cur_es, cur_mana, cur_life, cur_shrouds, cur_es_delay
 
+    # A prevented loss is part of the largest hit that Path of Building survives. What was prevented is lost afterwards.
+    stagger_pct = max(0.0, min(75.0, stats.stagger_delay_pct))
+    owed = owed_ps = 0.0
+    if stagger_pct > 0.0:
+        prevented_ratio, stagger_seconds = stagger_pct / (100.0 - stagger_pct), max(0.5, stats.stagger_delay_seconds)
+        plain_hit = _apply_discrete_hit
+
+        def _apply_discrete_hit(*hit):
+            nonlocal owed, owed_ps
+            after = plain_hit(*hit)
+            lost = hit[6] - after[2]
+            if not stats.stagger_is_dot:
+                lost += hit[4] - after[0] + hit[5] - after[1]
+            if lost > 0.0 and after[2] > 0.0:
+                owed += lost * prevented_ratio
+                owed_ps += lost * prevented_ratio / stagger_seconds
+            return after
+
+    def _pay_prevented(seconds: float) -> None:
+        nonlocal owed, owed_ps, es, mana, life
+        due = min(owed, owed_ps * seconds)
+        owed -= due
+        if owed <= 1e-6:
+            owed = owed_ps = 0.0
+        if stats.stagger_is_dot and eternal_life and es > 0.0:
+            return
+        kept, energy = (0.0, es) if stats.stagger_is_dot else (es, 0.0)
+        kept, mana, life, _ = _apply_hit_damage(due, kept, mana, life, mom_frac=mom_frac, eternal_life=eternal_life)
+        es = kept + energy
+
     for run_idx in range(runs):
         completed_runs += 1
+        owed = owed_ps = 0.0
         life = max_life
         es = max_es
         mana = max_mana
@@ -4964,11 +4998,12 @@ def simulate_map_run(
 
         def _handle_map_death(cause: str) -> bool:
             """Return True if run continues via portal retry, False if run is dead."""
-            nonlocal had_death, map_portals_left, portal_penalty_t, life, es, mana
+            nonlocal had_death, map_portals_left, portal_penalty_t, life, es, mana, owed, owed_ps
             nonlocal life_flask_charges, mana_flask_charges, es_recharge_delay, dead
             if not had_death:
                 first_failures[cause] += 1
             had_death = True
+            owed = owed_ps = 0.0
             if map_portals_left > 0:
                 map_portals_left -= 1
                 portal_penalty_t += 12.0
@@ -5219,6 +5254,10 @@ def simulate_map_run(
                     travel_t += stall_es
                     es_recharge_delay = 0.0
                     es = min(es_cap, es + es_recharge_map_ps * sc_rec * 2.2)
+            if owed > 0.0:
+                _pay_prevented(dt_step)
+                if life <= 0.0 and not _handle_map_death("pack"):
+                    break
 
         # 3. Rare monsters (variable randomized attack timings — NO hard 1.2s / 355k DPS cliff!)
         if not dead:
@@ -5309,6 +5348,8 @@ def simulate_map_run(
                     if max_mana > 0.0:
                         mana = min(max_mana, max(0.0, mana + net_mana * attacking
                                                  + rare_mana_regen * resting))
+                    if owed > 0.0:
+                        _pay_prevented(dt)
 
                 shock_r = 1.20 if (sc_shock_p > 0.0 and roll() < sc_shock_p) else 1.0
                 # Randomized first-attack timing (fast attacks possible even vs high-DPS builds!)
@@ -5318,6 +5359,8 @@ def simulate_map_run(
                 swing_idx = 0
                 while atk_t < t_rare and not dead:
                     _advance_rare(atk_t)
+                    if life <= 0.0 and not _handle_map_death("rare"):
+                        break
                     # CC can suppress a rare swing after first hit lands
                     if atk_t > rare_first_hit and cc_rare_eff > 0.0 and roll() < cc_rare_eff:
                         atk_t += rng.uniform(1.20, 1.75) / sc_mspd
@@ -5365,6 +5408,8 @@ def simulate_map_run(
                     break
                 _advance_rare(t_rare)
                 pack_t += t_rare
+                if life <= 0.0 and not _handle_map_death("rare"):
+                    break
                 travel_t += step_travel
                 rech_win_r = max(0.0, step_travel - es_recharge_delay)
                 es_recharge_delay = max(0.0, es_recharge_delay - step_travel)
@@ -5398,6 +5443,10 @@ def simulate_map_run(
                         travel_t += stall_rare_es
                         es_recharge_delay = 0.0
                         es = min(es_cap, es + es_recharge_map_ps * sc_rec * 2.2)
+                if owed > 0.0:
+                    _pay_prevented(step_travel)
+                    if life <= 0.0 and not _handle_map_death("rare"):
+                        break
                 if uses_mana:
                     mana_flask_charges = min(mf.capacity, mana_flask_charges + mf.gain * FLASK_CHARGES["rare"] * flask_mult)
                     mana_gain = (mana_regen * step_travel + max(0.0, rare_source.mana_on_kill)

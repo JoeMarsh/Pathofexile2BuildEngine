@@ -26,6 +26,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from typing import Any
 
+from poe2_engine import discharge
 from poe2_engine.config import BudgetTier, HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import GameData, GemInfo, support_family_keys
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness, PoBWorker
@@ -1175,6 +1176,7 @@ def verify_build_spec(
 
     has_freeze_consume_support = any(
         game_data.gem_has_skill_type(sg, "SkillConsumesFreeze") for sg in main_sup_gems
+        if sg.name != discharge.SUPPORT or not discharge.blasts(main_gem.name, st, groups, one_button)
     )
     if has_freeze_consume_support and not freeze_dc.can_freeze_pinnacle:
         _add_violation("dead_freeze_consume_support_without_primer", "evict_dead_freeze_payoff_support")

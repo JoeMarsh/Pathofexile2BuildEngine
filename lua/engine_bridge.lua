@@ -297,6 +297,9 @@ local _autoJewelPool = {}
 local _socketJewels, _socketJewelIds = {}, {}
 local _autoUniqueJewelId = nil
 local _pristineDefaultConfig = nil
+-- Set while a search counts a paid explosion of Decay through Full DPS: the Decay each use consumes and the Decay per
+-- hit which that amount assumes. A finished build is priced without it.
+local _searchedPayoff = nil
 
 -- Read calculated local item data without toggling any flask effect on in PoB.
 local function equippedRecoveryFlasks(build, modDB)
@@ -687,11 +690,28 @@ local function releasesPerSecond(skill, o)
 	return fixed and flags.channelRelease and safeNum(o.HitSpeed) or 0
 end
 
+-- The toads of Doedre's Undoing count only as the main skill, where the engine prices them. They would enter Full DPS
+-- as a second effect of any curse that holds the support.
+local TOADS = "ChaosFrogExplosionPlayer"
+
 local function resolveChannelAdjustedDps(o)
 	local totalDps = safeNum(o.TotalDPS)
 	local totalDotDps = safeNum(o.TotalDotDPS)
 	local combinedDps = safeNum(o.CombinedDPS)
 	local fullDps = safeNum(o.FullDPS)
+	if _searchedPayoff and fullDps > 0 then
+		for _, skill in ipairs(o.SkillDPS or {}) do
+			if skill.name == _searchedPayoff.name then
+				local change = safeNum(o.DecayOnHit) / _searchedPayoff.hit - 1
+				fullDps = fullDps + change * safeNum(skill.dps) * (tonumber(skill.count) or 1)
+			end
+		end
+	end
+	for _, part in ipairs(o.SkillDPS or {}) do
+		if data.skills[TOADS] and part.name == data.skills[TOADS].name then
+			fullDps = math.max(0, fullDps - safeNum(part.dps) * (part.count or 1))
+		end
+	end
 	local chanTime = safeNum(o.ChannelTime)
 	local spd = safeNum(o.Speed)
 	-- CalcOffence already uses HitSpeed for skills such as Snipe. Only convert
@@ -2097,6 +2117,42 @@ local function laterHitShare(skill, stat)
 	return first > 0 and later / first or 1
 end
 
+-- Doedre's Undoing lets a curse spawn toads. Path of Building lists 4 of them a second for each area, whatever the client's
+-- limit of 4 living toads and the activation delay of the curse say, and charges nothing for the curse. Return what the
+-- engine needs to price them itself. The curse stays the main skill, the toads are only its damage.
+local function toadCurse(skill, out)
+	local effect = skill and skill.activeEffect and skill.activeEffect.grantedEffect
+	if not effect or effect.id ~= TOADS then return end
+	local uuid = skill.skillData and skill.skillData.triggerSourceUUID
+	local cached = uuid and GlobalCache.cachedData[build.calcsTab.mainEnv.mode][uuid]
+	local curse = cached and cached.Env.player.output or {}
+	local interval = skill.skillModList:Sum("BASE", skill.skillCfg, "ToadSpawnInterval") / 1000
+	return {
+		curse = cached and cached.ActiveSkill.activeEffect.grantedEffect.name or "",
+		areas = safeNum(out.Speed) * interval, castRate = safeNum(cached and cached.Speed),
+		duration = safeNum(curse.Duration), delay = safeNum(curse.CurseDelay),
+		manaCost = safeNum(curse.ManaCost), lifeCost = safeNum(curse.LifeCost), esCost = safeNum(curse.ESCost),
+		lifePercentCost = safeNum(curse.LifePercentCost), dps = safeNum(out.TotalDPS),
+	}
+end
+
+-- Elemental Discharge on the main skill: the average blast after it consumed an Ignite. Path of Building leaves it to a
+-- check box whether anything was consumed. The box stays empty and the engine pays for the Ignite.
+local function igniteDischarge()
+	local group = build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
+	for i, skill in ipairs(group and group.displaySkillList or {}) do
+		if skill.activeEffect.grantedEffect.id == "TriggeredElementalDischargePlayer" then
+			local shown = group.mainActiveSkill
+			group.mainActiveSkill = i
+			local calc = build.calcsTab:GetMiscCalculator()
+			local out = calc({ conditions = { "IgniteConsumed" } }, false)
+			group.mainActiveSkill = shown
+			return safeNum(out.AverageDamage)
+		end
+	end
+	return 0
+end
+
 local function collectBuildMetrics(includeExports, exportMeta)
 	local out = build.calcsTab.mainOutput or {}
 	local mainSkill = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
@@ -2106,6 +2162,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	if mainSkill then
 		mainSkillName = (mainSkill.activeEffect and mainSkill.activeEffect.grantedEffect and mainSkill.activeEffect.grantedEffect.name) or ""
 	end
+	local toads = toadCurse(mainSkill, out)
+	if toads and toads.curse ~= "" then mainSkillName = toads.curse end
 	if build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.activeSkillList then
 		activeSkillCount = #build.calcsTab.mainEnv.player.activeSkillList
 	end
@@ -2248,7 +2306,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		channel = skFlags.channel == true or (SkillType and skTypes[SkillType.Channel] == true) or false,
 		crossbow = (SkillType and (skTypes[SkillType.CrossbowSkill] == true or skTypes[SkillType.CrossbowAmmoSkill] == true)) or (safeNum(out.ReloadTime) > 0),
 		merging = (SkillType and skTypes[SkillType.Merging] == true) or false,
-		consumesFreeze = (SkillType and skTypes[SkillType.SkillConsumesFreeze] == true) or false,
+		consumesFreeze = (SkillType and skTypes[SkillType.SkillConsumesFreeze] == true
+			and not skTypes[SkillType.SupportedByElementalDischarge]) or false,
 		duration = skFlags.duration == true or (SkillType and skTypes[SkillType.Duration] == true) or false,
 		warcry = (SkillType and skTypes[SkillType.Warcry] == true) or false,
 	}
@@ -2411,9 +2470,10 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	end
 
 	-- Data-driven passive downside / delayed-damage stagger scan (patch-agnostic across 0.5 / 1.0+)
-	local staggerDelayPct = 0
-	local staggerDelaySeconds = 0
-	local staggerIsDot = false
+	-- What Path of Building counts as prevented in the largest hits is lost over the next 4 seconds, from every source.
+	local staggerDelayPct = safeNum(out.preventedLifeLoss)
+	local staggerDelaySeconds = staggerDelayPct > 0 and 4 or 0
+	local staggerIsDot = staggerDelayPct > 0
 	local cannotDodgeRoll = false
 	local noLifeFlaskRecovery = false
 	local selfIgniteOnCrit = false
@@ -2451,22 +2511,6 @@ local function collectBuildMetrics(includeExports, exportMeta)
 						staggerDelaySeconds = math.max(staggerDelaySeconds, tonumber(dSec) or 0)
 						staggerDelayPct = math.max(staggerDelayPct, tonumber(dPct) or 0)
 						staggerIsDot = false
-					end
-					local pPct, pSec = string.match(low, "(%d+)%% of life loss from hits is prevented, then that much life is lost over (%d+) seconds?")
-					if pPct and pSec and staggerDelayPct == 0 then
-						staggerDelayPct = tonumber(pPct) or 0
-						staggerDelaySeconds = tonumber(pSec) or 0
-						staggerIsDot = true
-					end
-					local rPerRage, rMaxPct, rSec = string.match(low, "prevent ([%d%.]+)%% of life loss from hits per rage, up to a maximum of (%d+)%%, then lose that much life over (%d+) seconds?")
-					if rMaxPct and rSec and staggerDelayPct == 0 then
-						local curRage = math.max(0, safeNum(out.Rage or (mainSkill and mainSkill.output and mainSkill.output.Rage)))
-						local effPct = math.min(tonumber(rMaxPct) or 0, curRage * (tonumber(rPerRage) or 0))
-						if effPct > 0 then
-							staggerDelayPct = effPct
-							staggerDelaySeconds = tonumber(rSec) or 4
-							staggerIsDot = true
-						end
 					end
 					if string.find(low, "cannot dodge roll", 1, true) or string.find(low, "dodge roll cannot avoid damage", 1, true) then
 						cannotDodgeRoll = true
@@ -2630,6 +2674,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		activeWeaponSet = activeWs,
 		activeSkillCount = activeSkillCount,
 		stats = {
+			toads = toads,
+			dischargeHit = igniteDischarge(),
 			effectiveDPS = effectiveDps,
 			totalDPS = totalDps,
 			combinedDPS = combinedDps,
@@ -4192,7 +4238,21 @@ local function resolveAutoBestMinionSkill()
 	build.calcsTab:BuildOutput()
 end
 
+-- A curse that spawns toads deals its damage through them, so they are the part to read.
+local function showToads()
+	local group = build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
+	for i, skill in ipairs(group and group.displaySkillList or {}) do
+		if skill.activeEffect.grantedEffect.id == TOADS and group.mainActiveSkill ~= i then
+			group.mainActiveSkill, group.mainActiveSkillCalcs = i, i
+			build.buildFlag = true
+			build.calcsTab:BuildOutput()
+			return
+		end
+	end
+end
+
 local function resolveAutoBestWarcrySkill()
+	showToads()
 	local grpIdx = tonumber(build.mainSocketGroup) or 1
 	local grpObj = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[grpIdx]
 	if not grpObj or grpObj._pinnedMainActiveSkill then
@@ -4407,7 +4467,18 @@ end
 -- Mean resistances of the five ladder bosses in the 1.0 client: Hask 75 fire, Xesht 15 to all three elements,
 -- Divinity -15 fire and 45 lightning, Ash 45 fire and -15 cold, Sevira none. The preset assumes 50 to all three.
 local LADDER_BOSS_RESISTS = { enemyFireResist = 24, enemyColdResist = 0, enemyLightningResist = 12, enemyChaosResist = 0 }
+local function searchedPayoffOf(skillsList)
+	for _, grp in ipairs(skillsList or {}) do
+		if grp.searchedPayoff then
+			return { name = grp.gems[1].name, decay = tonumber(grp.searchedPayoff[1]), hit = tonumber(grp.searchedPayoff[2]) }
+		end
+	end
+end
+
 local function useLadderBossResists(input)
+	if _searchedPayoff then
+		input.decayConsumed = _searchedPayoff.decay
+	end
 	if (input.enemyIsBoss or "Pinnacle") ~= "Pinnacle" then
 		return
 	end
@@ -4470,6 +4541,7 @@ end
 
 local function applyBuildSpec(spec)
 	newBuildWithDefaults()
+	_searchedPayoff = searchedPayoffOf(spec.skills)
 	_currentJewelTemplate = spec.jewelTemplate
 	_socketJewels, _socketJewelIds = spec.socketJewels or {}, {}
 	_currentUniqueJewel = spec.uniqueJewel
@@ -4684,6 +4756,11 @@ end
 -- Defer only that per-build calculator, discarding the previous one every time.
 local function buildPatchOutput(patch)
 	local tab = build.calcsTab
+	-- The price of the toads comes from the calculation of their curse. A cached one belongs to the previous trial.
+	local group = build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
+	for _, gem in ipairs(group and group.gemList or {}) do
+		if gem.gemData and gem.gemData.additionalGrantedEffectId1 == TOADS then wipeGlobalCache() end
+	end
 	if patch.includeExports or not (build.skillsTab.ReconcileSocketGroupWeaponSets
 			and tab.calcs and tab.calcs.buildOutput and tab.calcs.getMiscCalculator) then
 		return tab:BuildOutput()
@@ -4780,6 +4857,9 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 		return dkjson.encode({ ok = false, error = "JSON decode failed: " .. tostring(err) })
 	end
 	local ok, runErr = pcall(function()
+		if patch.skills ~= nil then
+			_searchedPayoff = searchedPayoffOf(patch.skills)
+		end
 		if patch.config ~= nil then
 			local cfgInput = (build.configTab.configSets and build.configTab.activeConfigSetId and build.configTab.configSets[build.configTab.activeConfigSetId] and build.configTab.configSets[build.configTab.activeConfigSetId].input) or build.configTab.input
 			for k in pairs(cfgInput) do
@@ -4929,6 +5009,7 @@ function ENGINE_WITNESS_GROUPS()
 end
 
 function ENGINE_EVAL_XML(xmlText)
+	_searchedPayoff = nil
 	if not _initialized then
 		ENGINE_INIT()
 	end
@@ -4938,6 +5019,7 @@ function ENGINE_EVAL_XML(xmlText)
 		build.buildFlag = true
 		runCallback("OnFrame")
 		build.calcsTab:BuildOutput()
+		showToads()
 	end)
 	if not ok then
 		return dkjson.encode({ ok = false, error = "XML eval failed: " .. tostring(err) })

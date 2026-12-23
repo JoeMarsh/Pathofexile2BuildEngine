@@ -19,6 +19,7 @@ import networkx as nx
 from . import mark_search, sim, trainer
 from .archive_reprice import Rejected, reprice_entry, restore_priced_build
 from .boss_states import boss_in_presence
+from .dependency_search import alternatives, variant_trials
 from .rotation_optimizer import is_instant
 from .rotation_payments import scored_evaluation
 from .scoring import joint_fitness, score_evaluation
@@ -38,6 +39,7 @@ FULL_PRICE = 14.0  # Seconds to keep for the last complete pricing.
 # Groups that cost no time of their own in the rotation, or that it pays for apart from the other second skills.
 OWN_TIME = ("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (", "trigger", "combo (", "charge generator")
 SPARE_TRIES = 3  # Each one is priced in full.
+CHOICE_SHARE = 0.65  # Of the time stays for the other edits. Only Master at Arms has more than a handful of choices.
 WITHER = "Withering Presence"
 
 
@@ -106,6 +108,7 @@ def shifted(encounter, before, after):
     move = lambda ev: replace(ev, stats=_moved(ev.stats, before, after)) if ev is not None and ev.ok else ev
     return replace(
         encounter, boss_for_sim=move(encounter.boss_for_sim), map_eval_for_sim=move(encounter.map_eval_for_sim),
+        granted=move(encounter.granted),
         rare_stats=_moved(encounter.rare_stats, before, after) if encounter.rare_stats is not None else None,
         pack_clear_options=[replace(o, stats=_moved(o.stats, before, after)) for o in encounter.pack_clear_options],
     )
@@ -264,6 +267,26 @@ def _spare_skills(gd, entry, spec, locked):
     return [(name, dict(spec, skills=spec["skills"][:i] + spec["skills"][i + 1:])) for _, i, name in sorted(out)]
 
 
+def _targets(violations):
+    """Which targets of the score a build misses, such as Chaos Resistance, whatever it is short by.
+
+    The score takes points off for them and nothing else refuses the build. An edit may keep a miss but not add one.
+    One in six saved builds misses a target, and until v3.21 none of them could be tuned.
+    """
+    return {re.split(r"[\d<(]", v)[0].strip() for v in violations}
+
+
+def _choice_edits(gd, asc_name, spec, locked):
+    """The other options of an ascendancy choice, and other branches with a choice of their own at the same cost."""
+    name = lambda n: gd.nodes[n]["name"]
+    for old, new, trial in variant_trials(gd, asc_name, spec, locked):
+        picked = trial["attributeChoices"][str(new)]
+        option = next(o["name"] for o in gd.nodes[new]["variantOptions"] if o["effectId"] == picked)
+        yield f"{name(old)} > {name(new)}: {option}", trial
+    for old, new in alternatives(gd, asc_name, spec, locked):
+        yield f"{name(old)} > {name(new)}", dict(spec, nodes=[n for n in spec["nodes"] if int(n) != old] + [new])
+
+
 def _wither_aura(worker, gd, b, spec):
     """The loadout with Withering Presence when it burns and has the Spirit to spare.
 
@@ -300,22 +323,24 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
     budget = b.tier.max_divines if max_divines is None else min(max_divines, b.tier.max_divines)
     ceiling = 0.0 if b.tier.is_ssf else max(0.0, budget - entry.estimated_divines)
     locks = {n.casefold() for n in locked}
-    failed = set()
+    failed, missed, misjudged = set(), set(), set()
     # A hardcore build that passes the stress check always outranks one that fails it, whatever they score.
     must_pass = entry.playstyle == "hardcore" and base["hc_stress_passed"]
 
     def estimate(spec, cost, before):
-        nonlocal screens
+        nonlocal screens, missed
         screens += 1
         ev = worker.evaluate_spec(dict(spec, includeExports=False))
         if not ev.ok:
             return None, ev
-        scored, share = scored_evaluation(ev, b.report, b.mult, b.evaluation.stats)
+        moved = shifted(b.encounter, before or ev.stats, ev.stats)
+        scored, share = scored_evaluation(moved.granted or ev, b.report, b.mult, b.evaluation.stats)
         score = score_evaluation(scored, b.tier, b.gem, entry.estimated_divines + cost, combo_rotation_mult=share,
                                  playstyle=entry.playstyle)
-        if not score.feasible:
+        if before is None:
+            missed = _targets(score.violations)
+        elif _targets(score.violations) - missed:
             return None, ev
-        moved = shifted(b.encounter, before or ev.stats, ev.stats)
         sim = moved.simulate(seed=SCREEN_SEED, **SCREEN_RUNS)
         if must_pass and not (sim.hc_stress and sim.hc_stress.passed):
             return None, ev
@@ -346,6 +371,22 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
         row = dict(family="spirit", tried=1, steps=[f"with {WITHER}"])
         log.append(row)
         settle(trial, spent, [("with", WITHER)], row)
+    if not depth and (choices := list(_choice_edits(gd, b.asc.name, b.spec, locks))):
+        now, ev = estimate(b.spec, 0.0, None)
+        row = dict(family="ascendancy", estimate=now, tried=0, steps=[])
+        log.append(row)
+        better = []
+        for name, trial in choices if now is not None else ():
+            if left() < CHOICE_SHARE * seconds:
+                break
+            row["tried"] += 1
+            v, _ = estimate(trial, spent, ev.stats)
+            if v is not None and v > now + 0.03:
+                better.append((v, name, trial))
+        if better:
+            v, name, trial = max(better, key=lambda e: (e[0], e[1]))
+            row.update(steps=[name], expected=round(v - now, 2))
+            settle(trial, spent, [("choice", name)], row)
     plan = (*(("supports",) if supports_first else ()), "numbers", *(() if depth else ("skills",)),
             "supports", "numbers", "supports", "numbers")
     for family in plan:
@@ -380,7 +421,7 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
             queue, seen = [], set()
             for kind in sorted({e[1] for e in edits}):  # The best of every kind, taking turns.
                 ranked = sorted((e for e in edits if e[1] == kind), key=lambda e: (-e[0], e[2]))
-                unique = [e for e in ranked if (e[1], e[2]) not in failed and not (e[2] in seen or seen.add(e[2]))]
+                unique = [e for e in ranked if (e[1], e[2]) not in failed and e[2].split(" > ")[-1] not in misjudged and not (e[2] in seen or seen.add(e[2]))]
                 size = PER_KIND[kind]
                 queue += [(k, e) for k, e in enumerate(unique[depth * size:(depth + 1) * size])]
             queue = [e for _, e in sorted(queue, key=lambda q: q[0])]
@@ -418,6 +459,9 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
             continue
         if settle(spec, spent + cost, steps, row):
             spent += cost
+        elif family == "supports" and row.get("fitness", 0.0) < row.get("before", 0.0):
+            # The estimate misses what this support costs, such as paid Rage. In another slot it would mislead again.
+            misjudged.add(name.split(" > ")[-1])
     # Nothing in this part of the lists helps any more. The next try on this loadout looks further down.
     exhausted = any(r["family"] == "numbers" and r.get("complete") and not r["steps"] for r in log)
     return best, dict(sim=b.sim.to_dict(), exhausted=exhausted, start=base["fitness"], end=best["fitness"], seconds=round(time.perf_counter() - start, 1),

@@ -91,8 +91,8 @@ def _one(ev, name, weapon):
     return group[0] if len(group) == 1 else None
 
 
-def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes):
-    """Compare manual explosions on witnessed weapon sets.
+def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes, parts=None):
+    """Compare manual explosions on witnessed weapon sets. `parts` receives what the best one consists of.
 
     A pack dies to the explosion, so each target gets a single setup. A lone boss keeps its Decay until it is
     consumed. The player repeats the setup for as long as that is known to work, and pays the immunity once.
@@ -158,4 +158,37 @@ def decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes):
         best = replace(st, effective_dps=dps, mana_cost=cost("mana"), life_cost=cost("life"),
                        mana_per_second_cost=0, life_per_second_cost=0, ignite_dps=ignite, poison_dps=poison)
         note = f"{amount:.0f} Decay every {cycle:.2f}s, {born:.2f} blades/use, payoff set {weapon}"
+        if parts is not None:
+            parts.update(amount=amount, direct=direct / cycle, payoff=dps - direct / cycle,
+                         rate=blast.average_damage * blast.speed)
     return best, note
+
+
+def searched_payoff(worker, gd, gem, spec):
+    """The Decay per use and per hit with which Full DPS keeps the proportions of the paid rotation.
+
+    The search rates one skill. Without this it chooses passives, gear and supports for the blades alone and never
+    sees what raises the explosion. The explosion is linear in its Decay, so one amount stands for the whole cycle.
+    A finished build is priced without it.
+    """
+    from .official_credit import allowed
+    from .pob_optimizer import _GRANT_RULES
+    from .trigger_rotation import granted_probe
+
+    rule = _GRANT_RULES.get((gem.name, "decay"))
+    ev = worker.evaluate_spec(dict(spec, includeGroupWitness=True)) if rule else None
+    if not ev or not ev.ok or ev.stats.effective_dps <= 0:
+        return None
+    here = [w for w in ev.group_witnesses if w.weapon_set in (0, ev.active_weapon_set)]
+    main = next((w for w in here if w.gem_name == gem.name), None)
+    grant = next((w for w in here if w.gem_name in gd.gems_by_name
+                  and _role(gem, gd.gems_by_name[w.gem_name]) == "decay"), None)
+    if not main or not grant or main.decay_on_hit <= 0 or not allowed(
+            rule, "decay", actor=grant.gem_name, action=gem.name, source="search"):
+        return None
+    parts = {}
+    decay_rotation(gd, ev, main, grant, granted_probe(worker, spec), False, (), parts)
+    if not parts or min(parts["direct"], parts["rate"]) <= 0:
+        return None
+    same = ev.stats.effective_dps / parts["direct"]  # orbiting blades hit more often than the plain rate says
+    return parts["amount"] * parts["payoff"] / parts["rate"] * same, main.decay_on_hit

@@ -87,6 +87,21 @@ def _role(main: GemInfo, grant: GemInfo) -> str:
     return ""
 
 
+def proven_notable(gd: GameData, asc_name: str, main: GemInfo) -> str:
+    """The Ascendancy notable whose granted skill a verified rule pays with this main skill, or nothing."""
+    from .official_credit import allowed
+    from .pob_optimizer import _GRANT_RULES
+
+    for nid in sorted(gd.ascendancy_graphs.get(asc_name, ())):
+        node = gd.nodes[nid]
+        for grant in _grants(gd, "\n".join(node.get("stats") or ())):
+            role = _role(main, grant)
+            rule = _GRANT_RULES.get((main.name, role))
+            if rule and allowed(rule, role, actor=main.name, action=grant.name, source="search"):
+                return node["name"]
+    return ""
+
+
 def discovery_blueprints(gd: GameData, asc_name: str, main_gem: GemInfo) -> list[dict[str, Any]]:
     """Offer source-constrained search seeds alongside ordinary unlocked trials."""
     from .melee_discovery import melee_blueprints
@@ -191,6 +206,8 @@ def append_granted_groups(
                 families.update(keys)
         skills.append(dict(label=f"{label} ({skill.name})", enabled=True,
                            includeInFullDPS=False, gems=gems, **source))
+        if role == "decay" and gear.searched_payoff:
+            skills[-1].update(includeInFullDPS=True, mainActiveSkill=2, searchedPayoff=list(gear.searched_payoff))
 
     if "sustained" in main.tags or "hazard" in main.tags:
         for nid in nodes:

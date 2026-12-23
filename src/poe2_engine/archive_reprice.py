@@ -288,6 +288,10 @@ def _priced_encounter(worker, gd, a, b):
                              or cfg.get("conditionEnemySunderedArmour")),
         eff_combo_mult=mult, playstyle=a.playstyle, budget_name=a.budget_tier,
     )
+    if b.encounter.granted is not None:
+        scored, share = scored_evaluation(b.encounter.granted, b.report, mult)
+        b.score = tree.score = score_evaluation(
+            scored, b.tier, b.gem, a.estimated_divines, combo_rotation_mult=share, playstyle=a.playstyle)
     return ev, ws2
 
 

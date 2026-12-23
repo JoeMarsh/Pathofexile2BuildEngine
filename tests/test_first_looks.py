@@ -10,7 +10,7 @@ import pytest
 from poe2_engine import trainer
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.economy import load_economy_snapshot
-from poe2_engine.discovery_scheduler import DiscoveryScheduler, FirstLooks, played_pairs
+from poe2_engine.discovery_scheduler import PLAYED_LOOKS, DiscoveryScheduler, FirstLooks, played_pairs
 
 
 def _archive(**scores):
@@ -19,13 +19,48 @@ def _archive(**scores):
               experimental_search=False, selection=lambda e: e.fitness)
 
 
-def test_played_pairs_come_first_once_each_and_a_rescored_failure_counts_as_untried():
+def test_played_pairs_come_first_until_they_have_a_sensible_build():
     # a is a failure that was rescored, b is fine, c is new and d is not in this lane.
-    looks = FirstLooks(_archive(a=-20, b=30), ["A::a", "A::b", "A::c"], ["A::d", "A::a", "A::b", "A::c"])
+    archive = _archive(a=-20, b=50)
+    looks = FirstLooks(archive, ["A::a", "A::b", "A::c"], ["A::d", "A::a", "A::b", "A::c"])
     assert [looks.next(), looks.next(busy={"A::a"})] == ["A::a", "A::c"]
     looks.done("A::a", 25.0)
+    assert looks.next(busy={"A::c"}) == "A::a", "nothing else is due while c is running"
+    looks.done("A::a", 60.0)
+    archive.archetypes["A::a"].fitness = 60.0
     looks.done("A::c")
-    assert looks.next() is None, "a second failure is an answer"
+    for _ in range(PLAYED_LOOKS - 1):
+        looks.done("A::c", 5.0)  # a try of the ordinary search, which does not count
+        assert looks.next() == "A::c"
+        looks.done("A::c", 5.0)
+    assert looks.next() is None, "four weak tries are an answer"
+
+
+def test_every_played_pair_has_its_first_try_before_any_has_a_second():
+    looks = FirstLooks(_archive(), ["A::a", "A::b"], ["A::a", "A::b"])
+    order = []
+    while key := looks.next():
+        order.append(key)
+        looks.done(key, 10.0)
+    assert order == ["A::a", "A::b"] * PLAYED_LOOKS
+
+
+def test_an_archive_from_before_v321_has_used_one_try():
+    archive = _archive()
+    archive.discovery_state["first_looks"] = {"started": {"A::a": 1}, "done": {"A::a": 12.0}}
+    looks = FirstLooks(archive, ["A::a"], ["A::a"])
+    assert looks.next() == "A::a"
+    looks.done("A::a", 20.0)
+    assert looks.state["done"] == {"A::a": [12.0, 20.0]}
+
+
+def test_the_tuner_also_works_on_a_played_build_far_below_the_best():
+    archive = _archive(top=70, played=40, other=52, weak=29)
+    for e in archive.archetypes.values():
+        e.priced_spec = {"nodes": []}
+    keys = [f"A::{k}" for k in ("top", "played", "other", "weak")]
+    tunable = lambda played: set(DiscoveryScheduler(archive, keys, [], "hybrid", 3, played=played)._tunable(keys))
+    assert tunable(()) == {"A::top"} and tunable(["A::played", "A::weak"]) == {"A::top", "A::played"}
 
 
 def test_a_lost_try_starts_once_more_and_a_restart_remembers(tmp_path):
@@ -33,7 +68,7 @@ def test_a_lost_try_starts_once_more_and_a_restart_remembers(tmp_path):
     assert FirstLooks(archive, ["A::a"], ["A::a"]).next() == "A::a"
     archive.discovery_state = json.loads(json.dumps(archive.discovery_state))
     again = FirstLooks(archive, ["A::a"], ["A::a"])
-    assert again.next() == "A::a" and again.next() is None
+    assert again.next() == "A::a" and again.next() is None, "two lost tries of the same pair are enough"
 
 
 def test_a_first_look_never_reaches_a_score_and_the_hybrid_books_its_time():
@@ -47,14 +82,26 @@ def test_a_first_look_never_reaches_a_score_and_the_hybrid_books_its_time():
     assert archive.archetypes["A::a"].fitness == 10
 
 
-def test_the_played_pairs_match_the_shared_table():
-    with open(Path(__file__).parents[1] / "docs/research/ninja-top20.csv", encoding="utf-8") as file:
-        rows = list(csv.DictReader(file))
-    for playstyle, league in (("softcore", "SC"), ("hardcore", "HC")):
-        counted = sorted((r for r in rows if r["league"] == league), key=lambda r: -int(r["characters"]))
-        pairs = [f"{r['ascendancy']}::{r['main_skill']}" for r in counted]
+def _table(name, league):
+    with open(Path(__file__).parents[1] / "docs/research" / name, encoding="utf-8") as file:
+        return sorted((r for r in csv.DictReader(file) if r["league"] == league), key=lambda r: -int(r["characters"]))
+
+
+def test_the_played_pairs_match_the_shared_tables():
+    softcore = [f"{r['ascendancy']}::{r['trained_as']}" for r in _table("ninja-top50.csv", "SC") if r["trained_as"]]
+    hardcore = [f"{r['ascendancy']}::{r['main_skill']}" for r in _table("ninja-top20.csv", "HC")]
+    for playstyle, pairs in (("softcore", softcore), ("hardcore", hardcore)):
         assert played_pairs(playstyle)[:len(pairs)] == pairs
         assert {f"{a}::Shield Wall" for a in ("Knight", "Smith of Kitava", "Warbringer", "Titan")} <= set(played_pairs(playstyle))
+
+
+def test_training_can_choose_every_played_pair():
+    """A renamed skill would drop out of the queue without a word."""
+    gd = load_game_data(auto_extract=False)
+    ascendancies = {a.name for c in gd.classes.values() for a in c.ascendancies}
+    for pair in {*played_pairs("softcore"), *played_pairs("hardcore")}:
+        ascendancy, _, skill = pair.partition("::")
+        assert ascendancy in ascendancies and skill in gd.gems_by_name, pair
 
 
 class _Pool:
@@ -85,7 +132,7 @@ def test_the_training_loop_starts_with_the_first_looks_under_both_policies(tmp_p
     def episode(task):
         tasks.append(task)
         entry = trainer.ArchiveEntry(task["arm_key"], "cell", task["class_id"], "x", 1, task["ascendancy_name"],
-                                     task["main_skill"], [], [], [1], [], {}, "endgame", *([20.] * 13), verified=True)
+                                     task["main_skill"], [], [], [1], [], {}, "endgame", *([55.] * 13), verified=True)
         return dict(ok=True, entry=entry.to_dict(), sim={}, trials={}, label="", blueprint_id="",
                     verification=dict(valid=True, hard_violations=[], requested_uniques=[]))
     monkeypatch.setattr(trainer, "_execute_episode_core", lambda worker, data, task: episode(task))
@@ -105,4 +152,4 @@ def test_the_training_loop_starts_with_the_first_looks_under_both_policies(tmp_p
     assert [t["arm_key"] for t in tasks[:len(looks)]] == played
     assert summary.episodes_run == 6 and len(tasks) == 6
     saved = json.loads((tmp_path / "a.json").read_text(encoding="utf-8"))["discovery_state"]["first_looks"]
-    assert saved["done"] == {k: 20. for k in played}
+    assert saved["done"] == {k: [55.] for k in played}, "a sensible build needs no second try"

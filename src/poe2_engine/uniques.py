@@ -2395,7 +2395,7 @@ def optimize_unique_synergies(
         if check_life_drain and not _is_unfunded_life_drain(best_eval.stats) and _is_unfunded_life_drain(ev1.stats):
             return None
         duty_mult = (
-            compute_freeze_duty_cycle(main_gem, sup_name_list, ev1.stats, ev1.group_witnesses).duty_cycle_mult
+            compute_freeze_duty_cycle(main_gem, sup_name_list, ev1.stats, ev1.group_witnesses, game_data=game_data).duty_cycle_mult
             if need_grp_witness
             else 1.0
         )

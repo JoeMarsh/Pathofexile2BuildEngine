@@ -11,6 +11,7 @@ from typing import Any
 
 import networkx as nx
 
+from poe2_engine import toads
 from poe2_engine.config import BudgetTier
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
@@ -62,7 +63,7 @@ def _keywords_for_skill(
     stat_axis: str = "",
 ) -> list[tuple[str, float]]:
     """Build weighted stat keywords matching a skill's damage & defense scaling."""
-    tags = set(gem.tags)
+    tags = {"spell", "area", "chaos", "curse"} if toads.carries(gem) else set(gem.tags)
     g_name_low = gem.name.strip().lower()
     is_minion = "minion" in tags or offense_profile == "minion_spirit"
     is_dot_only = offense_profile in ("chaos_dot", "bleed", "ignite", "poison")

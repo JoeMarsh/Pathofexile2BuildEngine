@@ -74,19 +74,43 @@ def test_forbidden_directions_earn_zero_however_profitable(obj, spawner, consume
                                            consumer_tags=set(consumer.tags), consumer_stats=set(consumer.stat_ids))
     assert rule is None and tier == 3
     for kwargs in ({}, {"rule_id": rule_id}, {"interaction": reg.get(rule_id)}):
-        res = price_proxy_rotation(obj, rich, consumer, registry=reg, **kwargs)
+        # The anvil's rule is unverified. Exploration opens it, and the exclusion still holds.
+        res = price_proxy_rotation(obj, rich, consumer, registry=reg, allow_tier2=True, **kwargs)
         assert not res.active and res.bonus_dps == 0.0
         denied = [d for d in res.decisions if d.rule_id == rule_id]
         assert denied and not any(d.allowed for d in denied)
-        assert denied[0].reason == f"consumer_excluded_stat:{FLAG}"
+        # Only a Strike rings the anvil and the Bell is none, so that way is closed twice.
+        assert denied[0].reason in ([f"consumer_excluded_stat:{FLAG}"] + ["consumer_endpoint_mismatch"] * (rule_id == ANVIL))
 
 
 @pytest.mark.parametrize("obj, spawner, rule_id", [(_bell(), BELL_ACTOR, BELL), (_anvil(), FORGE_ACTOR, ANVIL)])
 def test_eligible_strike_still_earns_shockwaves(obj, spawner, rule_id):
-    res = price_proxy_rotation(obj, spawner, STRIKER, registry=load_verified_interactions())
-    assert res.active and res.tier == 1 and res.rule_id == rule_id and res.bonus_dps > 0
+    reg = load_verified_interactions()
+    res = price_proxy_rotation(obj, spawner, STRIKER, registry=reg, allow_tier2=True)
+    assert res.active and res.rule_id == rule_id and res.bonus_dps > 0
+    assert res.tier == (1 if rule_id == BELL else 2)
     wave = next(d for d in res.decisions if d.component == "shockwaves")
     assert wave.allowed and wave.amount <= obj.hit_limit * max(1, res.k_overlap)
+
+
+@pytest.mark.parametrize("obj, spawner, rule_id", [(_bell(), BELL_ACTOR, BELL), (_anvil(), FORGE_ACTOR, ANVIL)])
+def test_a_herald_or_warcry_strikes_nothing(obj, spawner, rule_id):
+    """Three builds with Molten Forge were paid for the strikes of Herald of Thunder, one a second."""
+    reg = load_verified_interactions()
+    for tags, speed in ((("attack", "herald", "strike"), 0.0), (("attack", "strike"), 0.0),
+                        (("attack", "herald", "strike"), 1.0), (("attack", "warcry", "strike"), 1.0)):
+        res = price_proxy_rotation(obj, spawner, replace(STRIKER, name="Herald", tags=tags, speed=speed), registry=reg,
+                                   allow_tier2=True, rule_id=rule_id)
+        assert not res.active and res.bonus_dps == 0.0 and res.blocked_reason == "ineligible:consumer_never_strikes"
+
+
+@pytest.mark.parametrize("speed, per_second", [(2.0, 2.0), (3.0, 3.0), (5.0, 2.5), (6.0, 3.0), (7.0, 7 / 3)])
+def test_a_shockwave_waits_for_the_first_hit_after_the_cooldown(speed, per_second):
+    striker = replace(STRIKER, speed=speed, own_dps=15_000.0 * speed)
+    res = price_proxy_rotation(_bell(per_cast_count=1, required_combo=0, hit_limit=1000), BELL_ACTOR, striker,
+                               registry=load_verified_interactions())
+    wave = next(d for d in res.decisions if d.component == "shockwaves")
+    assert wave.amount == pytest.approx(per_second * 6.0)
 
 
 def test_unknown_consumer_stats_deny_instead_of_assuming_clean(monkeypatch):
@@ -165,12 +189,12 @@ def test_paid_cycle_rejects_both_directions_at_any_damage(main_name, partner_nam
     m = evaluate_paid_boss_cycle(gd.find_gem(main_name), [], st, groups, gd, one_button=False)
     assert (m.proxy_tier, m.proxy_bonus_dps, m.proxy_rule_id) == (0, 0.0, "")
     rules = {d.rule_id: d for d in m.proxy_decisions}
-    assert set(rules) == {BELL, ANVIL}
-    assert all(not d.allowed and d.reason == f"consumer_excluded_stat:{FLAG}" for d in rules.values())
+    assert set(rules) == {BELL, ANVIL} and not any(d.allowed for d in rules.values())
+    assert rules[BELL].reason == f"consumer_excluded_stat:{FLAG}"
 
 
 @pytest.mark.skipif(not HAS_GAME_SQLITE, reason="game.sqlite not available")
-@pytest.mark.parametrize("producer, rule_id", [("Tempest Bell", BELL), ("Molten Forge", ANVIL)])
+@pytest.mark.parametrize("producer, rule_id", [("Tempest Bell", BELL), ("Molten Forge", "")])
 def test_paid_cycle_keeps_eligible_strike(producer, rule_id):
     from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
 
@@ -183,6 +207,9 @@ def test_paid_cycle_keeps_eligible_strike(producer, rule_id):
                      average_damage=950_000.0, speed=2.0, mana_cost=30.0),
     ]
     m = evaluate_paid_boss_cycle(gd.find_gem("Ice Strike"), [], st, groups, gd, one_button=False)
+    if not rule_id:
+        assert (m.proxy_tier, m.proxy_rule_id, m.proxy_bonus_dps) == (0, "", 0.0), "the anvil's rule is unverified"
+        return
     assert (m.proxy_tier, m.proxy_rule_id) == (1, rule_id) and m.proxy_bonus_dps > 0
     wave = next(d for d in m.proxy_decisions if d.rule_id == rule_id and d.component == "shockwaves")
     assert wave.allowed and all(state == "established" for _, state in wave.prerequisites)
@@ -224,4 +251,5 @@ def test_selection_paths_do_not_pair_bell_with_forge():
     reg = load_verified_interactions()
     bell, forge, strike = (gd.find_gem(n) for n in ("Tempest Bell", "Molten Forge", "Ice Strike"))
     assert _eligible(bell, forge, reg) is None and _eligible(forge, bell, reg) is None
-    assert _eligible(strike, bell, reg).id == BELL and _eligible(strike, forge, reg).id == ANVIL
+    # The anvil's rule is unverified, so its pair is not offered either.
+    assert _eligible(strike, bell, reg).id == BELL and _eligible(strike, forge, reg) is None

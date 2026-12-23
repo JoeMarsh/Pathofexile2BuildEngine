@@ -27,7 +27,9 @@ from poe2_engine.gear import (
     reselect_amulet_anoint,
     synthesize_gear_plan,
 )
-from poe2_engine.granted_synergies import granted_support_sockets, is_item_main_skill, item_skill_source
+from poe2_engine.granted_synergies import (
+    granted_support_sockets, is_item_main_skill, item_skill_source, proven_notable,
+)
 from poe2_engine.optimizer import (
     ASCENDANCY_SKILL_SEEDS,
     _MANA_SUSTAIN_SUPPORTS,
@@ -50,6 +52,7 @@ from poe2_engine.optimizer import (
     save_optimization_outputs,
     strip_rakiata_conflicting_utilities,
 )
+from poe2_engine import toads
 from poe2_engine.pob_runtime import PoBWorker, PoBWorkerPool, _get_process_worker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.rotation_payments import scored_evaluation
@@ -2288,6 +2291,7 @@ class PricedEncounter:
     partner_geometry: Any
     pack_clear_options: list[PackClearOption]
     clear_group: dict[str, Any] | None = None
+    granted: Any = None  # the evaluation with the granted payoff that these fights pay, for the calculator's score
 
     def published(self, spec: dict[str, Any]) -> dict[str, Any]:
         """The loadout with the clear skill of these maps, in the weapon set it was priced in. The priced loadout lacks
@@ -2569,6 +2573,13 @@ def _army_against_packs(worker, gem, spec, boss, base):
                                        **{n: getattr(boss.stats, n) * ratio for n in damage}))
 
 
+def _granted_for_score(ver_rep, paid, notes):
+    """The evaluation with a paid granted rotation, unless the fights use another payment instead of it."""
+    if not notes or ver_rep.detonation_cycle or ver_rep.charge_payment or ver_rep.rage_price.get("payment"):
+        return None
+    return paid
+
+
 def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spec, one_button,
                   combo_pair, has_melee_setup, eff_combo_mult, playstyle, budget_name,
                   active_clear_gem, map_eval_for_sim, is_stage1_screen):
@@ -2576,11 +2587,12 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
 
     from poe2_engine.trigger_rotation import apply_granted_rotation
 
-    boss_for_sim, rotation_notes = tree_sol.evaluation, ""
+    boss_for_sim, rotation_notes, granted = tree_sol.evaluation, "", None
     if ver_rep.valid and not is_stage1_screen:
         boss_for_sim, rotation_notes = apply_granted_rotation(
             worker, game_data, gem, final_spec, tree_sol.evaluation, one_button=one_button,
         )
+        granted = _granted_for_score(ver_rep, boss_for_sim, rotation_notes)
         if "melee" in gem.tags and not rotation_notes:
             from poe2_engine.melee_cadence import spec_attack
             boss_for_sim, rotation_notes = spec_attack(
@@ -2699,7 +2711,7 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
     return PricedEncounter(
         boss_for_sim, map_eval_for_sim, active_clear_gem, rare_stats, eff_combo_mult,
         rotation_notes, gem, playstyle, budget_name, main_geo_sim, clear_geo_sim,
-        partner_geo_sim, pack_clear_options,
+        partner_geo_sim, pack_clear_options, granted=granted,
     )
 
 
@@ -2790,6 +2802,9 @@ def _run_loadout(
     asc = game_data.find_ascendancy(cls, asc_name)
     gem = game_data.find_gem(skill_name)
     rng = random.Random(seed)
+    if not bp_req_asc_notable and not one_button:
+        # A granted skill that a verified rule pays belongs to the build. Without it the first try proves nothing.
+        bp_req_asc_notable = proven_notable(game_data, asc.name, gem)
     item_source = None
     if is_item_main_skill(gem):
         # The skill comes with a unique: lock it, pay for it, and use the sockets its level has.
@@ -2800,6 +2815,10 @@ def _run_loadout(
         bp_locked_uniques = [item_source, *(u for u in bp_locked_uniques if u != item_source)]
         tier = replace(tier, support_slots=min(
             tier.support_slots, granted_support_sockets(granted_skill_level(tier.rare_tier))))
+    if toads.carries(gem):
+        if not (enable_uniques and toads.in_budget(tier)):
+            raise ValueError(f"{gem.name} needs {toads.SUPPORT} and {toads.BOOTS}, which this budget cannot equip")
+        bp_locked_uniques = [toads.BOOTS, *(u for u in bp_locked_uniques if u != toads.BOOTS)]
 
     # Searchable offense scaling axis: discovers Hit/Crit vs Tri-Elemental (`elemental_hit`) vs Bleed/Ignite/Poison/Minion!
     asc_low = asc.name.strip().lower()
@@ -3555,6 +3574,17 @@ def _run_loadout(
         reserved = equipped_lineage_cost(game_data, {"skills": utility_groups or []}, economy)
         return max(0.0, eff_max_div - gear.estimated_divines - reserved)
 
+    grant_seed: list[int] = []
+    if bp_req_asc_notable and not one_button and tier.ascendancy_points > 0:
+        # Passives, gear and supports have to be chosen for the explosion as well, so the search needs it from the start.
+        from poe2_engine.blade_rotation import searched_payoff
+        gear.searched_payoff = searched_payoff(worker, game_data, gem, _build_spec_dict(
+            cls, asc, tier.character_level, gem, [], [], gear, sup_seed_nodes, {}, tier.gem_level, tier.gem_quality,
+            earned_cfg, utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+        ))
+        grant_seed = [n for n in sup_seed_nodes if n in game_data.ascendancy_graphs.get(asc.name, ())
+                      ] if gear.searched_payoff else []
+
     # 1. Support gem selection / mutation (strict Lineage budget gate & Minion Instability ban!)
     allow_lin = is_lineage_allowed_for_tier(getattr(tier, "name", budget_name), tier.character_level)
     is_minion_main = "minion" in set(gem.tags)
@@ -3579,8 +3609,8 @@ def _run_loadout(
         if is_minion_main:
             pool = [s for s in pool if s.name.lower() != "minion instability"]
         rng.shuffle(pool)
-        supports = []
-        used_families: set[str] = set()
+        supports = toads.with_support(game_data, gem, [], tier.support_slots)
+        used_families: set[str] = set().union(*map(support_family_keys, supports))
         for sup in pool:
             if not _affordable_supports(supports + [sup], support_allowance(), economy):
                 continue
@@ -3625,7 +3655,7 @@ def _run_loadout(
 
     base_spec = _build_spec_dict(
         cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
-        seed_nodes or [], {}, tier.gem_level, tier.gem_quality, earned_cfg,
+        list(dict.fromkeys([*(seed_nodes or []), *grant_seed])), {}, tier.gem_level, tier.gem_quality, earned_cfg,
         utility_groups=utility_groups, game_data=game_data, main_count=main_count,
         one_button=one_button,
     )
@@ -4493,6 +4523,7 @@ def _run_loadout(
     # non-duplicate anoint, tree/gem/rare attribute repair, Spirit guard, utility pruning, ablation & XML round-trip!
     gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes, supports=supports)
     ws_map_fin = tree_sol.weapon_sets_map or None
+    gear.searched_payoff = None  # From here on the build is priced as it stands. The rotation pays the explosion.
     earned_cfg = infer_earned_config(
         HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups,
         eval_stats=tree_sol.evaluation.stats if tree_sol.evaluation.ok else None,
@@ -5480,6 +5511,11 @@ def _run_loadout(
         budget_name=budget_name, is_stage1_screen=is_stage1_screen,
     )
     active_clear_gem = encounter.active_clear_gem
+    if encounter.granted is not None:
+        scored_ev, scored_mult = scored_evaluation(encounter.granted, ver_rep, eff_combo_mult)
+        tree_sol.score = score_evaluation(
+            scored_ev, tier, gem, gear.estimated_divines, combo_rotation_mult=scored_mult, playstyle=playstyle
+        )
     eff_combo_mult = encounter.eff_combo_mult
     boss_for_sim = encounter.boss_for_sim
     map_eval_for_sim = encounter.map_eval_for_sim
@@ -6339,7 +6375,8 @@ def train_on_simulator(
     checks its loaded inputs against that manifest, and proposals are recorded to the run's stream.
     Without it the run is unpinned: it works as before, and nothing it produces can qualify.
     `hints` are the other lanes' ranks (`arm_hints.load`). They order new tries and never touch a score.
-    `played_pairs` go ahead of the ordinary search in their order (`discovery_scheduler.FirstLooks`).
+    `played_pairs` go ahead of the ordinary search in their order until they have a sensible build
+    (`discovery_scheduler.FirstLooks`).
     """
     if run is None:
         return _train_on_simulator(
@@ -6537,6 +6574,9 @@ def _train_on_simulator(
         item_skills=tuple(g for g in game_data.active_gems if can_equip and is_item_main_skill(g)
                           and item_skill_source(game_data, g, economy, eff_max_div)),
     )
+    # Any Curse can carry the toads and their damage is the same, so two of them are enough to search.
+    toad_curses = toads.SEEDS if enable_uniques and toads.in_budget(tier) else ()
+    archetypes = [row for row in archetypes if not toads.carries(row[2]) or row[2].name in toad_curses]
     arch_map: dict[str, tuple[ClassInfo, AscendancyInfo, GemInfo]] = {
         f"{asc.name}::{gem.name}": (cls, asc, gem) for cls, asc, gem in archetypes
     }
@@ -6694,7 +6734,8 @@ def _train_on_simulator(
 
     scheduler = None
     if scheduled:
-        scheduler = DiscoveryScheduler(archive, candidate_keys, legal_seed_pool, search_policy, seed, hints, known_parents)
+        scheduler = DiscoveryScheduler(archive, candidate_keys, legal_seed_pool, search_policy, seed, hints, known_parents,
+                                       played_pairs)
     looks = None
     if played_pairs is not None:
         from .charge_cycle import needs_frenzy

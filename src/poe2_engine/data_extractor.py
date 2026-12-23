@@ -586,7 +586,9 @@ class GameData:
             return True
         for sup in supports or ():
             s_obj = self.gems_by_name.get(sup) if isinstance(sup, str) else sup
-            if s_obj is not None and self.gem_has_skill_type(s_obj, "SkillConsumesFreeze"):
+            # The hit of a spell with Elemental Discharge is the same with and without a Freeze. The blast is paid apart.
+            if s_obj is not None and s_obj.name != "Elemental Discharge" and self.gem_has_skill_type(
+                    s_obj, "SkillConsumesFreeze"):
                 return True
         return False
 
@@ -1132,9 +1134,15 @@ class GameData:
         # Verified PoE2 non-Lineage tier-0 supports without Runic Ward resource costs
         allowed_tier0_non_lineage: frozenset[str] = frozenset()
         # Signature PoE2 0.5 Lineage supports whose grants_active_skill is a core scaling mechanic
+        from . import discharge
+        from .toads import SUPPORT as toad_support, carries as carries_toads
+
+        discharge_offered = discharge.offered(active_gem)
+
         allowed_grants_active_lineage = frozenset({
             "paquate's pact",
             "trickster's shard",
+            *([toad_support.lower()] if carries_toads(active_gem) else ()),
         })
         # In PoE2 0.5, these Tier-II supports are unconditional DPS multipliers while their Tier-III counterparts
         # are conditional/tradeoff sidegrades (e.g. Rapid Casting III needs multiple different spells; Rapid Attacks III
@@ -1159,7 +1167,8 @@ class GameData:
                 continue
             if sup.unlock_level > max_level:
                 continue
-            if any(bad in name_low for bad in skip_substrings):
+            is_discharge = discharge_offered and sup.name == discharge.SUPPORT
+            if any(bad in name_low for bad in skip_substrings) and not is_discharge:
                 continue
             if self.tree_version != "0_5" and name_low in _UNOBTAINABLE_1_0_SUPPORTS:
                 continue
@@ -1174,7 +1183,7 @@ class GameData:
                 continue
             # Exclude 50+ trigger sub-skill supports ('grants_active_skill') that crowd out real DPS multipliers,
             # while allowing verified PoE2 0.5 Lineage supports (Paquate's Pact for Warcries, Trickster's Shard for Spells).
-            if "grants_active_skill" in sup_tags and not (
+            if "grants_active_skill" in sup_tags and not is_discharge and not (
                 sup.is_lineage
                 and name_low in allowed_grants_active_lineage
                 and (name_low != "trickster's shard" or is_spell)
@@ -1318,6 +1327,8 @@ class GameData:
                     score += 3.3
                 elif name_low == "trickster's shard" and is_spell:
                     score += 2.0
+                elif name_low == toad_support.lower():
+                    score += 99.0  # without it the curse deals no damage
                 elif name_low == "sione's temper" and is_spell and "projectile" in active_tags:
                     score += 2.5
                 elif name_low == "uul-netol's embrace" and ("physical" in active_tags or is_minion):

@@ -157,7 +157,9 @@ def test_scheduling_blocker_is_not_a_credit_blocker(tmp_path, monkeypatch):
 
 def test_hypothesis_and_disproved_fixtures_never_reach_training(tmp_path, monkeypatch):
     for status, tier in (("unverified_hypothesis", 2), ("disproved", 3)):
-        reg = _load(_doc(lambda row, doc: row.update(status=status, verification_questions=["Resolve?"])),
+        level = "weak" if tier == 2 else "against"
+        reg = _load(_doc(lambda row, doc: row.update(status=status, verification_questions=["Resolve?"],
+                                                     validation={**row["validation"], "level": level})),
                     tmp_path, monkeypatch)
         assert reg.get(RID).tier == tier and training_verified(RID) is False
 

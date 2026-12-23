@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from poe2_engine import toads
 from poe2_engine.config import CACHE_DIR, POB_SRC
 from poe2_engine.data_extractor import DEFAULT_GAME_CONSTANTS, GameData, GemInfo, load_game_constants
 from poe2_engine.economy import ENDGAME_RUNE_FLOOR_DIVINES, EconomySnapshot
@@ -86,6 +87,7 @@ class GearPlan:
     stat_axis: str = ""
     skill_minion_id: str = ""
     rare_tier: str = ""
+    searched_payoff: tuple[float, float] | None = None  # Decay per use and per hit that only the search assumes
 
 
 DUAL_WIELD_1H_TYPES: tuple[str, ...] = (
@@ -128,6 +130,8 @@ def _normalize_stat_axis(stat_axis: str | None) -> str:
 
 def eligible_offense_profiles(main_gem: GemInfo, ascendancy_name: str = "") -> tuple[str, ...]:
     """Return patch-agnostic searchable offense scaling axes compatible with `(main_gem, ascendancy)`."""
+    if toads.carries(main_gem):  # one Chaos hit, nothing over time
+        return ("hit_crit",)
     tags = set(main_gem.tags)
     mlow = main_gem.name.lower()
     asc_low = ascendancy_name.strip().lower()
@@ -737,6 +741,8 @@ def _pick_best_base(
 def _element_for_skill(gem: GemInfo, game_data: GameData | None = None) -> str:
     if gem.name.lower() in ("cast on critical", "cast on elemental ailment"):
         return "Cold"  # Comet payload
+    if toads.carries(gem):
+        return "Chaos"
     from poe2_engine.skill_profiles import get_skill_profile
 
     prof = get_skill_profile(game_data, gem)

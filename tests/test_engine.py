@@ -458,7 +458,8 @@ def test_day0_all_skills_factorized_bandit_and_tree_crossover(tmp_path: Path) ->
     for must_have in ("Cast on Critical", "Skeletal Arsonist", "Maul", "Plasma Blast", "Dark Effigy", "Whirling Assault"):
         assert must_have in distinct_skills
     # Excludes tier==0 internal/monster gems and pure utility/curse/mark/aura gems (Concoctions appear ONLY on Pathfinder!)
-    for must_exclude in ("Despair", "Sniper's Mark", "Ghost Dance", "Pain Offering", "Cast on Block"):
+    # A Curse can be one since the toads of Doedre's Undoing are proven, see tests/test_toads.py.
+    for must_exclude in ("Sniper's Mark", "Ghost Dance", "Pain Offering", "Cast on Block"):
         assert must_exclude not in distinct_skills
     assert sum(1 for _, a, g in archs if g.name == "Acidic Concoction") <= 1
 

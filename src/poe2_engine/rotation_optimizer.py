@@ -14,6 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
+from poe2_engine import discharge
 from poe2_engine.config import BudgetTier, HONEST_BOSS_CONFIG
 from poe2_engine.data_extractor import GameData, GemInfo
 from poe2_engine.gas_rotation import pustules_kept
@@ -683,6 +684,18 @@ def evaluate_paid_boss_cycle(
     """The paid boss rotation, cut to the time in which the main skill can also pay its Energy Shield cost."""
     paid = _paid_boss_cycle(
         main_gem, main_supports, stats, group_witnesses, game_data, one_button, unfrozen_fallback_dps)
+    blasts = discharge.blasts(main_gem.name, stats, group_witnesses, one_button)
+    if blasts and paid.realized_paid_dps > 0:
+        # The igniting casts take time from the main skill, and both have to be paid from the same Mana.
+        eta, _ = mana_sustainability_factor(
+            stats.mana_cost * blasts.main_share + blasts.mana_per_second / stats.speed, stats.speed, stats)
+        eta = min(eta, paid.mana_throttle_mult)
+        dps = (paid.realized_paid_dps * blasts.main_share * eta / paid.mana_throttle_mult
+               + blasts.dps * eta * (1.0 - paid.utility_overhead_frac))
+        paid = replace(
+            paid, realized_paid_dps=round(dps, 2), mana_throttle_mult=round(eta, 4), own_mana_only=False,
+            duty_cycle_mult=round(paid.duty_cycle_mult * dps / paid.realized_paid_dps, 4),
+            primer_group_index=blasts.igniter.index, primer_skill_name=blasts.igniter.gem_name)
     share = energy_shield_share(stats, paid.mana_throttle_mult) * timed_release_factor(main_gem, stats, "boss")
     if share < 1:
         paid = replace(paid, realized_paid_dps=round(paid.realized_paid_dps * share, 2),
@@ -800,7 +813,8 @@ def with_all_parts(stats: BuildStats, main_gem: GemInfo | None, group_witnesses,
     if main_gem is None or share <= 1.0:
         return stats, share
     own = next((g for g in group_witnesses or () if g.index == 1), None)
-    more = share if (frozen_snipe(main_gem, group_witnesses) or found_charge_gain(own, stats.speed, 0.0) > 1
+    more = share if (discharge.blasts(main_gem.name, stats, group_witnesses)
+                     or frozen_snipe(main_gem, group_witnesses) or found_charge_gain(own, stats.speed, 0.0) > 1
                      or charged_gain(own) > 1 and independent_source(group_witnesses)) else min(
         share, parts_at_once(main_gem, stats, group_witnesses))
     return (replace(stats, effective_dps=stats.effective_dps * more), 1.0) if more > 1.0 else (stats, share)
@@ -1376,10 +1390,8 @@ def _paid_boss_cycle(
                 trace=proxy_trace,
             )
             if proxy_res is not None and proxy_res.active and proxy_res.tier == 1:
-                proxy_realized = proxy_res.realized_dps * (1.0 - util_overhead)
-                if proxy_res.details.get("mode") == "shockwave_on_hit":
-                    # The strikes go on as priced. The shockwaves come on top, less the placement and its Mana.
-                    proxy_realized = max(proxy_realized, realized + proxy_res.bonus_dps * (1.0 - util_overhead))
+                # The skills go on as priced. Shockwaves or bolts come on top, less the placement and its Mana.
+                proxy_realized = realized + proxy_res.bonus_dps * (1.0 - util_overhead)
                 if proxy_realized > realized:
                     proxy_bonus_dps = max(0.0, proxy_realized - realized)
                     realized = proxy_realized

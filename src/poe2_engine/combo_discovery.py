@@ -49,7 +49,9 @@ from poe2_engine.optimizer import (
     _is_meta_trigger,
     is_viable_main_skill,
 )
+from poe2_engine.official_credit import allowed
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
+from poe2_engine.toads import RULE as TOAD_RULE, SUPPORT as TOAD_SUPPORT
 from poe2_engine.uniques import (
     _active_unique_text,
     _slot_compatible,
@@ -735,7 +737,8 @@ def _index_candidate_supports(
             continue
         if any(bad in name_low for bad in skip_substrings):
             continue
-        if "grants_active_skill" in g_tags and name_low not in ("paquate's pact", "trickster's shard"):
+        if "grants_active_skill" in g_tags and name_low not in ("paquate's pact", "trickster's shard") and not (
+                g.name == TOAD_SUPPORT and allowed(TOAD_RULE, "bursts_on_a_boss", source="combo_discovery")):
             continue
         if "conditional" in g_tags or name_low in ("uhtred's exodus", "uhtred's omen", "uhtred's augury", "varashta's blessing"):
             continue

@@ -99,7 +99,7 @@ def test_attack_never_matches_cast_trigger():
 
 
 @pytest.mark.parametrize("duration, limit, bolts", [
-    (3.99, 6, 0), (4.0, 6, 1), (11.99, 6, 2), (12.0, 6, 3), (12.0, 2, 2), (40.0, 6, 6), (12.0, None, 0),
+    (3.99, 6, 0), (4.0, 6, 0), (4.01, 6, 1), (11.99, 6, 2), (12.0, 6, 2), (12.0, 1, 1), (40.0, 6, 6), (12.0, None, 0),
 ])
 def test_interval_only_bolts_respect_duration_and_limit(duration, limit, bolts):
     reg = load_verified_interactions()
@@ -174,12 +174,12 @@ def test_missing_prerequisites_earn_no_cast_bolt(evidence, obj, reason):
 
 def test_interval_bolts_spend_the_limit_before_cast_bolts():
     reg = load_verified_interactions()
-    # A slow caster leaves the full window. Three interval bolts exhaust a limit of three.
+    # A slow caster leaves the full window. Two interval bolts exhaust a limit of two.
     slow = _actor("Arc", speed=0.01, own_dps=156.25)
-    res = price_proxy_rotation(_orb(hit_limit=3), SPAWNER, slow, registry=reg,
+    res = price_proxy_rotation(_orb(hit_limit=2), SPAWNER, slow, registry=reg,
                                event_evidence=_near(paid_actions_in_window=1.0))
     rows = _by_component(res)
-    assert rows["interval_bolts"].amount == 3
+    assert rows["interval_bolts"].amount == 2
     assert rows["cast_trigger_bolts"].reason == "hit_limit_exhausted"
 
 
@@ -238,12 +238,12 @@ def test_paid_cycle_controls():
         m = paid[name, True]
         rows = {d.component: d for d in m.proxy_decisions if d.rule_id == RULE}
         assert rows["cast_trigger_bolts"].reason == "proximity_unobserved"
-        assert rows["interval_bolts"].amount == 3
+        assert rows["interval_bolts"].amount == 2
         assert m.proxy_rule_id == RULE and 0 < m.proxy_bonus_dps < 25_000
-        # Three bolts of 95,000 in a 12.5 s cycle. The old model paid six in 2.4 s.
+        # Two bolts of 95,000 in a 12.5 s cycle. The old model paid six in 2.4 s.
         assert m.realized_paid_dps < 100_000 < 218_458
-        # Never more than the caster's own damage plus three paid interval bolts per cycle.
-        assert m.realized_paid_dps <= 50_000 + 3 * 95_000 / 12.5 + 1
+        # Never more than the caster's own damage plus two paid interval bolts per cycle.
+        assert m.realized_paid_dps <= 50_000 + 2 * 95_000 / 12.5 + 1
         credited = [replace(d, unit="dps", amount=d.amount * 95_000 / 12.5)
                     for d in m.proxy_decisions if d.component == "interval_bolts"]
         assert reconcile(credited, m.realized_paid_dps - 50_000).ok

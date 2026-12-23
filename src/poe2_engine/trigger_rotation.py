@@ -113,6 +113,24 @@ def copied_pack_stats(st, w, *, renew=False, swap=0.0):
     return _with_costs(st, st.effective_dps * factor, [(w, setups)])
 
 
+def granted_probe(worker, spec):
+    """Evaluate a disposable copy with another setting, or with the second skill of a granted group."""
+    from copy import deepcopy
+
+    def evaluate(extra, active, *, weapon=None, payoff=None):
+        probe = deepcopy(spec)
+        probe.update(includeGroupWitness=True, includeExports=False)
+        if weapon:
+            probe.update(activeWeaponSet=weapon, mainSocketGroup=payoff)
+        probe["config"] = {**probe.get("config", {}), **extra}
+        if active:
+            for g in probe["skills"]:
+                if g.get("gems") and g["gems"][0]["name"] == active:
+                    g["mainActiveSkill"] = 2
+        return worker.evaluate_spec(probe)
+    return evaluate
+
+
 def apply_granted_rotation(worker, gd, gem, spec, ev, *, one_button=False, pack=False):
     from copy import deepcopy
     from .gas_rotation import gas_parts, has_ignited_trail, paid_ground_stats
@@ -146,18 +164,7 @@ def apply_granted_rotation(worker, gd, gem, spec, ev, *, one_button=False, pack=
             if note:
                 return replace(ev, stats=paid), note
 
-    def evaluate(extra, active, *, weapon=None, payoff=None):
-        probe = deepcopy(spec)
-        probe.update(includeGroupWitness=True, includeExports=False)
-        if weapon:
-            probe.update(activeWeaponSet=weapon, mainSocketGroup=payoff)
-        probe["config"] = {**probe.get("config", {}), **extra}
-        if active:
-            for g in probe["skills"]:
-                if g.get("gems") and g["gems"][0]["name"] == active:
-                    g["mainActiveSkill"] = 2
-        return worker.evaluate_spec(probe)
-
+    evaluate = granted_probe(worker, spec)
     from .blade_rotation import alternate_payoffs
     stats, notes = triggered_stats(gd, gem, ev, evaluate, one_button=one_button, pack=pack,
                                    payoff_probes=alternate_payoffs(gd, gem, ev, spec, evaluate))

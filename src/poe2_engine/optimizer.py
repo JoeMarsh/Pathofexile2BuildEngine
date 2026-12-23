@@ -33,6 +33,7 @@ from poe2_engine.synergy import (
 )
 from poe2_engine.tree_optimizer import optimize_passive_tree, optimize_weapon_set_split
 from poe2_engine.uniques import optimize_unique_synergies
+from poe2_engine import discharge, toads
 
 
 # Curated high-signal skill pool across all PoE2 weapons & playstyles for fast multi-class screening
@@ -65,10 +66,11 @@ ASCENDANCY_SKILL_SEEDS = {
     "Master at Arms": ("Eviscerate", "Bloodied Blade", "Cyclone", "Perforate"),
     "Infiltrator": ("Gas Arrow", "Shrapnel Trap"),
     "Gemling Legionnaire": ("Incendiary Shot",),
-    "Infernalist": ("Ravenous Swarm",),
-    "Acolyte of Chayula": ("Ice Shot", "Blade Vortex", "Ethereal Knives", "Blade of Night"),
+    "Infernalist": ("Ravenous Swarm", *toads.SEEDS),
+    "Acolyte of Chayula": ("Ice Shot", "Blade Vortex", "Ethereal Knives", "Blade of Night", *toads.SEEDS),
     "Assassin": ("Blade of Night", "Viper Strike"),
-    "Lich": ("Essence Drain",),
+    "Lich": ("Essence Drain", *toads.SEEDS),
+    "Blood Mage": toads.SEEDS,
     "Tactician": ("Glacial Lance",),
     "Chronomancer": ("Ice Nova",),
 }
@@ -140,7 +142,8 @@ def is_viable_main_skill(gem: GemInfo, granted: bool = False, allow_runic_ward: 
     if low == "shrapnel trap":
         return gem.from_item and bool({"TrapTool", "Trap"}.intersection(gem.weapon_types))
     # Exempt permanent Minions from 'warcry' tag exclusion (e.g. Skeletal Brute!)
-    eff_excl = EXCLUDED_MAIN_SKILL_TAGS - ({"warcry"} if "minion" in tags else set())
+    eff_excl = EXCLUDED_MAIN_SKILL_TAGS - ({"warcry"} if "minion" in tags else set()) - (
+        {"curse"} if toads.carries(gem) else set())
     if tags & eff_excl:
         return False
     desc_low = (gem.description or "").lower()
@@ -916,6 +919,8 @@ def _pick_utility_skill_groups(
         if (off_prof_low in ("poison", "chaos_dot") or ("chaos" in eff_tags and not is_ele))
         else ("Elemental Weakness" if is_ele else "Vulnerability")
     )
+    if toads.carries(main_gem):  # the toads deal Chaos damage, whatever their curse is
+        curse_name = "Temporal Chains" if main_gem.name == "Despair" else "Despair"
 
     ks_low_util = {str(k).strip().lower() for k in (allocated_keystones or ())}
     has_whispers_of_doom = "whispers of doom" in ks_low_util and "no spirit" not in ks_low_util
@@ -3377,7 +3382,8 @@ def _build_spec_dict(
             # 2-effect standalone totems (Shockwave Totem, Artillery/Siege Ballista, Dark Effigy): effect #2 is the attacking skill!
             # Damaging Warcries (Fortifying Cry / Seismic Cry) leave mainActiveSkill=1 so engine_bridge.lua's
             # resolveAutoBestWarcrySkill() dynamically selects the highest-DPS legal sub-skill (Shield Wave / Twisted Pact) with 0.00% XML drift!
-            main_act_idx = 2 if (main_gem.has_second_effect and "totem" in set(main_gem.tags)) else 1
+            main_act_idx = 2 if (main_gem.has_second_effect and "totem" in set(main_gem.tags)) or (
+                supports and supports[0].name == toads.SUPPORT) else 1
             main_grp_dict = {
                 "label": "Main Skill",
                 "enabled": True,
@@ -4741,7 +4747,8 @@ def optimize_support_gems(
                     continue
                 candidates.append(pg)
                 cand_names.add(pg.name)
-    chosen: list[GemInfo] = []
+    required = toads.with_support(game_data, main_gem, [], eff_max_supports)
+    chosen: list[GemInfo] = list(required)
     used_names: set[str] = set()
 
     main_tags_eval = set(main_gem.tags)
@@ -4775,6 +4782,7 @@ def optimize_support_gems(
         dps = float(s.effective_dps or 0.0)
         if dps <= 0.0:
             return 0.0
+        dps += discharge.worth(main_gem.name, s, _base_witnesses, one_button)
         if is_minion_main or getattr(s, "blood_magic", False) or getattr(s, "has_infernal_flame", False):
             return dps
         spd = max(0.25, float(s.speed or 1.0))
@@ -4799,6 +4807,7 @@ def optimize_support_gems(
                 dps *= max(0.08, min(1.0, (1.0 / ratio) ** 1.15))
         return dps
 
+    _base_witnesses: list = []
     base_spec = _build_spec_dict(
         cls, asc, level, main_gem, chosen, spirit_gems, gear, nodes, attribute_choices,
         tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
@@ -5008,13 +5017,15 @@ def optimize_support_gems(
         screen["baseline"] = best_raw_dps
         screen["shortlist"] = [s.name for s in candidates]
     for sup in damage_candidates:
-        sup_cfg = _cfg_for_support_trial([sup])
+        if sup in required:
+            continue
+        sup_cfg = _cfg_for_support_trial([*required, sup])
         test_spec = _build_spec_dict(
-            cls, asc, level, main_gem, [sup], spirit_gems, gear, nodes, attribute_choices,
+            cls, asc, level, main_gem, [*required, sup], spirit_gems, gear, nodes, attribute_choices,
             tier.gem_level, tier.gem_quality, sup_cfg, utility_groups=utility_groups, game_data=game_data,
             main_count=main_count, one_button=one_button,
         )
-        ev = _trial_evaluation(test_spec, [sup])
+        ev = _trial_evaluation(test_spec, [*required, sup])
         if ev.ok:
             if sup.name.lower() in _life_cost_sup_names and has_unfunded_life_cost_drain(ev.stats):
                 if screen is not None:
@@ -5058,8 +5069,8 @@ def optimize_support_gems(
 
     def _greedy_stack(skip_brutality=False, *, exchange=None):
         nonlocal last_cfg
-        loc_chosen: list[GemInfo] = []
-        loc_used: set[str] = set()
+        loc_chosen: list[GemInfo] = list(required)
+        loc_used: set[str] = set().union(*(_support_fams(game_data, s) for s in required))
         loc_dps, loc_eval = unlinked
         branch = "alternative" if skip_brutality else "ordinary"
         pool = enumerate(marginal, 1)
@@ -5169,7 +5180,7 @@ def optimize_support_gems(
                   if pair[1][1].name in conditional - equipped]
         winner = (chosen, used_names, best_raw_dps, best_eval)
         for offer in offers[:2]:
-            for slot in range(len(chosen)):
+            for slot in range(len(required), len(chosen)):
                 result = _greedy_stack(exchange=(slot, offer, best_raw_dps, best_eval))
                 if len(result[0]) == len(chosen) and result[2] > winner[2]:
                     winner = result
@@ -6604,7 +6615,8 @@ def run_endgame_optimization(
             earned_cfg = infer_earned_config(
                 HONEST_BOSS_CONFIG, gem, spirit_gems, utility_groups, main_count=main_count, gear=gear,
             )
-            quick_supports = game_data.get_compatible_supports(gem, limit=6)[: min(3, tier.support_slots)]
+            quick_supports = toads.with_support(
+                game_data, gem, game_data.get_compatible_supports(gem, limit=6), 3)[: min(3, tier.support_slots)]
 
             base_spec = _build_spec_dict(
                 cls, asc, tier.character_level, gem, quick_supports, spirit_gems, gear,

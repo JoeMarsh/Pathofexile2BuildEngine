@@ -17,7 +17,10 @@ POLICIES = ("current", "evolution", "coverage", "packages", "hybrid")
 SHARES = {"evolution": 0.35, "coverage": 0.10, "packages": 0.05, "refine": 0.20, "tune": 0.30}
 TUNE_WITHIN = 15.0  # Tune builds at most this far below the best one of the lane.
 TUNE_DEPTH = 2  # Give up on a loadout after this many tries in a row without a gain.
-HOPELESS = 30.0  # Below this the lane has no build of a pair worth keeping, so one more idea costs little.
+PLAYED_LOOKS = 4  # Fresh tries of a pair that many players use. The best of four beats a single one by 4 points.
+SENSIBLE = 50.0  # From here on such a pair needs no more of them.
+PLAYED_FLOOR = 30.0  # Such a pair is tuned from here on, and before builds of its own strength that few people play.
+PLAYED_LIFT = 20.0
 
 
 def isolated_cache(source, target):
@@ -73,11 +76,13 @@ def played_pairs(playstyle):
 
 
 class FirstLooks:
-    """Pairs many players use, each tried at most once in the life of an archive and before the ordinary search.
+    """Pairs many players use, tried before the ordinary search until the lane has a sensible build of them.
 
     A rescored archive counts every old build as a try, and the search does not come back to a pair with a bad one.
-    The old try may have failed on a rule that has changed since. So a pair gets one more look if the lane has nothing
-    above HOPELESS for it. This decides the order of tries and never a score.
+    The old try may have failed on a rule that has changed since. One try also says little: four tries of the same pair
+    often lie 10 points apart. So a pair gets up to PLAYED_LOOKS fresh tries in the life of an archive while its best
+    build is below SENSIBLE. Every pair has its first one before any has a second. This decides the order of tries and
+    never a score.
     """
 
     def __init__(self, archive, candidates, played=()):
@@ -87,23 +92,32 @@ class FirstLooks:
             self.state.setdefault(key, empty)
         eligible = set(candidates)
         self.played = [k for k in played if k in eligible]
+        self.running = set()
 
     def _due(self, key, busy):
-        best = self.archive.archetypes.get(key)
-        # A try can be lost when its lane gives way to another program, so it may start twice.
-        return (key not in busy and key not in self.state["done"] and self.state["started"].get(key, 0) < 2
-                and (best is None or best.verified is not True or best.fitness < HOPELESS))
+        best, made = self.archive.archetypes.get(key), self._made(key)
+        # A try can be lost when its lane gives way to another program, so one more than that may start.
+        return (key not in busy and made < PLAYED_LOOKS and self.state["started"].get(key, 0) < made + 2
+                and (best is None or best.verified is not True or best.fitness < SENSIBLE))
+
+    def _made(self, key):
+        made = self.state["done"].get(key, [])
+        return len(made) if isinstance(made, list) else 1  # Archives from before v3.21 hold the result of a single try.
 
     def next(self, busy=()):
         """The next pair, or None for a try of the ordinary search."""
-        key = next((k for k in self.played if self._due(k, busy)), None)
+        key = min((k for k in self.played if self._due(k, busy)), key=self._made, default=None)
         if key is not None:
             self.state["started"][key] = self.state["started"].get(key, 0) + 1
+            self.running.add(key)
         return key
 
     def done(self, key, fitness=None):
-        if key in self.state["started"]:
-            self.state["done"].setdefault(key, fitness)
+        """Book a finished try. Later tries of the ordinary search and tuning of the same pair do not count."""
+        if key in self.running:
+            self.running.discard(key)
+            made = self.state["done"].get(key, [])
+            self.state["done"][key] = [*(made if isinstance(made, list) else [made]), fitness][:PLAYED_LOOKS]
 
 
 class DiscoveryScheduler:
@@ -114,8 +128,9 @@ class DiscoveryScheduler:
         estimate = parent.get("experimental_fitness") if self.archive.experimental_search else None
         return parent["fitness"] if estimate is None else estimate
 
-    def __init__(self, archive, candidates, proposals, policy, seed, hints=None, known=None):
+    def __init__(self, archive, candidates, proposals, policy, seed, hints=None, known=None, played=()):
         self.archive = archive
+        self.played = set(played or ())
         self.keys = list(dict.fromkeys(candidates))
         self.policy = policy
         self.state = archive.discovery_state
@@ -174,7 +189,8 @@ class DiscoveryScheduler:
             best, rival = built.get(k), self.challengers.get(k)
             if rival is not None:
                 out[k] = dict(entry=rival["entry"], depth=0, rival=True)
-            elif (best is not None and best.verified and getattr(best, "priced_spec", None) and best.fitness >= floor
+            elif (best is not None and best.verified and getattr(best, "priced_spec", None)
+                  and best.fitness >= (min(floor, PLAYED_FLOOR) if k in self.played else floor)
                   and self.tuning.get(k, {}).get("depth", 0) < TUNE_DEPTH):
                 out[k] = dict(entry=best.to_dict(), depth=self.tuning.get(k, {}).get("depth", 0), rival=False)
         return out
@@ -270,7 +286,8 @@ class DiscoveryScheduler:
         elif lane == "coverage":
             key = min(missing, key=lambda k: (depth(k), self.order[k]))
         elif lane == "tune":
-            key = max(tunable, key=lambda k: tunable[k]["entry"]["fitness"] - self.tuning.get(k, {}).get("tries", 0))
+            key = max(tunable, key=lambda k: tunable[k]["entry"]["fitness"] - self.tuning.get(k, {}).get("tries", 0)
+                      + (PLAYED_LIFT if k in self.played and tunable[k]["entry"]["fitness"] < SENSIBLE else 0.0))
             self.sources[seq] = tunable[key]
         elif lane == "refine":
             key = max(viable, key=lambda k: self.archive.selection(self.archive.archetypes[k]) - 2 * self.attempts[k])

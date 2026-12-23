@@ -371,6 +371,10 @@ def price_proxy_rotation(
         producer_stats=obj.stat_ids,
         consumer_stats=c_stats,
     )
+    if eligible and rule.pricing_constraints.interaction_mode == "shockwave_on_hit" and (
+            consumer.speed <= 0 or {"herald", "warcry"} & set(consumer.tags)):
+        # Some Heralds and Warcries carry the tag "attack". Nobody swings anything with them.
+        eligible, why = False, "consumer_never_strikes"
     if not eligible or not _endpoints_match(rule, obj, consumer):
         why = why or "endpoint_mismatch"
         decisions.append(decision(rule, "eligibility", obj.skill_name, consumer.name, allowed=False,
@@ -551,7 +555,9 @@ def price_proxy_rotation(
         else:
             # Manual placement (Tempest Bell / Molten Forge) bounded by shockwave CD & hit limit
             sw_cd = max(0.05, obj.shockwave_cd_s) if obj.shockwave_cd_s > 0 else 0.30
-            per_obj_rate = min(consumer_rate * consumer.hit_prob, 1.0 / sw_cd)
+            # A shockwave needs a hit, so it waits for the first one after the cooldown.
+            strikes = max(1, math.ceil(sw_cd * consumer_rate - 1e-9))
+            per_obj_rate = consumer_rate / (strikes - 1 + 1 / max(0.01, consumer.hit_prob))
             max_sw_in_dur = per_obj_rate * duration_s
             if consumer.unlimited_bell_hits or obj.hit_limit is None or obj.hit_limit <= 0:
                 sw_per_obj = max_sw_in_dur
@@ -610,15 +616,17 @@ def price_proxy_rotation(
         can_trigger = observed and trigger_part is not None and trigger_part.supported and limit > 0
         # Window ends at the duration or when the shared limit is spent.
         window = duration_s
+        # The bolt that falls on the last moment does not count.
+        bolts_in = lambda seconds: max(0, math.ceil(seconds / obj.bolt_interval_s - 1e-9) - 1)
         max_cast = min(float(ev.paid_actions_in_window), casts_per_s * duration_s) if can_trigger else 0.0
         if can_trigger and casts_per_s > 0:
             for k in range(int(limit) + 1):  # k interval bolts before the limit is spent
                 need = limit - k
                 w = (need / casts_per_s) if need > 0 else k * obj.bolt_interval_s
-                if need <= max_cast and w <= duration_s and math.floor(w / obj.bolt_interval_s + 1e-9) == k:
+                if need <= max_cast and w <= duration_s and bolts_in(w) == k:
                     window = w
                     break
-        interval_bolts = math.floor(window / obj.bolt_interval_s + 1e-9)
+        interval_bolts = bolts_in(window)
         if limit > 0:
             interval_bolts = min(interval_bolts, limit)
         elif not limit:

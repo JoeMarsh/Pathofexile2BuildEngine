@@ -7,7 +7,7 @@ import pytest
 
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.gear import GearPlan
-from poe2_engine.granted_synergies import append_granted_groups, discovery_blueprints
+from poe2_engine.granted_synergies import append_granted_groups, discovery_blueprints, proven_notable
 from poe2_engine.pob_optimizer import _infer_weapon_type, _main_weapon_set
 from poe2_engine.pob_runtime import BuildStats, GroupWitness
 from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
@@ -123,3 +123,14 @@ def test_trigger_and_paid_setup_do_not_also_pay_manual_overhead(gd):
     assert evaluate_paid_boss_cycle(main, [], stats, witnesses, gd).utility_overhead_frac == 0
     witnesses.append(GroupWitness(4, "Curse (Vulnerability)", "Vulnerability", is_curse=True))
     assert evaluate_paid_boss_cycle(main, [], stats, witnesses, gd).utility_overhead_frac > 0
+
+
+def test_every_try_gets_a_granted_skill_that_a_verified_rule_pays(gd, monkeypatch):
+    from poe2_engine import official_credit
+    vortex = gd.gems_by_name["Blade Vortex"]
+    assert proven_notable(gd, "Acolyte of Chayula", vortex) == "Herald of the Dreamer"
+    assert not proven_notable(gd, "Deadeye", vortex), "no such notable there"
+    # Dart Traps are offered as an experiment only, because their rule is unverified.
+    assert not proven_notable(gd, "Infiltrator", gd.gems_by_name["Shrapnel Trap"])
+    monkeypatch.setattr(official_credit, "allowed", lambda *a, **k: False)
+    assert not proven_notable(gd, "Acolyte of Chayula", vortex)

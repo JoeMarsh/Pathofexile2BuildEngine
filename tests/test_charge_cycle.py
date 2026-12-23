@@ -255,6 +255,16 @@ def test_one_engage_pays_for_three_charged_lances(gd, monkeypatch):
     assert paid([lance(), pair]).charge_cycle is None, "the part of the rule can be switched off apart from Eviscerate"
 
 
+def test_a_question_about_freeze_does_without_the_game_data(gd):
+    """This call has no game data. It ended ten of our training tries for this skill with an error."""
+    from poe2_engine.optimizer import infer_earned_config
+    from poe2_engine.verifier import compute_freeze_duty_cycle
+    skill, supports, groups = gd.find_gem("Glacial Lance"), ["Rage III"], [lance(), source(gem_name="Engage")]
+    build = stats(speed=2., average_burst_hits=1, frenzy_capacity=3, effective_dps=1e5)
+    assert compute_freeze_duty_cycle(skill, supports, build, groups).duty_cycle_mult > 0
+    assert infer_earned_config({}, skill, [], [], supports=supports, eval_stats=build, group_witnesses=groups) is not None
+
+
 def test_the_pools_limit_the_lances_of_a_refill(gd):
     from poe2_engine.charge_cycle import single_cycle, single_pack_stats
     build = stats(speed=2., average_burst_hits=1, frenzy_capacity=3, effective_dps=1e5, mana_cost=40, mana_regen=1000)

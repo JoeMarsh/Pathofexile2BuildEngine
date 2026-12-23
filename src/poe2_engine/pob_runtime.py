@@ -298,6 +298,7 @@ class BuildStats:
     projectiles_not_fired: bool = False
     spread_std_dev: float = 0.0
     consumes_freeze: bool = False
+    discharge_hit: float = 0.0  # average blast of Elemental Discharge on the main skill after a consumed Ignite
     minion_speed: float = 0.0
     minion_hit_dps: float = 0.0
     minion_area_radius: float = 0.0  # of the Minion's priced skill, in PoB units of 0.1 m
@@ -647,6 +648,7 @@ class BuildStats:
             projectiles_not_fired=bool(d.get("projectilesNotFired", False)),
             spread_std_dev=max(0.0, float(d.get("spreadStdDev", 0.0) or 0.0)),
             consumes_freeze=bool(d.get("consumesFreeze", False)),
+            discharge_hit=float(d.get("dischargeHit", 0.0) or 0.0),
         )
 
 
@@ -1000,6 +1002,10 @@ class EvaluationResult:
             )
         witnesses = [GroupWitness.from_dict(w) for w in (raw.get("groupWitnesses") or []) if isinstance(w, dict)]
         stats = BuildStats.from_dict(raw.get("stats", {}))
+        if raw.get("stats", {}).get("toads"):
+            from .toads import price
+
+            stats = price(stats, raw["stats"]["toads"])
         if stats.untimed_ratio < 1:
             main = str(raw.get("mainSkillName", ""))
             stats = replace(stats, untimed_ratio=next(

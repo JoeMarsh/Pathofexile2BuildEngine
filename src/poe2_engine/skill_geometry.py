@@ -13,7 +13,7 @@ Unit conventions across public dataclasses:
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass, fields as dc_fields
+from dataclasses import dataclass, fields as dc_fields, replace
 import json
 import math
 import os
@@ -102,6 +102,8 @@ SLAM_CONTACT_M = {"FuriousSlamPlayer": 0.72, "EarthquakePlayer": 0.98, "RollingS
                   "SuperchargedSlamPlayer": 1.93}
 # These jump to a place up to 8 m away and burst there, so they reach what any burst aimed at a place reaches.
 LEAPS_TO_A_PLACE = frozenset({"LeapSlamPlayer", "MoltenCrashPlayer"})
+# The toads of Doedre's Undoing leap at a monster and burst there.
+TOAD_BURST = "ChaosFrogExplosionPlayer"
 # One use of these is one burst of the first radius, aimed at a place. Comet's second radius belongs to its Fire-infused
 # version. All three shots of an Oil Barrage hit the same monsters, and the damage of a use already holds all three.
 # The shrapnel of Molten Blast is not credited: nobody has shown how wide its cone is or what it kills.
@@ -2331,4 +2333,9 @@ def resolve_skill_geometry(
         idx = get_skill_geometry_index(db_path=db_path)
     except (FileNotFoundError, ValueError, RuntimeError):
         return None
-    return idx.resolve(skill_name_or_id, level=level, eval_stats=eval_stats, witness=witness, **overrides)
+    shape = idx.resolve(skill_name_or_id, level=level, eval_stats=eval_stats, witness=witness, **overrides)
+    if shape is not None and getattr(eval_stats, "skill_flags", {}).get("toads"):
+        # Cast from the range of the curse, burst with the area of a toad.
+        burst = idx.resolve(TOAD_BURST, level=level, eval_stats=eval_stats, **overrides)
+        return replace(burst, range_m=shape.range_m) if burst is not None else None
+    return shape

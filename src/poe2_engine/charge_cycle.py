@@ -35,8 +35,9 @@ def takes_one_charge(gem):
 
 
 def single_charge_source(gd, gem, supports, stats, groups):
-    """The pair of swords for a skill that takes one charge. A support like Ferocity would take the charges as well."""
-    if not takes_one_charge(gem) or stats.resonance_keystone or any(gd.gem_has_skill_type(
+    """The pair of swords for a skill that takes one charge. A support like Ferocity would take the charges as well.
+    Callers that only ask about Freeze come without the game data. They get no payment."""
+    if gd is None or not takes_one_charge(gem) or stats.resonance_keystone or any(gd.gem_has_skill_type(
             gd.gems_by_name.get(s) if isinstance(s, str) else s, "SkillConsumesFrenzyChargesOnUse") for s in supports or ()):
         return None
     from .official_credit import allowed
