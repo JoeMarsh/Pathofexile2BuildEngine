@@ -3004,6 +3004,53 @@ def _enforce_non_negative_spirit(
 ENTRY_BOOKKEEPING = {"updated_at", "qualification", "inputs", "trial_account", "certified", "certification_stage"}
 
 
+# A one-button page is worth pricing a second time when the general build leads the dedicated one by this much.
+BORROW_LEAD = 2.0
+
+
+def _one_button_copy(entry: ArchiveEntry) -> tuple[ArchiveEntry, bool]:
+    """The build played with its main skill alone, and whether that makes it another build."""
+    derived = (bool(entry.one_button), entry.clear_skill, entry.combo_partner) != (True, "", "")
+    out = copy.copy(entry)
+    out.one_button = True
+    out.clear_skill = ""
+    out.combo_partner = ""
+    out.combo_mechanic = ""
+    if derived:
+        # It does not inherit the assessment of the build it came from.
+        out.qualification = None
+    return out, derived
+
+
+def _page_score(record: dict[str, Any] | None) -> float:
+    variant = ((record or {}).get("variants") or {}).get("balanced") or {}
+    return float(variant.get("score") or 0.0)
+
+
+def _settle_rivals(rivals: dict[str, str], builds: dict, alts: dict, record) -> dict[str, str]:
+    """Drop the losing candidate of every page. Returns the pages that now show their rival, with its cache key.
+
+    `record(key)` returns the current evaluation or None. A rival that could not be priced never wins, and a tie
+    keeps the page's own build."""
+    shown = {}
+    for bid, rival in rivals.items():
+        row, other_alts = builds.pop(rival), alts.pop(rival, {})
+        if _page_score(record(rival)) > _page_score(record(bid)):
+            builds[bid], alts[bid], shown[bid] = row, other_alts, rival
+    return shown
+
+
+def _drop_idle_pages(builds: dict, aliases: dict[str, str], record) -> list[str]:
+    """Remove one-button pages whose build deals no damage without its second skill. Old links go to the general page."""
+    idle = [bid for bid in builds if bid.startswith("1b_") and bid[3:] in builds and record(bid)
+            and float(record(bid)["variants"]["balanced"].get("dps") or 0.0) <= 1.0]
+    for bid in idle:
+        del builds[bid]
+        aliases[bid] = bid[3:]
+        aliases.update({old: bid[3:] for old, new in list(aliases.items()) if new == bid})
+    return idle
+
+
 def _priced_site_build(worker, gd, econ, e, budget_name, one_button):
     """The exact build training priced, with its import file. None when the entry does not save one.
 
@@ -3969,6 +4016,7 @@ def _export_static_site(
         a_1b = raw_archives.get((canonical_tier, ps_1b, True))
         ded_1b_maps[ps_1b] = dict(a_1b.archetypes) if a_1b else {}
 
+    rivals: dict[str, str] = {}
     cand_1b_by_key: dict[str, tuple[ArchiveEntry, bool]] = {}
     for akey in all_std_keys:
         e_c = bal_map.get(akey) or sc_map.get(akey) or hc_map.get(akey)
@@ -4019,30 +4067,26 @@ def _export_static_site(
         ):
             # Standard unified build is already pure 1-button -> no duplicate file needed!
             continue
-        e_1b_clean = copy.copy(e_1c)
-        e_1b_clean.one_button = True
-        e_1b_clean.clear_skill = ""
-        e_1b_clean.combo_partner = ""
-        e_1b_clean.combo_mechanic = ""
         bid_1b = _slugify(f"1b_{akey}")
-        if (bool(e_1c.one_button), e_1c.clear_skill, e_1c.combo_partner) != (True, "", ""):
-            # A stripped copy is another build. It does not inherit the assessment of the one it came from.
-            e_1b_clean.qualification = None
+        e_1b_clean, derived = _one_button_copy(e_1c)
+        if derived:
             derived_bids.add(bid_1b)
         unique_builds[bid_1b] = (e_1b_clean, canonical_tier, "balanced", True)
+        general = bal_map.get(akey) or sc_map.get(akey) or hc_map.get(akey)
+        if is_ded and general is not None and general.fitness > e_1c.fitness + BORROW_LEAD:
+            # The one-button list saw less training. Price the general build without its second skill as well and
+            # keep whichever page scores higher.
+            rivals[bid_1b] = f"{bid_1b}:general"
+            unique_builds[rivals[bid_1b]] = (_one_button_copy(general)[0], canonical_tier, "balanced", True)
         alts_1b: dict[str, ArchiveEntry] = {}
         for ps_k in ("softcore", "hardcore"):
             ae = ded_1b_maps[ps_k].get(akey)
             if ae is not None and ae is not e_1c:
-                ae_c = copy.copy(ae)
-                ae_c.one_button = True
-                ae_c.clear_skill = ""
-                ae_c.combo_partner = ""
-                if (bool(ae.one_button), ae.clear_skill, ae.combo_partner) != (True, "", ""):
-                    ae_c.qualification = None
-                alts_1b[ps_k] = ae_c
+                alts_1b[ps_k] = _one_button_copy(ae)[0]
         if alts_1b:
             alt_entries_by_bid[bid_1b] = alts_1b
+            if bid_1b in rivals and "hardcore" in alts_1b:
+                alt_entries_by_bid[rivals[bid_1b]] = {"hardcore": alts_1b["hardcore"]}
         for lt in ("endgame", "mid_game", "league_start", "ssf"):
             for lps in ("balanced", "softcore", "hardcore"):
                 legacy_aliases[_slugify(f"{lt}_{lps}_1b_{akey}")] = bid_1b
@@ -4238,12 +4282,22 @@ def _export_static_site(
     granted_asc_skills = extract_ascendancy_granted_skills(gd)
     synergy_graph = get_synergy_graph(gd)
 
+    priced_as: dict[str, str] = {}  # page -> cache key, where the page shows its rival
+
     def _get_fresh_cached_ev(bid_key: str) -> dict[str, Any] | None:
-        rec = eval_cache.get(bid_key)
+        rec = eval_cache.get(priced_as.get(bid_key, bid_key))
         exp_sig = expected_sigs.get(bid_key)
         if exp_sig and _fresh_site_evaluation(rec, exp_sig):
             return rec
         return None
+
+    settled = _settle_rivals(rivals, unique_builds, alt_entries_by_bid, _get_fresh_cached_ev)
+    for bid, rival in settled.items():
+        expected_sigs[bid], priced_as[bid] = expected_sigs[rival], rival
+        derived_bids.add(bid)
+    for bid in _drop_idle_pages(unique_builds, legacy_aliases, _get_fresh_cached_ev):
+        alt_entries_by_bid.pop(bid, None)
+        derived_bids.discard(bid)
 
     # Never overwrite previously calculated DPS and share codes with archive estimates
     # after a verifier upgrade, an evaluation failure or a partial refresh.
@@ -4255,7 +4309,7 @@ def _export_static_site(
         )
 
     if enrich_pob and _add_mechanic_evidence([
-        (eval_cache[bid]["variants"][key], row[3])
+        (eval_cache[priced_as.get(bid, bid)]["variants"][key], row[3])
         for bid, row in unique_builds.items()
         for key in ("softcore", "hardcore", "balanced")
     ], cache_dir, workers, progress_cb):
