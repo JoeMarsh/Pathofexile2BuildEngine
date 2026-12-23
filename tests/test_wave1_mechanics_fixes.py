@@ -82,20 +82,24 @@ def test_e4_ravenous_swarm_uses_leftover_spirit_for_co_minions():
 
 
 def test_e4_uruks_smelting_credited_for_armour_breaking_minion():
-    from poe2_engine.pob_runtime import BuildStats
+    from dataclasses import replace
+
+    from poe2_engine.pob_runtime import BuildStats, GroupWitness
     from poe2_engine.verifier import witness_earned_config
     gd = load_game_data(auto_extract=False)
     gem = gd.find_gem("Ravenous Swarm")
     uruk = gd.find_gem("Uruk's Smelting")
     ab = gd.gems_by_name.get("Armour Demolisher II") or gd.gems_by_name.get("Armour Breaker")
     assert uruk is not None and ab is not None
-    stats = BuildStats.from_dict({"mana": 500.0, "canArmourBreak": True})
-    groups = [{"label": "Main", "enabled": True, "gems": [{"name": "Ravenous Swarm"}, {"name": "Uruk's Smelting"}, {"name": "Armour Breaker"}]}]
-    cfg, _ = witness_earned_config(
-        {"enemyIsBoss": "Pinnacle"}, gem, [], groups, stats, game_data=gd,
-        supports=[uruk, ab],
-    )
-    assert cfg.get("multiplierUruksSmeltingStacks") == 4, cfg
+    flagged = BuildStats.from_dict({"mana": 500.0, "canArmourBreak": True})
+    measured = replace(flagged, minion_armour_break=500, minion_enemy_armour=8000, minion_hit_dps=1000, minion_speed=5,
+                       minion_hit_chance=100, minion_break_duration=15, active_minion_limit=1, skill_cooldown=3)
+    main = GroupWitness(1, "Main", "Ravenous Swarm", gems=["Ravenous Swarm", "Uruk's Smelting", "Armour Breaker"])
+    earned = lambda st: witness_earned_config({"enemyIsBoss": "Pinnacle"}, gem, [], [], st, game_data=gd,
+                                              supports=[uruk, ab], group_witnesses=[main])[0]
+    # A break lasts 15 seconds, and the swarm needs over 6 more for the next one.
+    assert earned(measured).get("multiplierUruksSmeltingStacks") == 1
+    assert not earned(flagged).get("multiplierUruksSmeltingStacks")
 
 
 def test_p1_preview_sigil_of_power_default_placeholder_is_zero():

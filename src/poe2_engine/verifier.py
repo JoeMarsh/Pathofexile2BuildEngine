@@ -310,7 +310,7 @@ def _charged_mark_source(
 
 
 def periodic_wither(witnesses: list[GroupWitness], seconds: float = 60.0) -> float:
-    """Mean stacks in a fresh boss window, assuming continuous aura contact.
+    """Mean stacks in a fresh boss window while the boss stays in the Presence (`boss_states.boss_in_presence`).
 
     A pulse starts after one interval. Its contribution ends at expiry,
     replacement by the tenth later pulse, or the end of the window.
@@ -438,9 +438,12 @@ def witness_earned_config(
         or "merging" in tags
     )
     if is_melee_or_close or "Moving" not in cfg:
-        cfg["conditionMoving"] = not ("channelling" in tags and mlow in ("incinerate", "flameblast", "snipe", "siege cascade", "plasma blast"))
+        # Preview reports no speed for a skill that holds the player in place (`can_perform_skill_while_moving`).
+        cfg["conditionMoving"] = (bool({"minion", "totem"} & tags) or stats.moving_skill_speed > 0) and not (
+            "channelling" in tags and mlow in ("incinerate", "flameblast", "snipe", "siege cascade", "plasma blast"))
     if is_melee_or_close:
-        cfg["enemyDistance"] = 10
+        from .optimizer import engage_distance
+        cfg["enemyDistance"] = engage_distance(main_gem)
     elif "projectile" in tags or "grenade" in tags or bool(skill_flags.get("projectile")):
         cfg["enemyDistance"] = max(35, int((base_config or {}).get("enemyDistance") or 35))
 
@@ -462,22 +465,19 @@ def witness_earned_config(
             cfg["conditionEnemyFrozen"] = True
             cfg["conditionFrozenEnemyRecently"] = True
     else:
-        # Chill does not require 100% Poise buildup; earned by Cold hit damage when Cold can chill, or Chilling areas
+        # Chill needs no full buildup, only hits strong enough for 30%. Frost Bomb and Ice Nova Chill with their hits too.
         # Arctic Armour can retaliate against a melee attacker. A reservation
         # supplies neither a contact on this enemy nor sustained chill.
-        has_chill_area = any(
-            n in (spirit_names | util_gem_names | ({mlow} if "elemental focus" not in sup_set else set()))
-            for n in ("frost bomb", "chilling ground", "ice nova")
-        )
         can_hit_chill = (
             not stats.cold_cannot_freeze
             and not stats.deal_no_elemental
             and not stats.deal_no_cold
             and ("elemental focus" not in sup_set)
-            and ((stats.cold_dps > 250.0 and not stats.cannot_chill)
-                 or any(gw.freeze_buildup_per_use > 0.05 for gw in active_witnesses))
+            and not stats.cannot_chill
+            and any(_probabilistic_uptime(gw.chill_chance, stats.minion_speed if gw.is_minion and gw.index == 1 else gw.speed,
+                                          8.0) >= 0.70 for gw in active_witnesses)
         )
-        if has_chill_area or can_hit_chill:
+        if can_hit_chill:
             cfg["conditionEnemyChilled"] = True
 
     # Shock: witnessed >= 70% steady-state uptime over 8s Shock duration across any active non-herald group
@@ -529,8 +529,10 @@ def witness_earned_config(
             cfg["conditionEnemyPoisoned"] = True
 
     # Wither & Armour Break & Corrosion
+    from poe2_engine.boss_states import armour_stays_broken, boss_in_presence, boss_states
+
     stacks = int(periodic_wither(witnesses))
-    if stacks:
+    if stacks and boss_in_presence(main_gem, stats):
         cfg["multiplierWitheredStackCount"] = stacks
     from poe2_engine.melee_discovery import applies_sundered_armour, armour_opener, witnessed_stance
 
@@ -543,7 +545,8 @@ def witness_earned_config(
         if fracture and stats.speed * fracture[0].armour_break_duration > 2:
             cfg["conditionEnemyArmourBroken"] = True
             cfg["conditionEnemySunderedArmour"] = True
-    elif can_credit_break or sustained_minion_break(main_gem, stats, group_witnesses):
+    elif (can_credit_break and armour_stays_broken(active_witnesses)) or sustained_minion_break(
+            main_gem, stats, group_witnesses):
         cfg["conditionEnemyArmourBroken"] = True
     if stats.can_corrode:
         cfg["multiplierCorrosionStackCount"] = 4
@@ -671,15 +674,6 @@ def witness_earned_config(
     if "flame wall" in equipped_names and ("projectile" in tags or bool(skill_flags.get("projectile"))):
         cfg["flameWallAddedDamage"] = True
 
-    if stats.can_apply_fire_exposure:
-        cfg["conditionEnemyFireExposure"] = True
-    if stats.can_apply_cold_exposure:
-        cfg["conditionEnemyColdExposure"] = True
-    if stats.can_apply_lightning_exposure:
-        cfg["conditionEnemyLightningExposure"] = True
-    if stats.can_apply_critical_weakness:
-        cfg["conditionEnemyCriticalWeakness"] = True
-        cfg["enemyCriticalWeaknessStacks"] = 10
     if "scavenged plating" in equipped_names and can_credit_break:
         cfg["scavengedPlatingStacks"] = 10
     if stats.life_leech_rate > 0.0:
@@ -708,43 +702,13 @@ def witness_earned_config(
         cfg["conditionCritRecently"] = True
 
     asc_notables = {str(x).lower() for x in (stats.allocated_asc_notables or [])}
-    if "predatory instinct" in asc_notables:
-        cfg["conditionEnemyHasOpenWeakness"] = True
-        cfg["conditionOpenWeaknessEnemyPresence"] = True
-    if "strike twice" in asc_notables and cfg.get("conditionEnemyShocked"):
-        cfg["ShockStacks"] = 2
-    if "gathering winds" in asc_notables:
-        cfg["multiplierTailwind"] = 6
-    if "quicksand hourglass" in asc_notables:
-        cfg["buffQuicksandHourglass"] = True
+    boss_states(cfg, main_gem, stats, active_witnesses, hit_speed)
     if "refracted infusion" in asc_notables and bool(
         equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
     ):
         cfg["conditionInfusionConsumedRecently"] = True
-    # The Totem casts and the player sacrifices nothing.
-    if "eldritch empowerment" in asc_notables and stats.energy_shield > 0.0 and "totem" not in (main_gem.tags or ()):
-        cfg["eldritchEmpowermentSacrifice"] = True
-    _has_stealth_source = bool(
-        {"shadow step", "withering step", "smoke bomb", "grasp of darkness", "darkness", "vanish"} & equipped_names
-        or any(k in asc_notables for k in ("embrace the darkness", "nightfall", "shadow dancer", "hidden in plain sight"))
-    )
-    if not one_button and "eclipse" in equipped_names and _has_stealth_source and (
-        mlow == "blade of night"
-        or stats.can_impale
-        or "impale" in equipped_names
-        or "target: maligaro's workshop" in asc_notables
-    ):
-        cfg["conditionInStealth"] = True
-        cfg["conditionAmbushing"] = True
     if mlow == "incendiary shot" and "rapid shot" in util_gem_names and not one_button:
         cfg["incendiaryShotConsumedHeat"] = True
-    if "uruk's smelting" in equipped_names and (
-        can_credit_break
-        or "eroding sands" in equipped_names
-        or "armour breaker" in equipped_names
-        or "splinter" in equipped_names
-    ):
-        cfg["multiplierUruksSmeltingStacks"] = 4
     from .rotation_optimizer import requires_wall_shatter
     if requires_wall_shatter(main_gem) and freeze_dc.shatter_group_index > 1:
         cfg["conditionShieldWallSlammed"] = True

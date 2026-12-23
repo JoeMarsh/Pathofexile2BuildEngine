@@ -135,27 +135,34 @@ def test_fast_gem_swap_cannot_leave_automation_latched(worker):
 
 
 def test_withering_presence_is_offered_to_every_burning_build_and_counts_in_the_estimate():
-    """Withered raises all Damage over Time since 1.0. The Spirit step offered the aura to Chaos skills only."""
+    """Withered raises all Damage over Time since 1.0. The Spirit step offered the aura to Chaos skills only.
+
+    Its Presence ends at 4 metres, so a skill that reaches further waits for a rule.
+    """
     from types import SimpleNamespace as NS
 
     from poe2_engine.config import BUDGET_TIERS
     from poe2_engine.gear import GearPlan
     from poe2_engine.optimizer import WITHER_ESTIMATE, optimize_spirit_gems
-    from poe2_engine.pob_runtime import BuildStats, EvaluationResult
+    from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness
     from poe2_engine.scoring import score_evaluation
 
     gd = load_game_data(auto_extract=False)
     cls = gd.find_class("Witch")
-    asc, gem, tier = gd.find_ascendancy(cls, "Lich"), gd.find_gem("Incinerate"), BUDGET_TIERS["endgame"]
+    asc, gem, tier = gd.find_ascendancy(cls, "Lich"), gd.find_gem("Flameblast"), BUDGET_TIERS["endgame"]
     gear = GearPlan(weapon_type="Wand", defense_profile="es_hybrid", offense_profile="elemental_hit", items=[], estimated_divines=0.0)
-    result = lambda ok, **s: EvaluationResult(ok, 95, "Witch", "Lich", "Incinerate", 0, 0, stats=BuildStats.from_dict(s))
+    result = lambda ok, **s: EvaluationResult(ok, 95, "Witch", "Lich", "Flameblast", 0, 0, stats=BuildStats.from_dict(s))
     refuse = lambda *a, **k: result(False)
-    for dot, offered in ((90., True), (5., False)):
-        ev = result(True, effectiveDPS=100., totalDotDPS=dot, life=2000., spiritUnreserved=40)
+    for dot, radius, offered in ((90., 25., True), (5., 25., False), (90., 60., False)):
+        ev = result(True, effectiveDPS=100., totalDotDPS=dot, life=2000., spiritUnreserved=40, areaRadius=radius)
         trace = {}
         optimize_spirit_gems(NS(evaluate_spec=refuse, evaluate_skills_fast=refuse), gd, cls, asc, gem, [], [], gear, [], {}, tier,
                              ev, score_evaluation(ev, tier, gem, 0.), trace=trace)
         assert ("Withering Presence" in trace["eligible"]) == offered
     aura = gd.find_gem("Withering Presence")
-    assert infer_earned_config({}, gem, [aura])["multiplierWitheredStackCount"] == WITHER_ESTIMATE
-    assert "multiplierWitheredStackCount" not in infer_earned_config({}, gem, [])
+    near, stacks = result(True, areaRadius=25., mana=100.).stats, "multiplierWitheredStackCount"
+    assert infer_earned_config({}, gem, [aura], eval_stats=near)[stacks] == WITHER_ESTIMATE
+    pulses = [GroupWitness(5, "Aura", aura.name, is_reservation=True, wither_period=1.4, duration=6.)]
+    assert infer_earned_config({}, gem, [aura], eval_stats=near, group_witnesses=pulses)[stacks] == 4
+    assert stacks not in infer_earned_config({stacks: 3}, gem, [], eval_stats=near)
+    assert stacks not in infer_earned_config({}, gd.find_gem("Gas Arrow"), [aura], eval_stats=near)

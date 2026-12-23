@@ -2261,10 +2261,19 @@ def resolve_stat_set_conditions_from_groups(
 
 
 # The second part of these hits three to seven times as hard, but asks for more than a use. Three need a release with
-# Perfect Timing, whose Explosion on a Frozen target gives Snipe a third part. The final spike of Glacial Cascade needs
-# the enemy at the end of its line. Each waits for its rule.
+# Perfect Timing, whose Explosion on a Frozen target gives Snipe a third part. The Slam of Stampede ends a whole charge.
+# Each waits for its rule.
 GATED_PARTS = {"snipe": "perfect_timing_release", "perfect strike": "perfect_timing_release",
-               "gathering storm": "perfect_timing_release", "glacial cascade": "own_parts_at_once"}
+               "gathering storm": "perfect_timing_release", "stampede": "own_parts_at_once"}
+
+
+def engage_distance(gem: GemInfo) -> int:
+    """Distance of a melee hit to the boss in tenths of a metre. Who is paid the final spike of Glacial Cascade stands
+    at the end of its line, too far for Close Combat."""
+    from .official_credit import allowed
+
+    return 48 if gem.name == "Glacial Cascade" and allowed(
+        "own_parts_at_once", "glacial_cascade", actor=gem.name, action=gem.name, source="optimizer") else 10
 
 
 def _default_stat_set_for_gem(
@@ -2638,6 +2647,7 @@ def infer_earned_config(
 
     tags = set(main_gem.tags)
     from .armour_cycle import sustained_minion_break
+    from .boss_states import armour_stays_broken, boss_in_presence, boss_states
 
     # The player's capability flag cannot witness a summoned actor's hits,
     # boss armour threshold, or a consuming link's reapplication cycle.
@@ -2702,8 +2712,8 @@ def infer_earned_config(
         or bool(skill_flags.get("merging"))
     )
     if is_close_or_merging:
-        cfg["enemyDistance"] = 10
-        cfg["conditionAtCloseRange"] = True
+        cfg["enemyDistance"] = engage_distance(main_gem)
+        cfg["conditionAtCloseRange"] = cfg["enemyDistance"] == 10
     elif "projectile" in tags or "grenade" in tags or bool(skill_flags.get("projectile")):
         cfg.setdefault("enemyDistance", 35)
     if "sigil of power" in equipped_names:
@@ -2870,15 +2880,16 @@ def infer_earned_config(
     main_has_biting_frost = any("biting frost" in sn for sn in support_names)
 
     from .combat_mechanics import stays_frozen
-    if "withering presence" in equipped_names:
+    contact = "withering presence" in equipped_names and boss_in_presence(main_gem, eval_stats)
+    cfg.pop("multiplierWitheredStackCount", None)
+    if contact:
         cfg["multiplierWitheredStackCount"] = WITHER_ESTIMATE
     if group_witnesses is not None and eval_stats is not None:
         from poe2_engine.verifier import boss_witnesses, compute_freeze_duty_cycle, has_sustained_shock, periodic_wither
 
         active = boss_witnesses(list(group_witnesses), one_button)
-        cfg.pop("multiplierWitheredStackCount", None)
-        if stacks := int(periodic_wither(active)):
-            cfg["multiplierWitheredStackCount"] = stacks
+        if contact:  # The aura is a reservation, which the witnesses of the fight leave out.
+            cfg["multiplierWitheredStackCount"] = int(periodic_wither(list(group_witnesses)))
         freeze_dc = compute_freeze_duty_cycle(
             main_gem, list(support_names), eval_stats, active, one_button=one_button
         )
@@ -2962,7 +2973,8 @@ def infer_earned_config(
     if poison_up >= 0.70:
         cfg["conditionEnemyPoisoned"] = True
     # Only the verifier has witnessed pulse intervals and durations.
-    if can_credit_break or sustained_minion_break(main_gem, eval_stats, group_witnesses):
+    if (can_credit_break and armour_stays_broken(group_witnesses or ())) or sustained_minion_break(
+            main_gem, eval_stats, group_witnesses):
         cfg["conditionEnemyArmourBroken"] = True
     from .spell_delivery import above_ninety_mana
     if above_ninety_mana(eval_stats, tags, supports, group_witnesses, utility_groups):
@@ -3081,24 +3093,6 @@ def infer_earned_config(
             cfg["risingTempestLightning"] = True
 
     if eval_stats:
-        if getattr(eval_stats, "can_apply_fire_exposure", False):
-            cfg["conditionEnemyFireExposure"] = True
-        else:
-            cfg.pop("conditionEnemyFireExposure", None)
-        if getattr(eval_stats, "can_apply_cold_exposure", False):
-            cfg["conditionEnemyColdExposure"] = True
-        else:
-            cfg.pop("conditionEnemyColdExposure", None)
-        if getattr(eval_stats, "can_apply_lightning_exposure", False):
-            cfg["conditionEnemyLightningExposure"] = True
-        else:
-            cfg.pop("conditionEnemyLightningExposure", None)
-        if getattr(eval_stats, "can_apply_critical_weakness", False):
-            cfg["conditionEnemyCriticalWeakness"] = True
-            cfg["enemyCriticalWeaknessStacks"] = 10
-        else:
-            cfg.pop("conditionEnemyCriticalWeakness", None)
-            cfg.pop("enemyCriticalWeaknessStacks", None)
         if getattr(eval_stats, "can_corrode", False):
             cfg["multiplierCorrosionStackCount"] = 4
         if "scavenged plating" in equipped_names and can_credit_break:
@@ -3141,41 +3135,11 @@ def infer_earned_config(
 
         # 5. Earned Ascendancy Notable Configs (STRICTLY gated on live allocated ascendancy notables!)
         asc_notables = {str(x).lower() for x in (getattr(eval_stats, "allocated_asc_notables", None) or [])}
-        if "predatory instinct" in asc_notables:
-            cfg["conditionEnemyHasOpenWeakness"] = True
-            cfg["conditionOpenWeaknessEnemyPresence"] = True
-        if "strike twice" in asc_notables and cfg.get("conditionEnemyShocked"):
-            cfg["ShockStacks"] = 2
-        if "gathering winds" in asc_notables:
-            cfg["multiplierTailwind"] = 6
-        if "quicksand hourglass" in asc_notables:
-            cfg["buffQuicksandHourglass"] = True
+        boss_states(cfg, main_gem, eval_stats, group_witnesses or (), hit_speed)
         if "refracted infusion" in asc_notables and bool(
             equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
         ):
             cfg["conditionInfusionConsumedRecently"] = True
-        if ("eldritch empowerment" in asc_notables and "totem" not in (main_gem.tags or ())
-                and float(getattr(eval_stats, "energy_shield", 0.0) or 0.0) > 0.0):
-            cfg["eldritchEmpowermentSacrifice"] = True
-        _has_stealth_source = bool(
-            {"shadow step", "withering step", "smoke bomb", "grasp of darkness", "darkness", "vanish"} & equipped_names
-            or any(k in asc_notables for k in ("embrace the darkness", "nightfall", "shadow dancer", "hidden in plain sight"))
-        )
-        if not one_button and "eclipse" in equipped_names and _has_stealth_source and (
-            mname == "blade of night"
-            or getattr(eval_stats, "can_impale", False)
-            or "impale" in (support_names | equipped_names)
-            or "target: maligaro's workshop" in asc_notables
-        ):
-            cfg["conditionInStealth"] = True
-            cfg["conditionAmbushing"] = True
-        if "uruk's smelting" in equipped_names and (
-            can_credit_break
-            or "eroding sands" in equipped_names
-            or "armour breaker" in equipped_names
-            or "splinter" in equipped_names
-        ):
-            cfg["multiplierUruksSmeltingStacks"] = 4
         _SLAM_SHATTER_FALLBACK = (
             "sunder", "rolling slam", "earthquake", "earthshatter", "stampede",
             "leap slam", "supercharged slam", "forge hammer", "shield charge",
@@ -4055,6 +4019,7 @@ def optimize_support_gems(
     supports whenever DPS is comparable while still allowing much stronger early supports to win.
     """
     from .armour_cycle import sustained_minion_break
+    from .boss_states import smelting_stacks
 
     cfg = dict(config or HONEST_BOSS_CONFIG)
     # The incoming config belongs to the previous link set. Price the
@@ -5001,8 +4966,9 @@ def optimize_support_gems(
             earned["multiplierMinionRage"] = minion_stacks
         if recheck_break and sustained_minion_break(main_gem, result.stats, _base_witnesses):
             earned["conditionEnemyArmourBroken"] = True
-            if any(str(getattr(s, "name", "")).strip().lower() == "uruk's smelting" for s in links):
-                earned["multiplierUruksSmeltingStacks"] = 4
+            stacks = smelting_stacks(main_gem, result.stats, result.group_witnesses or ())
+            if stacks:
+                earned["multiplierUruksSmeltingStacks"] = stacks
         if earned:
             last_cfg = dict(trial_cfg, **earned)
             result = worker.evaluate_skills_fast(spec["skills"], spec["mainSocketGroup"], last_cfg)
@@ -5745,7 +5711,10 @@ def optimize_spirit_gems(
     if is_spell:
         cand_names.extend(["Archmage", "Elemental Conflux", "Siphon Elements", "Raging Spirits", "Convalescence", "Mana Remnants"])
     # Withered raises all Damage over Time since 1.0, not only Chaos Damage.
-    burns = baseline_eval.stats.total_dot_dps > 0.1 * baseline_eval.stats.effective_dps
+    from .boss_states import boss_in_presence
+
+    burns = (baseline_eval.stats.total_dot_dps > 0.1 * baseline_eval.stats.effective_dps
+             and boss_in_presence(main_gem, baseline_eval.stats))
     if burns:
         cand_names.insert(0, "Withering Presence")
     if is_melee or "attack" in tags:

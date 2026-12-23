@@ -153,6 +153,38 @@ def test_an_imported_charge_skill_is_priced_at_its_full_charge(gd):
     assert _full_charge_xml(typed, gd) == (typed, [])
 
 
+PART_XML = """<PathOfBuilding><Build level="95" mainSocketGroup="1"/><Config activeConfigSet="1"><ConfigSet id="1">{config}</ConfigSet></Config>
+<Skills activeSkillSet="1"><SkillSet id="1"><Skill enabled="true" mainActiveSkill="1">
+<Gem nameSpec="{gem}" skillId="{skill}" enabled="true" statSetIndex="{part}"/></Skill></SkillSet></Skills></PathOfBuilding>"""
+
+
+@pytest.mark.parametrize("earned, kept", [(40., False), (4000., True), (0., True)])
+def test_an_import_is_not_paid_for_a_part_that_nothing_sets_off(gd, earned, kept):
+    """A file with Pestilent Volley's gas explosion selected and no Detonator was paid 25 times its real damage."""
+    from types import SimpleNamespace as S
+    from poe2_engine.pob_optimizer import _earned_part
+    part = lambda text: next(ET.fromstring(text).iter("Gem")).get("statSetIndex")
+
+    class Worker:
+        def evaluate_xml(self, text):
+            self.last = part(text)
+            return S(ok=True, stats=S(effective_dps={"3": 1000.}.get(self.last, earned)))
+
+    worker, xml = Worker(), PART_XML.format(gem="Pestilent Volley", skill="PestilentVolleyPlayer", part=3, config="")
+    text, ev, note = _earned_part(worker, gd, xml, worker.evaluate_xml(xml))
+    assert (part(text) == "3") is kept and ev.stats.effective_dps == (1000. if kept else earned) and bool(note) is not kept
+    assert worker.last == part(text), "the worker keeps the build that is priced"
+
+
+def test_the_part_of_an_import_reads_its_numbers_and_switches(gd):
+    from poe2_engine.pob_optimizer import _training_part_xml
+    rage = '<Input name="multiplierRage" number="25"/>'
+    slam = lambda part, config: PART_XML.format(gem="Furious Slam", skill="FuriousSlamPlayer", part=part, config=config)
+    assert _training_part_xml(slam(2, rage), gd)[1] == "", "Rage pays for the enraged slam"
+    assert "(Base)" in _training_part_xml(slam(2, rage.replace("25", "0")), gd)[1]
+    assert _training_part_xml(PAIR_XML.format(sword="Greentusk"), gd)[1] == ""
+
+
 def test_an_import_gets_the_charges_of_one_refill(gd):
     class Worker:
         pair = True

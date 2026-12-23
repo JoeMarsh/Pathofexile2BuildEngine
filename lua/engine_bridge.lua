@@ -473,6 +473,28 @@ function ENGINE_SET_SAVINGS(mode)
 	return dkjson.encode({ ok = true, savings = _skipScreenWork })
 end
 
+-- Percent of hits that Chill. The client ignores a Chill below 30% (KeywordPopups 13), Preview counts any above 1%.
+local function chillChance(o, group, effect)
+	local threshold, more = safeNum(o.EnemyAilmentThreshold), 1
+	if threshold <= 0 then return 0 end
+	for _, skill in ipairs(build.calcsTab.mainEnv.player.activeSkillList) do
+		if skill.socketGroup == group and skill.activeEffect.grantedEffect == effect and skill.skillModList then
+			more = skill.skillModList:More(skill.skillCfg, "ChillAsThoughDealing")
+			break
+		end
+	end
+	local best = 0
+	for _, part in ipairs({ o, o.MainHand or o, o.OffHand or o, o.Minion or o }) do
+		local scale = 100 * more * safeNum(part.ChillEffectMod) -- nil when it cannot Chill
+		if safeNum(part.ColdHitAverage) * scale >= 30 * threshold then
+			return 100
+		elseif safeNum(part.ColdCritAverage) * scale >= 30 * threshold then
+			best = math.max(best, safeNum(part.CritChance), safeNum(o.CritChance))
+		end
+	end
+	return best
+end
+
 -- Two conditions Preview can only switch fully on or off.
 -- An Open Weakness covers 45% of the enemy's life (OpenWeaknessHealthPercentage). That part dies faster, so it lasts
 -- about a third of the fight, and its bonuses count for that share.
@@ -590,14 +612,15 @@ function ENGINE_INIT()
 		ge.statSets[1].baseMods = ge.statSets[1].baseMods or { }
 		table.insert(ge.statSets[1].baseMods, modLib.createMod("DPS", "MORE", -50, "", 0, 0))
 	end)
-	-- Four triggered parts that Preview pays on every strike. Virulent Burst of Viper Strike needs a dash to a further
+	-- Five triggered parts that Preview pays on every strike. Virulent Burst of Viper Strike needs a dash to a further
 	-- target or an Ambush from Stealth. The backstab of Shadow Extraction needs an enemy Engulfed in Darkness, which no
 	-- counted source supplies. Ice Fragments of Shred need a Frozen enemy. Grasp of Darkness of Blade of Night explodes if
-	-- the enemy is killed or Immobilised or the Debuff is Consumed.
+	-- the enemy is killed or Immobilised or the Debuff is Consumed. The Buried Blade of Earthrend and Blade Plunge erupts
+	-- with a radius of 1 m where a fissure ends, and films show it miss a lone boss. PARTS_AT_ONCE pays the counted share.
 	pcall(function()
 		local frozen = { type = "ActorCondition", actor = "enemy", var = "Frozen", neg = true }
 		for id, tag in pairs({ TriggeredViperStrikeNovaPlayer = false, ShadowExtractionBackstabPlayer = false,
-				EngulfedInDarknessPlayer = false, IceFragmentsPlayer = frozen }) do
+				EngulfedInDarknessPlayer = false, IceFragmentsPlayer = frozen, TriggeredBladePillarPlayer = false }) do
 			local set = data.skills[id].statSets[1]
 			set.baseMods = set.baseMods or { }
 			table.insert(set.baseMods, modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0, tag or nil))
@@ -1971,6 +1994,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local noLifeFlaskRecovery = false
 	local selfIgniteOnCrit = false
 	local esSacrificePctOnCast = 0
+	local esSacrificeMore = 0
 	local hasInfernalFlame = false
 	local eternalLife = false
 	local eternalYouth = false
@@ -2033,6 +2057,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 					if esSac then
 						esSacrificePctOnCast = math.max(esSacrificePctOnCast, tonumber(esSac) or 0)
 					end
+					esSacrificeMore = math.max(esSacrificeMore, tonumber(string.match(low, "sacrifice was fully made deal (%d+)%% more damage")) or 0)
 					if string.find(low, "when infernal flame reaches maximum", 1, true) then
 						hasInfernalFlame = true
 					end
@@ -2158,6 +2183,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			fullDPS = fullDps,
 			totalDotDPS = safeNum(out.TotalDotDPS),
 			averageDamage = safeNum(out.AverageDamage),
+			timedPart = (activeSsIdx or 1) > 1 and activeStatSetTbl and isValueInArray(activeStatSetTbl.stats or {}, "perfectly_timed") or false,
 			speed = safeNum(out.Speed),
 			minionHitChance = safeNum(out.Minion and out.Minion.HitChance),
 			minionRageOnHit = safeNum(out.Minion and out.Minion.RageOnHit),
@@ -2288,6 +2314,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			esRechargeAppliesToLife = esRechargeAppliesToLife,
 			selfIgniteOnCrit = selfIgniteOnCrit,
 			esSacrificePctOnCast = esSacrificePctOnCast,
+			esSacrificeMore = esSacrificeMore,
 			hasInfernalFlame = hasInfernalFlame,
 			eternalLife = eternalLife,
 			canAggravateBleed = canAggravateBleed,
@@ -2803,7 +2830,7 @@ local function collectGroupWitnesses()
 			local detonationDamage, impactDps = 0, 0
 			local terminalStatSet, terminalDps, terminalAvgDmg, terminalAreaRadius = 0, 0, 0, 0
 			local isChargeMoveSpeed = type(gwSs) == "table" and isValueInArray(gwSs.stats, "display_charge_speed_is_move_speed")
-			local isChargeTerminal = false
+			local isChargeTerminal, isTimedPart, untimedDamage = false, false, 0
 			local now, future = recover(gOut), nil
 			-- Keep use speed, commitment and infusion supply independent. Never
 			-- infer a fire remnant from a shock or from an unlinked reservation.
@@ -2845,6 +2872,10 @@ local function collectGroupWitnesses()
 					-- statSet 1 while the terminal slam/collision lives on statSet 2.
 					alternateSet = 2
 					isChargeTerminal = true
+				elseif gwSsIdx > 1 and isValueInArray(gwSs.stats, "perfectly_timed") then
+					-- A release outside the timing window lands the plain part.
+					alternateSet = 1
+					isTimedPart = true
 				end
 			end
 			if not alternateSet and infusionElement == "fire" and gIdx == savedMainGrp and gwGe == ge
@@ -2869,6 +2900,8 @@ local function collectGroupWitnesses()
 						terminalDps = math.max(tComb, tHit + tDot)
 						terminalAvgDmg = safeNum(other.AverageDamage)
 						terminalAreaRadius = safeNum(other.AreaOfEffectRadius)
+					elseif isTimedPart then
+						untimedDamage = ok and other and safeNum(other.AverageDamage) or 0
 					elseif ok and other and safeNum(gOut.DetonationLimit) == 0 then
 						now = recover(other)
 						impactDps = safeNum(other.AverageDamage) * safeNum(gOut.Speed)
@@ -3023,6 +3056,8 @@ local function collectGroupWitnesses()
 				moveSpeedMod = safeNum(gOut and (gOut.MovementSpeedMod or 1)),
 				movingSkillSpeed = safeNum(gOut and (gOut.MovementSpeedWhileUsingSkill)),
 				usesChargeMoveSpeed = isChargeMoveSpeed,
+				timedPart = isTimedPart,
+				untimedDamage = untimedDamage,
 				terminalStatSet = terminalStatSet,
 				terminalDPS = terminalDps,
 				terminalAverageDamage = terminalAvgDmg,
@@ -3074,6 +3109,7 @@ local function collectGroupWitnesses()
 				pinBuildupAvg = pbAvg,
 				pinBuildupPerUse = pbUse,
 				shockChance = shockCh,
+				chillChance = gOut and chillChance(gOut, grp, ge) or 0,
 				igniteChance = igniteCh,
 				bleedChance = bleedCh,
 				poisonChance = poisonCh,

@@ -142,7 +142,7 @@ def test_e19_hc_stress_covenant_es_degen_and_convalescence_gate():
     assert rep_ok.passed
 
 
-def test_e18_eclipse_gated_on_stealth_source_and_eldritch_empowerment_wired():
+def test_e18_eclipse_never_claims_stealth_and_eldritch_empowerment_is_wired():
     gem = MagicMock()
     gem.name = "Blade of Night"
     gem.tags = ("attack", "melee")
@@ -153,12 +153,6 @@ def test_e18_eclipse_gated_on_stealth_source_and_eldritch_empowerment_wired():
     assert not cfg_no.get("conditionInStealth")
     assert not cfg_no.get("conditionAmbushing")
     assert cfg_no.get("eldritchEmpowermentSacrifice") is True
-
-    # Positive control: real Stealth source allows Eclipse
-    st_with_stealth = _mk_stats(energy_shield=5000.0, allocated_asc_notables=["Embrace the Darkness"])
-    cfg_yes, _ = witness_earned_config({}, gem, [], [], st_with_stealth, supports=[sup])
-    assert cfg_yes.get("conditionInStealth") is True
-    assert cfg_yes.get("conditionAmbushing") is True
 
 
 def test_e18_no_unearned_isolated_leak_in_optimizer():

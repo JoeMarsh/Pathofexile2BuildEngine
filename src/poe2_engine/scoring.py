@@ -304,8 +304,9 @@ def score_evaluation(
         attr_base_gate = 45.0 if campaign_mode else 110.0
         penalty += attr_base_gate + attr_slope_pen
 
-    from poe2_engine.rotation_optimizer import merged_ignite, shotgun_overlap_factor
+    from poe2_engine.rotation_optimizer import merged_ignite, shotgun_overlap_factor, with_all_parts
 
+    s, combo_rotation_mult = with_all_parts(s, main_gem, getattr(result, "group_witnesses", None), combo_rotation_mult)
     sg_overlap = shotgun_overlap_factor(
         s.projectile_count,
         can_shotgun=bool(not getattr(s, "projectiles_not_fired", False) and (getattr(s, "can_shotgun", False) or s.skill_flags.get("merging"))),

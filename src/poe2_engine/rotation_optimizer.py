@@ -631,6 +631,24 @@ def charge_totem_capacity(gem, stats):
     return max(0, min(available, int(stats.active_totem_limit)))
 
 
+# Share of releases that land in the timing window, on a boss and on a pack. Lower 95% bound of the uses counted on
+# film, every unclear use a miss, rounded down. The pack share is that of the weaker of two players, 0 is not counted.
+TIMED_RELEASES = {"Snipe": (0.7, 0.0), "Perfect Strike": (0.65, 0.0), "Gathering Storm": (0.65, 0.55)}
+
+
+def timed_release_factor(gem: GemInfo | None, stats: BuildStats, target: str) -> float:
+    """Factor on a part that only a release with Perfect Timing lands. Every other release lands the plain part."""
+    if stats.untimed_ratio >= 1 or gem is None:
+        return 1.0
+    from poe2_engine.official_credit import allowed
+
+    share = TIMED_RELEASES.get(gem.name, (0.0, 0.0))[target == "pack"]
+    if not allowed("perfect_timing_release", gem.name.lower().replace(" ", "_"), actor=gem.name, action=gem.name,
+                   amount=share, unit="share", source="rotation_optimizer"):
+        share = 0.0
+    return share + (1.0 - share) * stats.untimed_ratio
+
+
 def evaluate_paid_boss_cycle(
     main_gem: GemInfo,
     main_supports: list[str] | list[GemInfo],
@@ -643,7 +661,7 @@ def evaluate_paid_boss_cycle(
     """The paid boss rotation, cut to the time in which the main skill can also pay its Energy Shield cost."""
     paid = _paid_boss_cycle(
         main_gem, main_supports, stats, group_witnesses, game_data, one_button, unfrozen_fallback_dps)
-    share = energy_shield_share(stats, paid.mana_throttle_mult)
+    share = energy_shield_share(stats, paid.mana_throttle_mult) * timed_release_factor(main_gem, stats, "boss")
     if share < 1:
         paid = replace(paid, realized_paid_dps=round(paid.realized_paid_dps * share, 2),
                        duty_cycle_mult=round(paid.duty_cycle_mult * share, 4))
@@ -678,7 +696,13 @@ def overlap_gain(stats: BuildStats, overlap: float) -> float:
 # relative to that part. The client keeps the first slam at half of the second on every level.
 # Tempest Flurry strikes 1, 1, 3 and 1 times in four uses. The last has 4.52 against 1.4 of base damage. The third and
 # fourth run at 65% and 55% of the speed.
-PARTS_AT_ONCE = {"Rolling Slam": ("rolling_slam", 3, 0.5), "Tempest Flurry": ("tempest_flurry", 1, 0.54)}
+# The blade at the end of Earthrend's fissure deals 0.55 of the fissure and hit a lone boss in 22 of 30 uses. Blade Plunge
+# sends its three fissures to three sides. Its blade deals 0.89 of the plunge and hit a boss of human size in 2 of 6 uses.
+# The final spike of Glacial Cascade has 3.74 against 1.25 of base damage and hit a lone boss next to the wave in 35 of 51
+# uses, with the player about 5 m away.
+PARTS_AT_ONCE = {"Rolling Slam": ("rolling_slam", 3, 0.5), "Tempest Flurry": ("tempest_flurry", 1, 0.54),
+                 "Earthrend": ("earthrend", 1, 0.4), "Blade Plunge": ("blade_plunge", 1, 0.3),
+                 "Glacial Cascade": ("glacial_cascade", 1, 2.0)}
 
 
 def parts_at_once(main_gem: GemInfo, stats: BuildStats, group_witnesses: list[GroupWitness] | None) -> float:
@@ -692,6 +716,24 @@ def parts_at_once(main_gem: GemInfo, stats: BuildStats, group_witnesses: list[Gr
             source="rotation_optimizer"):
         return 1.0
     return overlap_gain(stats, 1.0 + extra)
+
+
+def with_all_parts(stats: BuildStats, main_gem: GemInfo | None, group_witnesses, share: float) -> tuple[BuildStats, float]:
+    """Move what the other hits of a use add beyond a full share into the damage. A share of time ends at 1."""
+    if main_gem is None or share <= 1.0:
+        return stats, share
+    more = min(share, parts_at_once(main_gem, stats, group_witnesses))
+    return (replace(stats, effective_dps=stats.effective_dps * more), 1.0) if more > 1.0 else (stats, share)
+
+
+def charges_paid(main_gem: GemInfo, stats: BuildStats, group_witnesses: list[GroupWitness] | None) -> float:
+    """Share of the shown uses that end in a slam. A charge takes its way and Preview shows the rate of the attack."""
+    own = next((g for g in group_witnesses or () if g.index == 1), None)
+    if main_gem.name != "Stampede" or not own or own.stat_set != 2 or stats.speed <= 0:
+        return 1.0
+    from poe2_engine.shatter_timing import partner_action_time_s
+
+    return min(1.0, 1 / stats.speed / partner_action_time_s(own, move_speed_mod=stats.move_speed_mod))
 
 
 # Base damage of Snap's blasts, as the client scales them at every level. Shock, Ignite and Freeze each set off their own.
@@ -1159,6 +1201,7 @@ def _paid_boss_cycle(
             * proc_part_mult
             * infusion_mult
             * pustules_kept(main_gem, stats, group_witnesses)
+            * charges_paid(main_gem, stats, group_witnesses)
         )
         parts = parts_at_once(main_gem, stats, group_witnesses)
         realized *= parts
@@ -1303,6 +1346,7 @@ def _paid_boss_cycle(
         )
 
     # Single-consumption Freeze payoff (`SkillType.SkillConsumesFreeze`)
+    parts = parts_at_once(main_gem, stats, group_witnesses)
     if not can_freeze or best_gw is None:
         if stats.projectiles_not_fired:
             # Caller evaluated `stats` while still locked on explosion statSet even though Pinnacle Freeze failed!
@@ -1315,9 +1359,9 @@ def _paid_boss_cycle(
             mult_fb = min(1.0, max(0.02, realized_fb / max(1.0, stats.effective_dps)))
         else:
             # Already reverted to regular projectile/attack statSet -> apply honest shotgun overlap & Mana throttle!
-            realized_fb = overlapped * eta_mana_solo * (1.0 - util_overhead)
+            realized_fb = overlapped * parts * eta_mana_solo * (1.0 - util_overhead)
             base_unthrottled_fb = max(1.0, overlapped)
-            mult_fb = min(1.0, max(0.02, realized_fb / base_unthrottled_fb))
+            mult_fb = min(parts, max(0.02, realized_fb / base_unthrottled_fb))
         return PaidBossRotationMetrics(
             can_freeze_pinnacle=False,
             is_consume_payoff=True,
@@ -1383,7 +1427,7 @@ def _paid_boss_cycle(
         else (stats.effective_dps / max(0.25, stats.speed))
     )
     if not stats.projectiles_not_fired:
-        payoff_hit *= overlap_main
+        payoff_hit *= overlap_main * parts
 
     if best_gw.index == 1:
         unfrozen_hit = (
@@ -1398,7 +1442,7 @@ def _paid_boss_cycle(
     paid_cycle_s = raw_cycle_s / max(0.12, eta_mana * (1.0 - util_overhead))
     realized_dps = cycle_dmg / paid_cycle_s
     base_unthrottled = max(1.0, overlapped)
-    duty_mult = min(1.0, max(0.02, realized_dps / base_unthrottled))
+    duty_mult = min(parts, max(0.02, realized_dps / base_unthrottled))
 
     return PaidBossRotationMetrics(
         can_freeze_pinnacle=True,

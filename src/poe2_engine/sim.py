@@ -1794,7 +1794,6 @@ def simulate_boss_encounter(
     mf = _recovery_flask(stats, "mana")
     life_flask_total = lf.amount * (0.5 if eternal_youth else 1.0) * rec_m
     mana_flask_total = mf.amount
-    es_sac_frac = max(0.0, float(getattr(stats, "es_sacrifice_pct_on_cast", 0.0) or 0.0) / 100.0)
     es_cost_drain_ps = stats.effective_es_drain_per_sec(max(0.2, stats.speed))
     self_ignite_dps = (
         (max_life + max_es) * 0.15 * max(0.10, 1.0 - min(90.0, stats.fire_res) / 100.0) * min(1.0, max(0.0, stats.crit_chance) / 25.0)
@@ -1911,6 +1910,7 @@ def simulate_boss_encounter(
         working.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and stats.burn is None)
     eff_cast_spd = min(0.45, max(0.2, stats.speed)) if is_passive_tick else max(0.2, stats.speed)
     casts_this_tick = eff_cast_spd * dt
+    es_sacrifice_ps = stats.es_sacrifice_per_sec(eff_cast_spd)
     raw_skill_cost = stats.effective_mana_drain_per_sec(eff_cast_spd) * dt
     mana_needed = 0.0 if (blood_magic or has_infernal_flame) else raw_skill_cost
     base_up = 0.94 if is_passive_tick else (0.84 + max(0.0, stats.move_speed_mod - 1.0) * 0.25)
@@ -2302,6 +2302,9 @@ def simulate_boss_encounter(
 
                 ramp = _fresh_boss(t - met_at)
                 working_share = 0.0
+                if es_sacrifice_ps > 0.0 and es < max_es * stats.es_sacrifice_pct_on_cast / 100:
+                    # The bonus belongs to spells whose sacrifice was fully made.
+                    ramp /= 1 + stats.es_sacrifice_more / 100
                 if burning is not None:
                     # A dodge ends the channel, and the last Ignite burns on. The price holds the average burn.
                     burning.mana = mana
@@ -2340,8 +2343,8 @@ def simulate_boss_encounter(
                             mana = min(2 * max_mana, mana + gain)
                         if life_spend_ps > 0.0:
                             life -= life_spend_ps * dt * uptime
-                    if es_sac_frac > 0.0 and es > 0.0:
-                        es = max(0.0, es - max_es * es_sac_frac * casts_this_tick * uptime)
+                    if es_sacrifice_ps > 0.0:
+                        es = max(0.0, es - es_sacrifice_ps * dt * uptime)
                     if es_cost_drain_ps > 0.0 and es > 0.0:
                         es = max(0.0, es - es_cost_drain_ps * dt * uptime)
                         if pays_es:
@@ -3239,7 +3242,7 @@ def _simulate_interleaved_waystone_route(
     ele_mh = max(1.0, stats.min_ele_max_hit)
     chaos_mh = float(stats.chaos_max_hit) if float(stats.chaos_max_hit or 0.0) > 1.0 else min(phys_mh, ele_mh)
 
-    from poe2_engine.rotation_optimizer import overlap_gain, shotgun_overlap_factor as _sg_ov
+    from poe2_engine.rotation_optimizer import overlap_gain, shotgun_overlap_factor as _sg_ov, timed_release_factor
 
     sg_pack = overlap_gain(stats, _sg_ov(
         stats.projectile_count,
@@ -3248,7 +3251,7 @@ def _simulate_interleaved_waystone_route(
         spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
         target="pack",
         main_gem=pack_gem,
-    ))
+    )) * timed_release_factor(pack_gem, stats, "pack")
     pack_rot = 1.0 if clear_gem is not None else max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
     sk_up_pack = _skill_pack_uptime_factor(pack_gem, stats)
     if pack_gem is not None and "payoff" in set(pack_gem.tags) and sk_up_pack == 0.72 and not getattr(stats, "projectiles_not_fired", False):
@@ -4115,7 +4118,7 @@ def _cooldown_clear_seconds(gem, stats: BuildStats, walk_s: float) -> float:
 def _prepare_clear_option(opt):
     """Price invariant skill mechanics once. Resistances and pack size vary per map."""
     st = opt.stats
-    from poe2_engine.rotation_optimizer import overlap_gain, shotgun_overlap_factor as _sg_opt
+    from poe2_engine.rotation_optimizer import overlap_gain, shotgun_overlap_factor as _sg_opt, timed_release_factor
 
     _off_curses = {"despair", "elemental weakness", "vulnerability", "flammability", "conductivity", "hypothermia"}
 
@@ -4129,7 +4132,7 @@ def _prepare_clear_option(opt):
         spread_std_dev=float(getattr(st, "spread_std_dev", 0.0) or 0.0),
         target="pack",
         main_gem=gem,
-    ))
+    )) * timed_release_factor(gem, st, "pack")
     rot = 1.0 if opt.mode in ("partner", "main") else max(0.45, min(1.0, float(opt.combo_rotation_mult or 1.0)))
     sk_up = _skill_pack_uptime_factor(gem, st)
     if gem is not None and "payoff" in set(gem.tags) and sk_up == 0.72 and not getattr(st, "projectiles_not_fired", False):
@@ -4528,7 +4531,7 @@ def simulate_map_run(
     total_travel_time = 0.0
     total_boss_time = 0.0
 
-    from poe2_engine.rotation_optimizer import overlap_gain, shotgun_overlap_factor as _sg_ov_pack
+    from poe2_engine.rotation_optimizer import overlap_gain, shotgun_overlap_factor as _sg_ov_pack, timed_release_factor
 
     sg_pack = overlap_gain(stats, _sg_ov_pack(
         stats.projectile_count,
@@ -4537,7 +4540,7 @@ def simulate_map_run(
         spread_std_dev=float(getattr(stats, "spread_std_dev", 0.0) or 0.0),
         target="pack",
         main_gem=pack_gem,
-    ))
+    )) * timed_release_factor(pack_gem, stats, "pack")
     # Normal map mobs freeze ~50x faster than Pinnacle bosses; floor 2-button pack cadence at 0.45 when no clear_gem
     pack_rot = 1.0 if clear_gem is not None else max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
     sk_up_pack = _skill_pack_uptime_factor(pack_gem, stats)
@@ -4628,10 +4631,12 @@ def simulate_map_run(
     eff_num_packs = max(10, int(round(mp.num_packs * sc_density)))
     pack_upfront, pack_life_drain = _life_payment(stats, every_use=True)
     # Paying Energy Shield stops its recharge as a hit does. The drain of Covenant of K'Tash is no cost.
-    pack_es_drain = stats.effective_es_drain_per_sec(max(0.2, stats.speed), every_use=True)
+    pack_sacrifice = stats.es_sacrifice_per_sec(max(0.2, stats.speed))
+    pack_es_drain = stats.effective_es_drain_per_sec(max(0.2, stats.speed), every_use=True) + pack_sacrifice
     pack_pays_es = stats.es_cost > 0 or stats.es_per_second_cost > 0
     rare_upfront, rare_life_drain = _life_payment(rare_source)
-    rare_es_drain = rare_source.effective_es_drain_per_sec(max(0.2, rare_source.speed))
+    rare_es_drain = rare_source.effective_es_drain_per_sec(max(0.2, rare_source.speed)) + (
+        rare_source.es_sacrifice_per_sec(max(0.2, rare_source.speed)))
     completed_runs = 0
     total_mana_starved = 0
     total_raw_elapsed = 0.0
@@ -4868,6 +4873,8 @@ def simulate_map_run(
                     pressure += .5 * max(contact, (7 - nxt["gap"]) / 7) * nxt["count"] / 8
             travel_t += step_travel
             effective_pack_dps = pack_base_dps * (mobs if mobs < coverage else coverage)
+            if pack_sacrifice > 0.0 and es < max_es * stats.es_sacrifice_pct_on_cast / 100:
+                effective_pack_dps /= 1 + stats.es_sacrifice_more / 100
             pack_hp = mp.mob_hp * mobs * quality * (.85 + (1.15 - .85) * roll()) - carry
             if pack_hp < 0.:
                 pack_hp = 0.
@@ -5567,6 +5574,9 @@ def simulate_build_suite(
     boss_prof_key, map_prof_key = TIER_SIM_BENCHMARKS.get(tkey, ("pinnacle_boss", "waystone_t15_juiced"))
     boss_s, combo_rotation_mult = _with_burn(evaluation, main_gem, combo_rotation_mult)
     map_s = map_evaluation.stats if (map_evaluation and map_evaluation.ok) else boss_s
+    from poe2_engine.rotation_optimizer import with_all_parts
+    boss_s, combo_rotation_mult = with_all_parts(
+        boss_s, main_gem, getattr(evaluation, "group_witnesses", None), combo_rotation_mult)
     is_blood_mage = (getattr(evaluation, "ascendancy_name", "") or "").strip().lower() == "blood mage"
     minimum = QUALIFYING_MINIMUM.get(tkey)
     use_multi_suite = minimum is not None and (not interleaved_maps) and (interleaved_route is None)

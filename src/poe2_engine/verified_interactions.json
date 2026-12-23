@@ -6027,7 +6027,7 @@
         "kind": "state",
         "name": "Open Weakness"
       },
-      "summary": "Only 45% of an enemy's life bar is an Open Weakness. The engine gives bonuses against it for about a third of the fight.",
+      "summary": "Only 45% of an enemy's life bar is an Open Weakness. Bonuses against it would count for about a third of the fight. Until this is verified they earn nothing.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -6038,7 +6038,7 @@
         "validation": "45% of the life falls faster than the rest, which leaves 34% of the time at typical bonuses. The inherent 20% is not credited. Ten saved Amazon builds used full uptime."
       },
       "verification_questions": [
-        "Does the weak part of the bar stay where it is during a fight, or does it move?"
+        "Is a Weakness of a boss visible for the whole fight, also after its life refills in a new phase?"
       ],
       "coverage": {
         "priority": 2,
@@ -6055,6 +6055,58 @@
           }
         },
         "next": "Watch an Amazon's boss life bar in 1.0 footage."
+      },
+      "parts": {
+        "share_of_life": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "The Weaknesses are fixed segments that cover 45% of the enemy's maximum life, and one is Open while the current life lies inside it. Time share with a bonus of m times the damage: (0.45/m) / (0.55 + 0.45/m).",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 429",
+              "text": "While the enemy's current Life is within a highlighted segment of any Weakness, they are considered to have an Open Weakness."
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 431",
+              "text": "Certain mechanics can Reveal pre-existing [Weakness|Weaknesses], which occupy a total of 45% of the enemy's maximum Life (but in random segments)."
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "Predatory Instinct",
+              "ids": [
+                "bloodlust_reveal_weakness",
+                "damage_+%_final_against_bloodlusting_enemies"
+              ]
+            }
+          ]
+        },
+        "inherent_bonus": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "The inherent 20% more damage against an Open Weakness is not paid. With it the bonus would be 1.18 instead of 1.09 times the damage.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 429",
+              "text": "Enemies with an Open Weakness you can see take 20% more damage from you."
+            }
+          ],
+          "next": "Preview has no switch for it."
+        }
       }
     },
     {
@@ -7280,7 +7332,7 @@
         "kind": "skill",
         "name": "The other hits of that use on the same enemy, such as the first of the two slams"
       },
-      "summary": "Some skills hit one enemy more than once in a single use or in a series of uses. The engine pays one part. Until this is verified the other parts earn nothing. Rolling Slam has a price, half of its second slam for the first. So have the series of Tempest Flurry and the final spike of Glacial Cascade, which is then paid in place of its wave. A second hit after a delay belongs to own_second_part.",
+      "summary": "Some skills hit one enemy more than once in a single use or in a series of uses. The engine pays one part. Until this is verified the other parts earn nothing. Priced and waiting are the first slam of Rolling Slam, the series of Tempest Flurry, the final spike of Glacial Cascade, the Buried Blade of Earthrend and of Blade Plunge for the share of uses that films show, and the Slam of Stampede once per charge in place of its footsteps. A second hit after a delay belongs to own_second_part.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -7292,25 +7344,31 @@
           "never_ignite",
           "inflict_%_of_damage_as_corrupted_blood_on_hit"
         ],
-        "validation": "Damage counter of a lone boss read frame by frame by an audit. Rolling Slam: three uses with two steps 0.6 seconds apart, two uses with one step, two that missed. Best saved Titan 118,487 to 177,730 damage per second, 61.1 to 63.7 points at the same seed. Fireball: one step for an uninfused cast, so its projectile and explosion do not add up. Exsanguinate: its own hits cannot use the Corrupted Blood they inflict.",
+        "validation": "Damage counter of a lone boss read frame by frame by an audit. Rolling Slam: three uses with two steps 0.6 seconds apart, two uses with one step, two that missed. Best saved Titan 118,487 to 177,730 damage per second, 61.1 to 63.7 points at the same seed. Fireball: one step for an uninfused cast, so its projectile and explosion do not add up. Exsanguinate: its own hits cannot use the Corrupted Blood they inflict. Audit of 23 December 2026, same saved builds and seed, closed to open: Glacial Cascade 18.5 to 20.3 points, Earthrend 48.1 to 52.0, Blade Plunge 42.2 to 45.1, Stampede 55.6 to 59.9, Tempest Flurry 52.5 to 57.1, Rolling Slam 61.1 to 65.6. The boss fight and the score had capped the opened parts before.",
         "url": "https://www.youtube.com/watch?v=3qHs9wkLvRk"
       },
       "verification_questions": [
-        "In what share of its uses do both slams of Rolling Slam hit a boss that moves?",
+        "In what share of its uses do the other hits of Rolling Slam, Earthrend and Glacial Cascade reach a boss of human size that moves?",
         "How many hits does one Molten Crash deal to a boss, and how large is each next to the first?"
       ],
       "coverage": {
         "priority": 2,
-        "next": "Find a second player with Rolling Slam on a boss, a Molten Crash without falling meteors and any 1.0 film of Rapid Assault.",
+        "next": "Decide on Glacial Cascade, Earthrend and Stampede. Then find a second player with Rolling Slam on a boss, a Molten Crash without falling meteors and any 1.0 film of Rapid Assault.",
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "One part per use. The first slam of Rolling Slam waits for this rule.",
+            "note": "One part per use. The other hits listed above wait for this rule.",
             "test": "tests/test_audited_prices.py::test_the_first_slam_of_rolling_slam_waits_for_its_rule"
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview shows each part on its own and adds none of them up. It counts one slam for Molten Crash, whose text says two."
+            "note": "Preview shows each part on its own and adds none of them up. It counts one slam for Molten Crash, whose text says two. It pays the Buried Blade on every use of Earthrend and Blade Plunge."
+          },
+          "engine": {
+            "state": "tested",
+            "note": "The Buried Blade deals no damage in the bridge. PARTS_AT_ONCE pays its counted share, and with_all_parts carries a factor above 1 into the boss fight and the score.",
+            "test": "tests/test_audited_prices.py::test_a_buried_blade_is_not_paid_on_every_use",
+            "patch": "poe2_1.0"
           }
         }
       },
@@ -7392,12 +7450,12 @@
               ]
             }
           ],
-          "next": "Count the strikes of whole series on a lone boss. The best saved build gains 2.3 points."
+          "next": "Count the strikes of whole series on a lone boss. The best saved build gains 4.6 points. No usable 1.0 film was found on 23 December 2026."
         },
         "glacial_cascade": {
           "kind": "eligibility",
-          "state": "unresolved",
-          "scope": "The final spike in place of the wave, 3.74 against 1.25 of base damage. It lands at the end of a line of 4.8 m.",
+          "state": "supported",
+          "scope": "The final spike next to the wave on a lone boss, 3.74 against 1.25 of base damage, for a player who stands about 5 m away. Its share on packs is not counted and not paid.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -7409,9 +7467,114 @@
                 "glacial_cascade_attack_final_spike_rect_length",
                 "cascade_attack_base_total_distance"
               ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=MmNuj582tEs",
+              "conditions": "Lone act bosses, 5:08:30.4 to 5:08:47.5, 2:13:13.4 to 2:13:34.0 and 6:12:12.9 to 6:12:36.0. 44 uses with damage: 30 with a wave step and a step about 3.4 times as large 0.02 to 0.2 seconds later, 10 with one large step, 4 with the wave alone. 0.55 seconds apart. Uploaded before release."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=YNfXtDmulIs",
+              "conditions": "Arena boss and Paulius alone, 0:06 to 0:15. 7 uses: the spike hits in 5, in 4 of them after the wave. A Frozen boss takes 13 to 25 times the wave."
             }
           ],
-          "next": "Count final spikes that hit a lone boss. The best saved build gains up to 25 points."
+          "next": "Film of a release build against a boss of human size, and the uses on a pack that end in the spike."
+        },
+        "earthrend": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "The Buried Blade at the end of the fissure next to the fissure on a lone boss. It is a triggered skill of its own with a radius of 1 m. A share of 0.73 is priced, not every use.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "EarthrendPlayer",
+              "ids": [
+                "plunging_blade_minimum_target_distance"
+              ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=wdoyWRpdXVg",
+              "conditions": "Act boss of about two player heights alone, 1:19:10.8 to 1:19:59.0. 30 uses: in 22 a second step of about half the fissure while the spikes rise, 0.02 to 0.21 seconds later and once 0.48, 2 with one large step, in 6 the spikes rise beside the boss without a step. The Crowbell, 2:04:55 to 2:05:04: one hit, one miss."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=eugkGnQlCUM",
+              "conditions": "Earthrend and Blade Plunge mixed. The Executioner, 1:38 to 1:59: 15 of 17 clear uses with two steps. Candlemass, 2:18.7 to 2:22.9: 5 of 6."
+            }
+          ],
+          "next": "Count a second player who uses Earthrend alone, and a boss of human size."
+        },
+        "blade_plunge": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "One of the three Buried Blades next to the plunge. The fissures run to three sides from 3 m on. A share of one in three is priced for a boss of human size.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "BladePlungePlayer",
+              "ids": [
+                "base_number_of_fissures",
+                "fissures_nova",
+                "plunging_blade_minimum_target_distance"
+              ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=eugkGnQlCUM",
+              "conditions": "Boss of human size alone, 3:14 to 3:26: 4 uses with one step, 2 with several."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=OhLq_prsmn0",
+              "conditions": "Large boss alone, 10:38 to 11:04, before release: six held uses in 21 seconds, at most one of three blades beside the boss."
+            }
+          ],
+          "next": "Count uses against a lone boss with the counter visible. The Explosion after the channel is not paid at all, and players hold the skill 0.7 to 2.1 seconds."
+        },
+        "stampede": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "The Slam once per charge in place of the footsteps. The time of a charge comes from its speed of 7 m per second, the way to the boss and the landing, and follows the movement speed.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "StampedePlayer",
+              "ids": [
+                "shield_charge_base_movement_speed",
+                "shield_charge_extra_distance"
+              ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=1qgZ7KJ2aIU",
+              "conditions": "Map boss alone, 3:52.4 to 4:02.4: 5 uses, 5 Slams of 38,000 to 55,000, footsteps of 11,000 to 18,000 only in the two with a run-up. There the Slam lands 1.2 seconds after the start."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=wRcmHH6gq_E",
+              "conditions": "Map boss alone, 0:31.3 to 0:34.6: 3 uses, 3 Slams, 0.9 and 0.65 seconds apart, two footsteps in the first."
+            }
+          ],
+          "next": "Count a longer fight, because players mix it with other slams."
         }
       }
     },
@@ -8648,7 +8811,7 @@
         "kind": "skill",
         "name": "The strong part of that release, such as Snipe's Explosion"
       },
-      "summary": "A release with Perfect Timing deals 3 to 7 times the damage of any other release. Until rules v3.17 the engine paid Snipe for it on every use and never paid Perfect Strike or Gathering Storm. All three now ask this rule. Until it is verified each is paid for a plain release.",
+      "summary": "A release with Perfect Timing deals 3 to 7 times the damage of any other release. Players hit the window in most uses. Until rules v3.17 the engine paid Snipe for it on every use and never paid Perfect Strike or Gathering Storm. All three now ask this rule. Until it is verified each is paid for a plain release. Once verified the counted share pays the timed part and every other release the plain one.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -8660,33 +8823,33 @@
           "perfectly_timed",
           "perfect_timing_window_ms_+%"
         ],
-        "validation": "Best saved builds at one seed, plain and timed release: Snipe 14.8 and 56.7 points, Perfect Strike 66.4 and 75.6, Gathering Storm 60.1 and 69.3.",
+        "validation": "Best saved builds at one seed, plain release, counted share, every release timed: Snipe 14.8, 51.8 and 56.7 points, Perfect Strike 66.4, 73.0 and 75.6, Gathering Storm 60.5, 67.5 and 69.4.",
         "url": "https://poe2db.tw/us/Perfect_Timing"
       },
       "verification_questions": [
-        "In what share of uses in a boss fight does a player release Snipe inside the window, with and without Window of Opportunity?",
-        "What is that share for Perfect Strike and Gathering Storm?"
+        "How many seconds lie between two Snipes or two Gathering Storms of a player whose attack speed is known?",
+        "In what share of uses does a player of patch 1.0 release Perfect Strike inside the window?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Count uses and Perfect releases in films of 1.0 boss fights. A price can then pay the share and the plain release for the rest.",
+        "next": "Decide on the shares of Snipe and Gathering Storm for bosses. Before that time their repeated uses, because the paid rate is not seen on film.",
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "A plain release is paid. The site states the timed number of the campaign bosses next to it.",
-            "test": "tests/test_audited_prices.py::test_perfect_timing_is_paid_by_one_rule"
+            "note": "A plain release is paid. timed_release_factor holds the counted shares and asks this rule for each skill.",
+            "test": "tests/test_audited_prices.py::test_only_the_counted_share_of_releases_lands_the_timed_part"
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview shows each part on its own and assumes the release at the end of the attack time."
+            "note": "Preview shows each part on its own and assumes the release at the end of the attack time. The bridge reports the timed part together with the damage of the plain one."
           }
         }
       },
       "parts": {
         "snipe": {
           "kind": "frequency",
-          "state": "unresolved",
-          "scope": "Share of Snipe uses released inside the window.",
+          "state": "supported",
+          "scope": "Share of Snipe uses on a boss released inside the window: 12 of 12 in patch 1.0, about six players, lower 95% bound 0.7 as rounded down. Not the rate of uses and not packs.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -8697,14 +8860,26 @@
               "ids": [
                 "perfect_strike_timing_window_base_ms"
               ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=FfZpUlU2t7A",
+              "conditions": "Arbiter of Divinity, patch 1.0, 49.07 white body, 49.13 to 49.25 white flash and a thick sand-coloured column, read by two checkers. 2 of 2 uses from 33 to 78 s."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=dLsOmF9LyFE",
+              "conditions": "Whole boss fight of an unedited 1.0 stream, 5700 to 5817 s, 1 of 1 use at 5735.4 s. Eight more clips with 9 of 9, all of them kills in which Snipe finishes a frozen boss."
             }
           ],
-          "next": "Count releases on film."
+          "next": "Count uses on packs."
         },
         "perfect_strike": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "Share of Perfect Strike uses released inside the window.",
+          "scope": "Share of Perfect Strike uses on a boss released inside the window: 23 of 27, every unclear use a miss, all before patch 1.0. Lower 95% bound 0.65 as rounded down.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -8715,14 +8890,20 @@
               "ids": [
                 "perfect_strike_timing_window_base_ms"
               ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=3qNOuBFFXrk",
+              "conditions": "Patch 0.5, 0.5 to 23.5 s, 15 of 17 uses with the fire wave of a perfect hit, none at 21.23 and 21.84 s."
             }
           ],
-          "next": "Count releases on film."
+          "next": "Find a 1.0 film. 15 of the 27 uses come from one damage clip."
         },
         "gathering_storm": {
           "kind": "frequency",
-          "state": "unresolved",
-          "scope": "Share of Gathering Storm uses released inside the window.",
+          "state": "supported",
+          "scope": "Share of Gathering Storm uses on a boss released inside the window: 25 of 29, every unclear use a miss, four of them in patch 1.0. Lower 95% bound 0.65 as rounded down. On packs 40 of 44 by two players, bound of the weaker one 0.55.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -8733,9 +8914,35 @@
               "ids": [
                 "perfect_strike_timing_window_base_ms"
               ]
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=bFYJGPqT4Rw",
+              "conditions": "Unedited 1.0 stream. Boss 4629.5 to 4645 s, 3 of 4. Packs 4390 to 4411.5, 4470 to 4491.4 and 4562 to 4608 s, 27 of 29."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=YRU9jhOsElE",
+              "conditions": "Patch 0.4, boss, 15 to 126 s, 14 of 15. The release at 59.45 s came 0.6 s after the window opened and landed the plain part."
             }
           ],
-          "next": "Count releases on film."
+          "next": "Count a third player on packs."
+        },
+        "rate_of_uses": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "How often the paid rotation really releases. Snipe is paid every 1.30 s and films show one or two finishers a minute. Gathering Storm is paid every 0.79 s, its fastest series on film takes 1.55 to 1.65 s. Perfect Strike reaches its paid 0.55 s.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=bFYJGPqT4Rw",
+              "conditions": "Gathering Storm, fastest series 1.55 to 1.65 s between releases, else 1.9 to 3.0 s. The attack speed of the character is not visible."
+            }
+          ],
+          "next": "Time repeated uses of a player whose attack speed is known, first for Gathering Storm, then for Snipe on a boss that is not Frozen."
         }
       }
     },
@@ -8826,6 +9033,632 @@
             }
           ],
           "next": "Measure it on film."
+        }
+      }
+    },
+    {
+      "id": "tailwind_between_hits",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Gathering Winds"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Tailwind"
+      },
+      "summary": "Every skill use adds one Tailwind and a hit removes all stacks, so the mean depends on the use rate and on how often a boss hits. Until rules v3.17 the engine gave every Deadeye six stacks.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: PassiveSkills 7392, KeywordPopups 275, BuffDefinitions 987 (limit 10).",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "gain_tailwind_stack_on_skill_use"
+        ],
+        "validation": "51 saved builds at 50 points or more. Counting hits of the simulated pinnacle boss without dodging gives 1 to 6 stacks for slow skills and 7 to 9 for bolts fired faster than 7 a second. At one seed the lower stacks cost 0 to 1.3 points together with the other state changes.",
+        "url": "https://poe2db.tw/us/Tailwind"
+      },
+      "verification_questions": [
+        "Does every bolt of a fast crossbow skill such as Rapid Shot or Oil Barrage add its own Tailwind?",
+        "Does Tailwind also run out when no skill is used for some seconds?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Read the Tailwind counter of a Deadeye in 1.0 footage with a fast crossbow skill.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Pays the mean number of stacks between two hits, at most six until the rule is verified.",
+            "test": "tests/test_boss_states.py::test_tailwind_grows_between_hits",
+            "patch": "poe2_1.0"
+          }
+        }
+      },
+      "parts": {
+        "gain_and_loss": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "One stack for each skill use, at most ten, and none left after a hit.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "Gathering Winds",
+              "ids": [
+                "gain_tailwind_stack_on_skill_use"
+              ]
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 275",
+              "text": "Tailwind is a stacking [Buff] which grants 1% increased movement speed, 2% increased [SkillSpeed|Skill Speed], 10% increased [Evasion] Rating and prevents 1% of Damage from [Deflect|Deflected] [Hit|Hits] per stack. Maximum 10 stacks. //  // Lose all Tailwind stacks when [Hit]."
+            }
+          ]
+        },
+        "fast_uses": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Whether each bolt or repeat of a fast skill counts as a use, which would allow more than six stacks.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 581",
+              "text": "from a single use of the skill"
+            }
+          ],
+          "next": "Read the counter on film."
+        }
+      }
+    },
+    {
+      "id": "critical_weakness_from_mark",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Bullseye"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Critical Weakness"
+      },
+      "summary": "Consuming a Mark applies ten Critical Weakness for 8 seconds. The engine counted all ten for the whole fight as soon as the passive was allocated.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: PassiveSkills 7397, KeywordPopups 201, BuffDefinitions 2368 (limit 10), GameConstants 242 (8,000 ms).",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "apply_X_critical_weakness_on_consuming_mark"
+        ],
+        "validation": "One saved build at 50 points or more uses it, a Skeletal Frost Mage of a Deadeye. Nothing in its numbers shows how often a Mark is consumed."
+      },
+      "verification_questions": [
+        "How often does a Bullseye build consume a Mark in a boss fight?"
+      ],
+      "coverage": {
+        "priority": 3,
+        "next": "Take the interval between two activations of the build's own Mark and pay the share of 8 seconds.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Ten stacks from Bullseye ask this rule. Stacks from hits are counted from the hit rate.",
+            "test": "tests/test_boss_states.py::test_states_without_numbers_ask_their_rule",
+            "patch": "poe2_1.0"
+          }
+        }
+      },
+      "parts": {
+        "stacks": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Ten stacks for each consumed Mark, 8 seconds each.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "Bullseye",
+              "ids": [
+                "apply_X_critical_weakness_on_consuming_mark"
+              ]
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 201",
+              "text": "Critical Weakness causes hits against affected targets to have +1% to [TotalPlus|Total] [Critical|Critical Hit] Chance, and can stack up to 10 times. If not otherwise specified, each stack lasts for 8 seconds."
+            }
+          ]
+        },
+        "mark_consumed": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Seconds between two consumed Marks on a boss.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 176",
+              "text": "Consuming a [Debuff] on an enemy causes the enemy to be immune to that [Debuff] for 1 second."
+            }
+          ],
+          "next": "Compute it from the Mark's activation chance and the skill rate, then compare with film."
+        }
+      }
+    },
+    {
+      "id": "armour_between_consumptions",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "support",
+        "name": "Exploit Weakness"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Fully Broken Armour for the payoff skill"
+      },
+      "summary": "A second skill with Exploit Weakness consumes the broken Armour, and the enemy is then immune to it for one second. The engine counted the Armour as broken for every hit of the main skill.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: GemEffects 319, KeywordPopups 176 and 167.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "support_gem_consume_enemy_fully_broken_armour_to_gain_damage_+%_final",
+          "cannot_break_armour"
+        ],
+        "validation": "12 saved builds at 50 points or more: 11 Shield Walls that slam with Exploit Weakness and one Armour Breaker. The state is worth 1.23 to 1.28 times the damage on the measured leaders. At one seed closing it costs a Shield Wall 1.6 points together with Uruk's Smelting."
+      },
+      "verification_questions": [
+        "Do the segments of Shield Wall explode before or after the slam consumes the broken Armour?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Order slam, consumption and wall explosion on film, then pay the hits that land on broken Armour.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "A build whose second skill consumes the broken Armour pays its main skill against intact Armour until the rule is verified. Armour that nobody consumes is paid as before.",
+            "test": "tests/test_boss_states.py::test_states_without_numbers_ask_their_rule",
+            "patch": "poe2_1.0"
+          }
+        }
+      },
+      "parts": {
+        "consumption": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "The linked hit removes the broken Armour, and the enemy cannot be broken again for one second.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "GemEffects 319",
+              "text": "Supports any Skill that [Hit|Hits], causing it to deal more damage against targets with [ArmourBreak|Broken Armour] but preventing it from [ArmourBreak|Breaking Armour] itself. Cannot Support Skills that [Consume|Consume] [ArmourBreak|Broken Armour]."
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 176",
+              "text": "Consuming a [Debuff] on an enemy causes the enemy to be immune to that [Debuff] for 1 second."
+            }
+          ]
+        },
+        "broken_for_payoff": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of the main skill's damage that lands while the Armour is broken.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 176",
+              "text": "Consuming a [Debuff] on an enemy causes the enemy to be immune to that [Debuff] for 1 second."
+            }
+          ],
+          "next": "Frame order of one slam on film."
+        }
+      }
+    },
+    {
+      "id": "uruks_smelting_stacks",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "support",
+        "name": "Uruk's Smelting"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Increased Physical Damage taken"
+      },
+      "summary": "Each Full Break with the linked skill adds 5% increased Physical damage taken, up to 20%. The enemy stays broken for 15 seconds, so four stacks need about 47 seconds. The engine gave all four at once.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: GemEffects 541, GrantedEffectStatSets 1271, KeywordPopups 167 and 642.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "support_demolisher_physical_damage_taken_+%_on_fully_armour_breaking_up_to_20%"
+        ],
+        "validation": "17 saved builds at 50 points or more. In 13 Shield Wall builds the support sits on a slam that breaks no Armour, so it earns nothing. In 4 Sunder builds it sits on the opener, which breaks once before Sundered Armour blocks further breaks.",
+        "url": "https://poe2db.tw/us/Uruks_Smelting"
+      },
+      "verification_questions": [
+        "Does another hit of the linked skill on an enemy that is already Fully Broken add a stack?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Watch the debuff counter of one boss in 1.0 footage.",
+        "systems": {
+          "trainer": {
+            "state": "tested",
+            "note": "Pays the mean number of whole stacks in a minute from the measured break of the linked skill.",
+            "test": "tests/test_boss_states.py::test_smelting_counts_full_breaks_of_the_linked_skill",
+            "patch": "poe2_1.0"
+          }
+        }
+      },
+      "parts": {
+        "one_per_full_break": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "5% for each Full Break of the linked skill, at most 20%, for the rest of the fight.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "GemEffects 541",
+              "text": "[ArmourBreak|Fully Breaking Armour] with Supported Skills permanently increases the [Physical] damage taken by the target, up to a cap."
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "SupportUruksSmeltingPlayer",
+              "ids": [
+                "support_demolisher_physical_damage_taken_+%_on_fully_armour_breaking_up_to_20%"
+              ]
+            }
+          ]
+        },
+        "break_while_broken": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Whether an enemy whose Armour is already Fully Broken can be Fully Broken again before the 15 seconds end.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 642",
+              "text": "Enemies with Sundered Armour cannot get their [ArmourBreak|Armour Broken] further."
+            }
+          ],
+          "next": "Without an answer the engine waits for the end of each break."
+        }
+      }
+    },
+    {
+      "id": "eldritch_empowerment_sacrifice",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Eldritch Empowerment"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Fully made sacrifice"
+      },
+      "summary": "Casting a Spell sacrifices 5% of maximum Energy Shield, and only a Spell whose sacrifice was fully made deals 30% more damage. The engine paid the bonus also on an empty pool, charged Attacks for a sacrifice they never make and left it out of maps.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: PassiveSkills 6896 and its stat description, KeywordPopups 229, 253 and 196.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "spells_sacrifice_%_of_your_energy_shield",
+          "ascendancy_lich_spell_damage_+%_final_when_sacrificing_energy_shield",
+          "sacrificing_energy_shield_does_not_interrupt_recharge"
+        ],
+        "validation": "14 saved builds at 50 points or more. The nine casters among them sacrifice 124 to 1,134 Energy Shield a second and recharge 347 to 1,742, but only 4 seconds after the last hit."
+      },
+      "verification_questions": [
+        "Does a triggered Spell sacrifice Energy Shield and get the bonus?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Look for a triggered Spell of a Lich in client data or 1.0 footage.",
+        "systems": {
+          "trainer": {
+            "state": "tested",
+            "note": "Both simulations take the sacrifice from the pool. A pool below 5% pays no bonus.",
+            "test": "tests/test_boss_states.py::test_only_a_full_sacrifice_strengthens_a_spell",
+            "patch": "poe2_1.0"
+          }
+        }
+      },
+      "parts": {
+        "full_sacrifice": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "5% of maximum Energy Shield for each cast of the player's own Spell. It does not interrupt the recharge.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "PassiveSkills 6896",
+              "text": "[Sacrifice] {0}% of maximum [EnergyShield|Energy Shield] when you Cast a [Spell]\n[Spell|Spells] for which this [Sacrifice] was fully made deal {1}% more Damage"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "Eldritch Empowerment",
+              "ids": [
+                "spells_sacrifice_%_of_your_energy_shield",
+                "ascendancy_lich_spell_damage_+%_final_when_sacrificing_energy_shield",
+                "sacrificing_energy_shield_does_not_interrupt_recharge"
+              ]
+            }
+          ]
+        },
+        "triggered_spells": {
+          "kind": "eligibility",
+          "state": "unresolved",
+          "scope": "Whether a triggered Spell counts as cast by the player.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 196",
+              "text": "Triggering a Skill does not count as using it"
+            }
+          ],
+          "next": "Preview gives the bonus to every Spell."
+        }
+      }
+    },
+    {
+      "id": "exposure_support_ailment",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "support",
+        "name": "Fire Exposure|Lightning Exposure|Cold Exposure"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Exposure"
+      },
+      "summary": "The three supports inflict Exposure for 8 seconds when the linked skill itself inflicts Ignite, Shock or Freeze. The engine counted all three elements for the whole fight as soon as one was linked.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: GemEffects 585 to 587, GrantedEffectStatSets 8920 to 8922 (8,000 ms each), KeywordPopups 152.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "inflict_exposure_for_x_ms_on_ignite",
+          "inflict_exposure_for_x_ms_on_shock",
+          "support_apply_exposure_for_X_ms_on_freeze"
+        ],
+        "validation": "195 saved builds at 50 points or more. Flame Wall with Fire Exposure ignites often enough in all 84 builds. Cold Exposure on Eye of Winter, Frost Bomb or Skeletal Frost Mages has almost no Freeze of its own in 70 builds, and Lightning Exposure on Orb of Storms or Tempest Bell falls below 70% in 23."
+      },
+      "verification_questions": [
+        "Does the hit that completes a Freeze have to belong to the linked skill when another skill built up most of it?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Answer the Freeze question on film of a Comet with Eye of Winter. The rule eye_winter_exposure asks the same for that pair.",
+        "systems": {
+          "trainer": {
+            "state": "tested",
+            "note": "Paid only when the linked skill keeps its ailment up for 70% of the time.",
+            "test": "tests/test_boss_states.py::test_a_linked_exposure_needs_its_ailment",
+            "patch": "poe2_1.0"
+          }
+        }
+      },
+      "parts": {
+        "duration": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "8 seconds of Exposure for each Ignite, Shock or Freeze of the linked skill.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "GemEffects 585",
+              "text": "Supports any Skill that [Hit|Hits], causing it to inflict [Exposure] when it inflicts [Ignite]"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "GemEffects 587",
+              "text": "Supports any Skill that [Hit|Hits], causing it to inflict [Exposure] when it inflicts [Freeze]."
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "SupportColdExposurePlayer",
+              "ids": [
+                "support_apply_exposure_for_X_ms_on_freeze"
+              ]
+            }
+          ]
+        },
+        "shared_freeze": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "How often a linked skill completes a Freeze that a stronger skill built up.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "GemEffects 587",
+              "text": "causing it to inflict [Exposure] when it inflicts [Freeze]."
+            }
+          ],
+          "next": "Watch the resistance icon after each Freeze."
+        }
+      }
+    },
+    {
+      "id": "withering_presence_boss_contact",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "aura",
+        "name": "Withering Presence"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Withered"
+      },
+      "summary": "The aura gives one Withered every 1.4 to 1.8 seconds to enemies in the Presence, 4 metres around the player. The engine counted the boss inside it for the whole fight with every skill.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client: ActiveSkills 940, KeywordPopups 162 and 105, GrantedEffectStatSets 563 (6,000 ms), BuffDefinitions 499 (limit 10).",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "skill_withering_presence_frequency_ms",
+          "base_skill_effect_duration"
+        ],
+        "validation": "59 saved builds at 50 points or more. 15 use Viper Strike or Soul Extraction, which only reach 2.1 and 3.8 metres, and keep the stacks. At one seed the best of the other six skills lose 0 to 7.6 points without them.",
+        "url": "https://poe2db.tw/us/Withering_Presence"
+      },
+      "verification_questions": [
+        "Does a bow, totem or trap player with Withering Presence stand within 4 metres of a boss for most of the fight?",
+        "Do the Withered stacks fall one by one when the boss leaves the Presence?"
+      ],
+      "coverage": {
+        "priority": 1,
+        "next": "Read the distance to the boss and its Withered counter in 1.0 footage of a Poisonburst Arrow or Dark Effigy player.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Paid for melee skills and for skills around or in front of the player that reach 4 metres at most.",
+            "test": "tests/test_boss_states.py::test_withering_presence_needs_a_skill_that_ends_within_four_metres",
+            "patch": "poe2_1.0"
+          }
+        }
+      },
+      "parts": {
+        "short_reach": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "A skill that only hits within 4 metres of the player keeps the boss in the Presence while it is used.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 940",
+              "text": "While active, emits an [Aura] that periodically [Withered|Withers] enemies in your [Presence]."
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 162",
+              "text": "Your Presence is an area around your character within which certain effects (such as many [Aura|Auras]) are applied. By default this has a 4 metre radius."
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "WitheringPresencePlayer",
+              "ids": [
+                "skill_withering_presence_frequency_ms",
+                "base_skill_effect_duration"
+              ]
+            }
+          ]
+        },
+        "stacks_end_alone": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Each stack seems to end by itself 6 seconds after it was applied, so a boss that walks away loses one every 1.4 to 1.8 seconds. This follows from the merge mode and limit that Withered (BuffDefinitions 499) shares with Critical Weakness (2368). The payment assumes it, and a shared timer would only give more stacks.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 105",
+              "text": "Withered applies 5% increased Damage Over Time Taken, and can be inflicted up to 10 times."
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 201",
+              "text": "If not otherwise specified, each stack lasts for 8 seconds."
+            }
+          ],
+          "next": "Watch the counter after the player walks away."
+        },
+        "ranged_contact": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of a boss fight in which a player with a bow, Spell, Totem or Trap stands within 4 metres.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 162",
+              "text": "By default this has a 4 metre radius."
+            }
+          ],
+          "next": "No film distance exists for these skills. Crossbow players stood within 4 metres in 13 of 17 read shots, but their skill rewards it."
         }
       }
     }

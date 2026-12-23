@@ -1496,6 +1496,43 @@ def _join_granted_xml(xml_text, gd):
     return text
 
 
+def _training_part_xml(xml_text, gd):
+    """The text with the damage part that the conditions of the build support, as training selects it, and a note."""
+    from .optimizer import _default_stat_set_for_gem, resolve_stat_set_conditions_from_groups
+
+    parsed = _parse_xml_tree_and_skills(xml_text, gd)
+    groups, main = parsed["skill_groups"], parsed["main_group_idx"]
+    if not 0 < main <= len(groups) or groups[main - 1].get("mainActiveSkill", "1") not in ("", "nil", "1"):
+        return xml_text, ""
+    lead = next(iter(_xml_skills_to_payload([groups[main - 1]], gd)[0]["gems"]), {})
+    gem = gd.gems_by_name.get(lead.get("name", ""))
+    if gem is None or gem.is_support or len(gem.stat_sets or ()) < 2:
+        return xml_text, ""
+    config = parsed["root"].find("Config")
+    sets = config.findall("ConfigSet") if config is not None else []
+    chosen = next((s for s in sets if s.get("id") == config.get("activeConfigSet", "1")), sets[0] if sets else config)
+    inputs = chosen.findall("Input") if chosen is not None else ()
+    ticked = {i.get("name"): i.get("number") or i.get("boolean") == "true" for i in inputs}
+    others = _xml_skills_to_payload([g for g in groups if g is not groups[main - 1]], gd)
+    part = _default_stat_set_for_gem(gem, **resolve_stat_set_conditions_from_groups(ticked, others, game_data=gd)) or 1
+    if part == int(lead.get("statSet") or 1):
+        return xml_text, ""
+    label = next((str(s.get("label")) for n, s in enumerate(gem.stat_sets, 1) if int(s.get("index", n)) == part), "")
+    return _set_main_gem_stat_set_index(xml_text, main, part), f"Priced the part of {gem.name} that this build earns ({label})"
+
+
+def _earned_part(worker, gd, xml_text, ev):
+    """A PoB file names the damage part its author looked at, such as the explosion of a gas cloud nobody sets off.
+    Price the part training would use when it pays less. A better part is never assumed."""
+    trial, note = _training_part_xml(xml_text, gd)
+    if note:
+        earned = worker.evaluate_xml(trial)
+        if earned.ok and 1. < earned.stats.effective_dps < ev.stats.effective_dps:
+            return trial, earned, note
+        worker.evaluate_xml(xml_text)
+    return xml_text, ev, ""
+
+
 def _wear(items, weapon_set):
     if items is not None:
         for node in (items, *(s for s in items.findall("ItemSet") if s.get("id") == items.get("activeItemSet", "1"))):
@@ -2241,6 +2278,14 @@ def optimize_pob_xml(
         else:
             # Re-sync worker active build after inspect_xml
             ev_orig = w.evaluate_xml(orig_xml)
+        if eff_mode == "keep_gear" and orig_parsed["enabled_skill_count"] > 0:
+            part_xml, ev_orig, part_note = _earned_part(w, gd, orig_xml, ev_orig)
+            if part_note:
+                orig_xml = part_xml
+                orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
+                insp_orig = w.inspect_xml(orig_xml)
+                ev_orig = w.evaluate_xml(orig_xml)
+                auto_filled_notes.append(part_note)
         orig_lists = _extract_inspection_lists(insp_orig, gd)
 
         # Resolve Class, Ascendancy, and detect missing skills / gear / ascendancy

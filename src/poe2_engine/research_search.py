@@ -19,6 +19,11 @@ ASSUMPTIONS = {
     "dart_traps_on_hazards": "Each activation of a hazard fires Dart Traps, within their cooldown and stored uses.",
     "spectral_impale_extraction": "Dart Traps extract spectral Impales, each with its stored damage and one Chaos explosion.",
     "charged_mark_shocked_ground": "A boss stays on the Shocked Ground that Charged Mark leaves.",
+    "tailwind_between_hits": "Every bolt of a fast skill adds its own Tailwind, up to ten.",
+    "critical_weakness_from_mark": "A Mark is consumed at least every 8 seconds, so ten Critical Weakness stay up.",
+    "armour_between_consumptions": "The Armour is broken for every hit of the main skill although another skill consumes it.",
+    "withering_presence_boss_contact": "The boss stays within 4 metres of the player with every skill.",
+    "open_weakness_window": "A boss has an Open Weakness for about a third of the fight.",
     "ignited_ground_gas_explosion": "Ignited ground dropped while moving sets off gas clouds without a Detonator.",
 }
 _active = ContextVar("research_scenario", default=None)

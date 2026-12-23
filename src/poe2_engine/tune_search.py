@@ -18,6 +18,7 @@ import networkx as nx
 
 from . import mark_search, sim, trainer
 from .archive_reprice import Rejected, reprice_entry, restore_priced_build
+from .boss_states import boss_in_presence
 from .rotation_optimizer import is_instant
 from .scoring import joint_fitness, score_evaluation
 from .support_recovery import _eligible
@@ -276,7 +277,8 @@ def _wither_aura(worker, gd, b, spec):
         gems.append(dict(id=link.id, name=link.name, level=1, quality=0))
     trial = dict(spec, skills=[*spec["skills"], dict(label=WITHER, enabled=True, includeInFullDPS=False, set1=True, set2=True, gems=gems)])
     s = worker.evaluate_spec(dict(trial, includeExports=False)).stats
-    return trial if s.spirit_unreserved >= 0 and s.total_dot_dps > 0.1 * s.effective_dps else None
+    burns = s.total_dot_dps > 0.1 * s.effective_dps
+    return trial if s.spirit_unreserved >= 0 and burns and boss_in_presence(b.gem, s) else None
 
 
 def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs: int, map_runs: int,

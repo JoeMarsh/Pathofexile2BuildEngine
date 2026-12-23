@@ -1433,6 +1433,7 @@ def _build_pack_clear_options(
                         total_dps=p_dps,
                         combined_dps=p_dps,
                         average_damage=p_avg,
+                        untimed_ratio=p_gw.untimed_ratio,
                         speed=p_speed,
                         mana_cost=float(p_gw.mana_cost or 0.0),
                         life_cost=float(p_gw.life_cost or 0.0),

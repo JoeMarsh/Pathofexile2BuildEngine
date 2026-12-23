@@ -63,8 +63,10 @@ def test_independent_cold_hit_still_earns_chill(gd):
     main = gd.find_gem("Comet")
     spirit = [gd.find_gem("Arctic Armour")]
     stats = BuildStats.from_dict({"coldDPS": 1000})
-    witnessed, _ = witness_earned_config({}, main, spirit, [], stats, game_data=gd)
-    assert witnessed[CHILL]
+    earned = lambda chance: witness_earned_config({}, main, spirit, [], stats, game_data=gd, group_witnesses=[
+        GroupWitness(1, "Main", "Comet", speed=1, chill_chance=chance)])[0].get(CHILL)
+    assert earned(100)
+    assert not earned(0), "the client ignores a Chill below 30%"
     assert infer_earned_config({}, main, spirit, [], stats)[CHILL]
 
 

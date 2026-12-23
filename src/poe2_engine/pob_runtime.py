@@ -12,7 +12,7 @@ try:
 except Exception:  # pragma: no cover - Pyodide / Emscripten has no _multiprocessing
     ProcessPoolExecutor = None  # type: ignore[assignment,misc]
     as_completed = None  # type: ignore[assignment]
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, TypeVar
 
@@ -173,6 +173,7 @@ class BuildStats:
     es_recharge_applies_to_life: bool = False
     self_ignite_on_crit: bool = False
     es_sacrifice_pct_on_cast: float = 0.0
+    es_sacrifice_more: float = 0.0  # percent more damage of a spell whose sacrifice was fully made
     has_infernal_flame: bool = False
     eternal_life: bool = False
     life_unreserved: float = 0.0
@@ -214,6 +215,8 @@ class BuildStats:
     wall_reach: float = 0.0
     fissure_count: int = 0
     skill_flags: dict[str, bool] = field(default_factory=dict)
+    # Damage of a plain release against the paid part that needs Perfect Timing. 0 until a witness has measured it.
+    untimed_ratio: float = 1.0
     mana_remnants: dict = field(default_factory=dict)
     bolt_count: float = 0.0
     burst_more_speed: float = 0.0
@@ -368,6 +371,12 @@ class BuildStats:
         cov_drain = (0.05 * max(0.0, self.energy_shield)) if "covenant of k'tash" in buffs_low else 0.0
         return max(per_use, eps * ch_duty) * self.upkeep_share(rate, every_use) + cov_drain
 
+    def es_sacrifice_per_sec(self, cast_rate: float) -> float:
+        """Energy Shield that the player's own spells sacrifice. It doesn't interrupt the recharge (PassiveSkills 6896)."""
+        if not self.skill_flags.get("spell") or self.skill_flags.get("totem"):
+            return 0.0
+        return self.es_sacrifice_pct_on_cast / 100 * max(0.0, self.energy_shield) * cast_rate
+
     def damage_shares(self) -> dict[str, float]:
         """Normalized empirical damage-share vector across Physical/Fire/Cold/Lightning/Chaos."""
         vals = {
@@ -392,6 +401,7 @@ class BuildStats:
             full_dps=float(d.get("fullDPS", 0.0)),
             total_dot_dps=float(d.get("totalDotDPS", 0.0)),
             average_damage=float(d.get("averageDamage", 0.0)),
+            untimed_ratio=0.0 if d.get("timedPart") else 1.0,
             speed=float(d.get("speed", 0.0)),
             minion_hit_chance=float(d.get("minionHitChance", 0.0)),
             minion_rage_on_hit=float(d.get("minionRageOnHit", 0.0)),
@@ -514,6 +524,7 @@ class BuildStats:
             es_recharge_applies_to_life=bool(d.get("esRechargeAppliesToLife", False)),
             self_ignite_on_crit=bool(d.get("selfIgniteOnCrit", False)),
             es_sacrifice_pct_on_cast=max(0.0, min(50.0, float(d.get("esSacrificePctOnCast", 0.0) or 0.0))),
+            es_sacrifice_more=max(0.0, float(d.get("esSacrificeMore", 0.0) or 0.0)),
             has_infernal_flame=bool(d.get("hasInfernalFlame", False)),
             eternal_life=bool(d.get("eternalLife", False)),
             can_aggravate_bleed=bool(d.get("canAggravateBleed", False)),
@@ -645,6 +656,7 @@ class GroupWitness:
     electrocute_buildup_per_use: float = 0.0
     pin_buildup_avg: float = 0.0
     pin_buildup_per_use: float = 0.0
+    chill_chance: float = 0.0  # of a Chill of 30% or more, smaller ones are ignored
     shock_chance: float = 0.0
     ignite_chance: float = 0.0
     bleed_chance: float = 0.0
@@ -675,6 +687,7 @@ class GroupWitness:
     move_speed_mod: float = 1.0
     moving_skill_speed: float = 0.0
     uses_charge_move_speed: bool = False
+    untimed_ratio: float = 1.0
     terminal_stat_set: int = 0
     terminal_dps: float = 0.0
     terminal_average_damage: float = 0.0
@@ -851,6 +864,8 @@ class GroupWitness:
             move_speed_mod=max(0.1, float(d.get("moveSpeedMod") or 1.0)),
             moving_skill_speed=max(0.0, float(d.get("movingSkillSpeed") or 0)),
             uses_charge_move_speed=bool(d.get("usesChargeMoveSpeed", False)),
+            untimed_ratio=min(1.0, max(0.0, float(d.get("untimedDamage") or 0)) / max(1.0, float(d.get("averageDamage") or 0)))
+            if d.get("timedPart") else 1.0,
             terminal_stat_set=max(0, int(d.get("terminalStatSet") or 0)),
             terminal_dps=max(0.0, float(d.get("terminalDPS") or 0)),
             terminal_average_damage=max(0.0, float(d.get("terminalAverageDamage") or 0)),
@@ -903,6 +918,7 @@ class GroupWitness:
             pin_buildup_avg=max(0.0, float(d.get("pinBuildupAvg", 0.0) or 0.0)),
             pin_buildup_per_use=max(0.0, float(d.get("pinBuildupPerUse", 0.0) or 0.0)),
             shock_chance=max(0.0, float(d.get("shockChance", 0.0) or 0.0)),
+            chill_chance=max(0.0, float(d.get("chillChance", 0.0) or 0.0)),
             ignite_chance=max(0.0, float(d.get("igniteChance", 0.0) or 0.0)),
             bleed_chance=max(0.0, float(d.get("bleedChance", 0.0) or 0.0)),
             poison_chance=max(0.0, float(d.get("poisonChance", 0.0) or 0.0)),
@@ -963,6 +979,12 @@ class EvaluationResult:
                 stats=BuildStats.from_dict({}),
                 error=str(raw.get("error", "Unknown error")),
             )
+        witnesses = [GroupWitness.from_dict(w) for w in (raw.get("groupWitnesses") or []) if isinstance(w, dict)]
+        stats = BuildStats.from_dict(raw.get("stats", {}))
+        if stats.untimed_ratio < 1:
+            main = str(raw.get("mainSkillName", ""))
+            stats = replace(stats, untimed_ratio=next(
+                (w.untimed_ratio for w in witnesses if w.gem_name == main and w.untimed_ratio < 1), 0.0))
         return cls(
             ok=True,
             character_level=int(raw.get("characterLevel", 1)),
@@ -971,13 +993,13 @@ class EvaluationResult:
             main_skill_name=str(raw.get("mainSkillName", "")),
             used_passives=int(raw.get("usedPassives", 0)),
             used_ascendancy=int(raw.get("usedAscendancy", 0)),
-            stats=BuildStats.from_dict(raw.get("stats", {})),
+            stats=stats,
             weapon_set1_used=int(raw.get("weaponSet1Used", 0)),
             weapon_set2_used=int(raw.get("weaponSet2Used", 0)),
             active_weapon_set=int(raw.get("activeWeaponSet", 1)),
             pob_xml=raw.get("pobXml"),
             poe2_build_json=raw.get("poe2BuildJson"),
-            group_witnesses=[GroupWitness.from_dict(w) for w in (raw.get("groupWitnesses") or []) if isinstance(w, dict)],
+            group_witnesses=witnesses,
             applied_supports=list(raw.get("appliedSupports") or []),
         )
 

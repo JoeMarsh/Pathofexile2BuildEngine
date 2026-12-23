@@ -331,6 +331,23 @@ def test_grasp_of_darkness_does_not_explode_on_every_strike(worker):
     assert strike.stats.effective_dps == pytest.approx(main.average_damage * main.speed, rel=.02)
 
 
+def test_a_buried_blade_is_not_paid_on_every_use(worker, gd, monkeypatch):
+    """It erupts where a fissure ends and can miss a lone boss. Its rule pays the share that films show."""
+    from poe2_engine import official_credit
+    sword = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Sword\nCorroded Longsword\nImplicits: 0\nAdds 50 to 90 Physical Damage"}
+    for name, part, share in (("Earthrend", "earthrend", .4), ("Blade Plunge", "blade_plunge", .3)):
+        ev = price(worker, group(name), items=[sword])
+        main = next(g for g in worker.witness_groups() if g.index == 1)
+        assert any(i["name"] == "Buried Blade" for i in worker.skill_instances()), name
+        assert ev.stats.effective_dps > 0, name
+        assert ev.stats.effective_dps == pytest.approx(main.average_damage * main.speed, rel=.02), name
+        pay = lambda: evaluate_paid_boss_cycle(gd.find_gem(name), [], ev.stats, [main], gd).realized_paid_dps
+        alone = pay()
+        with monkeypatch.context() as opened:
+            opened.setattr(official_credit, "allowed", lambda rule, c, **_: (rule, c) == ("own_parts_at_once", part))
+            assert pay() == pytest.approx((1 + share) * alone, rel=1e-3), name
+
+
 def rate(result):
     return result.stats.total_dps / result.stats.average_damage
 
@@ -519,7 +536,7 @@ def test_every_support_that_blocks_elemental_ailments_is_known_to_the_search(gd)
               and "inflict elemental ailments" in (g.description or "").lower()}
     assert {"elemental confluence", "elemental focus"} == blocks <= _NO_ELE_AILMENT_SUPPORTS
     gem, st = gd.find_gem("Ice Strike"), stats(coldDPS=1e6)
-    main = GroupWitness(index=1, label="Main", gem_name="Ice Strike", speed=2.)
+    main = GroupWitness(index=1, label="Main", gem_name="Ice Strike", speed=2., chill_chance=100.)
     for name, chills in (("Elemental Confluence", False), ("Elemental Focus", False), ("Close Combat II", True)):
         support = gd.find_gem(name)
         assert bool(infer_earned_config({}, gem, [], supports=[support], eval_stats=st).get("conditionEnemyChilled")) == chills
@@ -683,7 +700,35 @@ def test_perfect_timing_is_paid_by_one_rule(gd, monkeypatch):
     monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "perfect_timing_release")
     assert [part(n) for n in names] == [2, 2, 2, 1] and part("Snipe", has_freeze_enabler=True) == 3
     monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "own_parts_at_once")
-    assert [part(n) for n in names] == [1, 1, 1, 2]
+    assert [part(n) for n in names] == [1, 1, 1, 1]
+
+
+def test_only_the_counted_share_of_releases_lands_the_timed_part(gd, monkeypatch):
+    from types import SimpleNamespace as S
+    from poe2_engine import official_credit, rotation_optimizer as rot
+    snipe, bow = gd.find_gem("Snipe"), gd.find_gem("Ice Shot")
+    factor = lambda ratio, gem=snipe, target="boss": rot.timed_release_factor(gem, S(untimed_ratio=ratio), target)
+    assert factor(1.0) == 1.0, "a plain release is paid as before"
+    assert factor(0.25) == 0.25, "until the rule is verified a timed part earns no more than the plain one"
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "perfect_timing_release")
+    monkeypatch.setitem(rot.TIMED_RELEASES, "Snipe", (0.6, 0.2))
+    assert factor(0.25) == pytest.approx(0.7) and factor(0.25, target="pack") == pytest.approx(0.4)
+    assert factor(0.0) == 0.6, "an unmeasured plain release pays nothing"
+    assert factor(0.25, bow) == 0.25, "a skill without a count has no share"
+
+
+def test_a_timed_part_brings_the_damage_of_its_plain_release():
+    from poe2_engine.pob_runtime import EvaluationResult
+    def ratio(stats, *witnesses):
+        return EvaluationResult.from_raw({"ok": True, "mainSkillName": "Snipe", "stats": stats,
+                                          "groupWitnesses": list(witnesses)}).stats.untimed_ratio
+    timed = {"index": 1, "label": "", "gemName": "Snipe", "averageDamage": 400, "timedPart": True, "untimedDamage": 100}
+    assert ratio({}) == 1.0 and ratio({"timedPart": False}, dict(timed, index=2)) == 1.0
+    assert ratio({"timedPart": True}, timed) == 0.25
+    assert ratio({"timedPart": True}, dict(timed, index=3)) == 0.25, "an import keeps its own order of groups"
+    assert ratio({"timedPart": True}) == 0.0, "a fast evaluation has no witness"
+    assert ratio({"timedPart": True}, dict(timed, untimedDamage=0)) == 0.0
+    assert ratio({"timedPart": True}, dict(timed, untimedDamage=900)) == 0.0, "a stronger plain part is not a timed one"
 
 
 # Skills that a plain build is paid for with less than their strongest part, and why. A new entry needs a reason.
@@ -698,7 +743,7 @@ WEAKER_PART = {
     "waits for perfect_timing_release": "Gathering Storm, Perfect Strike, Snipe",
     "ends a series, waits for own_parts_at_once": "Ice Strike, Perforate, Primal Strikes, Tempest Flurry",
     "only at the end of its reach, waits for own_parts_at_once": "Glacial Cascade",
-    "comes once per charge and not at the attack rate that Preview shows": "Stampede",
+    "comes once per charge, waits for own_parts_at_once": "Stampede",
     "another part is paid that has no base damage": "Essence Drain, Molten Forge",
 }
 # The part list holds the triggered second effect of these gems. No code can pick a part of the first one.
@@ -1233,6 +1278,54 @@ def test_the_series_of_tempest_flurry_waits_for_its_rule(gd, monkeypatch):
     assert one <= stats().effective_dps
     monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "own_parts_at_once")
     assert pay() == pytest.approx(1.54 * one) and pay(replace(main, stat_set=2)) == one
+
+
+def test_the_final_spike_of_glacial_cascade_waits_for_its_rule(gd, monkeypatch):
+    """It is paid next to the wave for the share of uses on film, and only to a player at the end of the line."""
+    from poe2_engine import official_credit
+    from poe2_engine.optimizer import engage_distance
+    gem, main = gd.find_gem("Glacial Cascade"), GroupWitness(1, "Main", "Glacial Cascade", speed=2., stat_set=1)
+    pay = lambda: evaluate_paid_boss_cycle(gem, [], stats(), [main], gd).realized_paid_dps
+    wave = pay()
+    assert wave <= stats().effective_dps and engage_distance(gem) == 10
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, part, **_: (rule, part) == ("own_parts_at_once", "glacial_cascade"))
+    assert pay() == pytest.approx(3 * wave)
+    assert engage_distance(gem) == 48, "Close Combat ends at 3.5 m"
+    assert engage_distance(gd.find_gem("Ice Strike")) == 10
+
+
+def test_the_other_hits_of_a_use_reach_the_fight_and_the_score(gd, monkeypatch):
+    """Both end a share at 1, which is right for time and wrong for a second hit."""
+    from poe2_engine import official_credit
+    from poe2_engine.optimizer import BUDGET_TIERS
+    from poe2_engine.pob_runtime import EvaluationResult
+    from poe2_engine.scoring import score_evaluation
+    from poe2_engine.sim import simulate_build_suite
+    from test_sim_v3 import _make_stats
+    gem, st = gd.find_gem("Tempest Flurry"), replace(_make_stats(), effective_dps=1e5, total_dps=1e5)
+    ev = EvaluationResult(ok=True, main_skill_name=gem.name, character_level=95, class_name="Duelist",
+                          ascendancy_name="Master at Arms", used_passives=119, used_ascendancy=8, stats=st,
+                          group_witnesses=[GroupWitness(1, "Main", gem.name, speed=2., stat_set=1)])
+    fight = lambda share: simulate_build_suite(
+        ev, gem, boss_runs=4, map_runs=1, seed=5, combo_rotation_mult=share, tier_name="league_start").pinnacle_boss
+    score = lambda share: score_evaluation(ev, BUDGET_TIERS["league_start"], gem, 50., combo_rotation_mult=share).bosser
+    shown, one = score(1.), fight(1.).avg_ttk_seconds
+    assert score(1.54) == shown and fight(1.54).avg_ttk_seconds == one, "closed, nothing changes"
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "own_parts_at_once")
+    assert score(1.) == shown < score(1.54) and fight(1.54).avg_ttk_seconds < .8 * one
+
+
+def test_the_slam_of_stampede_comes_once_per_charge(gd, monkeypatch):
+    """Preview shows it at the rate of the attack. A charge of 4 m takes about 1.1 seconds, on film 1.15 to 1.25."""
+    from poe2_engine import official_credit
+    gem = gd.find_gem("Stampede")
+    pay = lambda part, **k: evaluate_paid_boss_cycle(
+        gem, [], stats(**k), [GroupWitness(1, "Main", "Stampede", speed=2., stat_set=part)], gd).realized_paid_dps
+    assert .4 < pay(2) / pay(1) < .5
+    assert pay(2) < pay(2, moveSpeedMod=1.2) < pay(1), "it follows the movement speed"
+    assert _default_stat_set_for_gem(gem) == 1
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, part, **_: (rule, part) == ("own_parts_at_once", "stampede"))
+    assert _default_stat_set_for_gem(gem) == 2
 
 
 def test_only_the_skills_own_mana_leaves_the_throttle(gd):

@@ -1285,7 +1285,7 @@ def test_v050_live_spirit_meta_containers_empowers_and_partner_supports(tmp_path
     summary = train_on_simulator(
         game_data=gd, economy=econ, episodes=1, budget_name="endgame", top_n=1,
         tree_iterations=4, class_filter="Ranger", ascendancy_filter="Deadeye",
-        skill_filter="Lightning Arrow", playstyle="softcore", workers=1,
+        skill_filter="Lightning Arrow", playstyle="softcore", workers=1, rng_seed=1,
         cache_dir=tmp_path, out_dir=tmp_path / "out",
     )
     ent = summary.top_elites[0][1]

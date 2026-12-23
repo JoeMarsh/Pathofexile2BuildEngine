@@ -1745,7 +1745,8 @@ def test_leaderboard_top10_archetype_fixes() -> None:
 
     st_no_ch = BuildStats.from_dict({"allocatedAscNotables": ["Gathering Winds"]})
     cfg_no_ch = infer_earned_config(HONEST_BOSS_CONFIG, ice_shot, [], [], eval_stats=st_no_ch)
-    assert cfg_no_ch["purpleFlameStacks"] == 0 and cfg_no_ch["multiplierTailwind"] == 6
+    # One use a second builds two stacks between two hits of the boss.
+    assert cfg_no_ch["purpleFlameStacks"] == 0 and cfg_no_ch["multiplierTailwind"] == 2
 
     bon_gem = gd.find_gem("Blade of Night")
     eclipse_grps = [{"label": "Buff (Eclipse)", "enabled": True, "gems": [{"name": "Eclipse"}]}]
@@ -1756,8 +1757,9 @@ def test_leaderboard_top10_archetype_fixes() -> None:
     eclipse_stealth_grps = eclipse_grps + [{"label": "Stealth (Smoke Bomb)", "enabled": True, "gems": [{"name": "Smoke Bomb"}]}]
     cfg_inf = infer_earned_config(HONEST_BOSS_CONFIG, bon_gem, [], eclipse_stealth_grps, eval_stats=st_inf)
     wcfg_inf, _ = witness_earned_config(HONEST_BOSS_CONFIG, bon_gem, [], eclipse_stealth_grps, st_inf, game_data=gd)
-    assert cfg_inf.get("conditionInStealth") and cfg_inf.get("conditionAmbushing")
-    assert wcfg_inf.get("conditionInStealth") and wcfg_inf.get("conditionAmbushing")
+    # Stealth ends with the first attack, so neither the search nor the final price pays it for a fight (stealth_from_shroud).
+    for cfg in (cfg_inf, wcfg_inf):
+        assert not cfg.get("conditionInStealth") and not cfg.get("conditionAmbushing")
 
     engage_grps = [{"label": "Combo (Engage)", "enabled": True, "gems": [{"name": "Engage"}]}]
     st_ev = BuildStats.from_dict({"allocatedAscNotables": ["Weapon Mastery: Ruin"]})

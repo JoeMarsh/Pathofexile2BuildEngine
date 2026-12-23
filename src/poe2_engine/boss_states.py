@@ -1,0 +1,142 @@
+"""Combat states that a build may count for a whole boss fight, from its own numbers.
+
+The final price and the search ask the same questions here. Anything the numbers do not show needs a verified rule.
+"""
+from __future__ import annotations
+
+import math
+
+from .official_credit import allowed
+from .verifier import _probabilistic_uptime
+
+# Each support inflicts Exposure for 8 seconds when the linked skill inflicts its Ailment.
+# Client: GrantedEffectStatSets 8920 to 8922 and GemEffects 585 to 587.
+EXPOSURE_SUPPORTS = {"fire exposure": "ignite_chance", "lightning exposure": "shock_chance", "cold exposure": ""}
+EXPOSURE_SECONDS = SHOCK_SECONDS = CRITICAL_WEAKNESS_SECONDS = 8.0
+PRESENCE_METRES = 4.0
+
+
+def two_active(chance: float, hits_per_second: float, seconds: float) -> float:
+    """Share of the time with at least two applications of an effect that lasts `seconds`."""
+    p, n = min(1.0, max(0.0, chance / 100)), hits_per_second * seconds
+    if p >= 1 or n < 1:
+        return min(1.0, max(0.0, n - 1))
+    return max(0.0, 1 - (1 - p)**n - n * p * (1 - p)**(n - 1))
+
+
+def exposure_lasts(witnesses) -> bool:
+    """May the enemy count as Exposed? Preview's flag only says that some skill could inflict it.
+
+    Without one of the three supports the source is a hit or the ground of a skill, and the flag counts.
+    """
+    from .combat_mechanics import freeze_uptime
+
+    linked = [(w, name) for w in witnesses for name in EXPOSURE_SUPPORTS if name in {g.lower() for g in w.gems}]
+    if not linked:
+        return True
+    for w, name in linked:
+        chance = EXPOSURE_SUPPORTS[name]
+        if chance:
+            up = _probabilistic_uptime(getattr(w, chance), w.speed, EXPOSURE_SECONDS)
+        else:  # a boss is Frozen for 4 seconds at a time, half as long as the Exposure
+            up = 2 * freeze_uptime(w.freeze_buildup_per_use * w.speed)
+        if up >= .70:
+            return True
+    return False
+
+
+def boss_in_presence(main_gem, stats) -> bool:
+    """Does the main skill only reach an enemy within the 4 metres of the Presence (KeywordPopups 162)?
+
+    A melee skill, or one that its text places around or in front of the player. With any other skill the player may
+    stand further off, and that asks the rule.
+    """
+    from .skill_geometry import resolve_skill_geometry
+
+    shape, text = resolve_skill_geometry(main_gem.name, eval_stats=stats), str(main_gem.description).lower()
+    if shape and 0 < shape.range_m <= PRESENCE_METRES and (
+            "melee" in (main_gem.tags or ()) or "around you" in text or "in front of you" in text):
+        return True
+    return allowed("withering_presence_boss_contact", "ranged_contact")
+
+
+def armour_stays_broken(witnesses) -> bool:
+    """A second skill that Consumes the broken Armour leaves the enemy immune to it for a second (KeywordPopups 176)."""
+    return (not any(w.consumes_armour_break and w.index != 1 for w in witnesses)
+            or allowed("armour_between_consumptions", "broken_for_payoff"))
+
+
+def smelting_stacks(main_gem, stats, witnesses, seconds: float = 60.0) -> int:
+    """Whole stacks of Uruk's Smelting in an average second of a boss fight.
+
+    Only Fully Breaking Armour with the linked skill adds one (GemEffects 541), and the enemy stays broken for the
+    duration of the break. Sundered Armour cannot be broken again (KeywordPopups 642), so the opener adds the only one.
+    """
+    from .armour_cycle import sustained_minion_break
+    from .melee_discovery import applies_sundered_armour
+
+    best = 0.0
+    for w in witnesses:
+        if "uruk's smelting" not in {g.lower() for g in w.gems}:
+            continue
+        amount, rate, armour, pause = (w.armour_break_per_hit, w.speed * w.hit_chance / 100, w.enemy_base_armour,
+                                       w.armour_break_duration)
+        if w.index == 1 and sustained_minion_break(main_gem, stats, witnesses):
+            amount, armour = stats.minion_armour_break, stats.minion_enemy_armour
+            rate = stats.minion_speed * min(100, stats.minion_hit_chance) / 100
+            pause = stats.minion_break_duration + stats.skill_cooldown
+        if min(amount, rate, armour, pause) <= 0 or w.consumes_armour_break:
+            continue
+        if applies_sundered_armour(main_gem):
+            return 1
+        rebuild = math.ceil(armour / amount) / rate
+        best = max(best, sum(max(0.0, seconds - rebuild - k * (pause + rebuild)) for k in range(4)) / seconds)
+    return int(best)
+
+
+def tailwind_stacks(stats, uses_per_second: float) -> int:
+    """Mean stacks between two hits of a pinnacle boss. Every use adds one and a hit removes all (KeywordPopups 275).
+
+    The player neither walks away nor dodges here, so the simulated fight has fewer hits. More than six stacks need
+    proof that every bolt of a fast skill adds one.
+    """
+    from .sim import BOSS_PROFILES, _evasion_avoid_prob, _monster_accuracy
+
+    boss = BOSS_PROFILES["pinnacle_boss"]
+    evade = _evasion_avoid_prob(stats.evasion, _monster_accuracy(boss.enemy_level, boss.enemy_accuracy),
+                                stats.evade_chance)
+    hits = (1 - evade) / boss.hit_interval + 1 / boss.slam_interval
+    limit = 10 if allowed("tailwind_between_hits", "fast_uses") else 6
+    return min(limit, int(uses_per_second / hits * -math.expm1(-10 * hits / uses_per_second)))
+
+
+def boss_states(cfg, main_gem, stats, witnesses, uses_per_second: float) -> None:
+    """Fill in the states of Exposure, Critical Weakness, Armour Break and the ascendancies."""
+    notables = {str(x).lower() for x in stats.allocated_asc_notables or ()}
+    if exposure_lasts(witnesses):
+        for element in ("Fire", "Cold", "Lightning"):
+            if getattr(stats, f"can_apply_{element.lower()}_exposure"):
+                cfg[f"conditionEnemy{element}Exposure"] = True
+    if stats.can_apply_critical_weakness and (
+            "bullseye" not in notables or allowed("critical_weakness_from_mark", "mark_consumed")):
+        # One stack for each hit unless a Mark has to be consumed for them.
+        stacks = 10 if "bullseye" in notables else min(10, int(uses_per_second * CRITICAL_WEAKNESS_SECONDS))
+        if stacks:
+            cfg.update(conditionEnemyCriticalWeakness=True, enemyCriticalWeaknessStacks=stacks)
+    if "predatory instinct" in notables and allowed("open_weakness_window", "share_of_life"):
+        cfg.update(conditionEnemyHasOpenWeakness=True, conditionOpenWeaknessEnemyPresence=True)
+    if "strike twice" in notables and cfg.get("conditionEnemyShocked") and two_active(
+            stats.shock_chance, uses_per_second, SHOCK_SECONDS) >= .70:
+        cfg["ShockStacks"] = 2
+    if "gathering winds" in notables:
+        stacks = tailwind_stacks(stats, uses_per_second)
+        if stacks:
+            cfg["multiplierTailwind"] = stacks
+    if "quicksand hourglass" in notables:
+        cfg["buffQuicksandHourglass"] = True
+    # The Totem casts and the player sacrifices nothing.
+    if "eldritch empowerment" in notables and stats.energy_shield > 0 and "totem" not in (main_gem.tags or ()):
+        cfg["eldritchEmpowermentSacrifice"] = True
+    stacks = smelting_stacks(main_gem, stats, witnesses)
+    if stacks:
+        cfg["multiplierUruksSmeltingStacks"] = stacks
