@@ -174,6 +174,7 @@ class BuildStats:
     self_ignite_on_crit: bool = False
     es_sacrifice_pct_on_cast: float = 0.0
     es_sacrifice_more: float = 0.0  # percent more damage of a spell whose sacrifice was fully made
+    es_lost_pct_on_use: float = 0.0  # Event Horizon, for every use of a Chaos Skill. The Life part is a percent cost.
     has_infernal_flame: bool = False
     eternal_life: bool = False
     life_unreserved: float = 0.0
@@ -217,6 +218,8 @@ class BuildStats:
     skill_flags: dict[str, bool] = field(default_factory=dict)
     # Damage of a plain release against the paid part that needs Perfect Timing. 0 until a witness has measured it.
     untimed_ratio: float = 1.0
+    # Uses per second of a skill that is charged and released once, 0 for any other. `speed` is then only its attack time.
+    release_speed: float = 0.0
     mana_remnants: dict = field(default_factory=dict)
     bolt_count: float = 0.0
     burst_more_speed: float = 0.0
@@ -373,9 +376,9 @@ class BuildStats:
 
     def es_sacrifice_per_sec(self, cast_rate: float) -> float:
         """Energy Shield that the player's own spells sacrifice. It doesn't interrupt the recharge (PassiveSkills 6896)."""
-        if not self.skill_flags.get("spell") or self.skill_flags.get("totem"):
-            return 0.0
-        return self.es_sacrifice_pct_on_cast / 100 * max(0.0, self.energy_shield) * cast_rate
+        spell = self.skill_flags.get("spell") and not self.skill_flags.get("totem")
+        percent = self.es_lost_pct_on_use + (self.es_sacrifice_pct_on_cast if spell else 0.0)
+        return percent / 100 * max(0.0, self.energy_shield) * cast_rate
 
     def damage_shares(self) -> dict[str, float]:
         """Normalized empirical damage-share vector across Physical/Fire/Cold/Lightning/Chaos."""
@@ -402,6 +405,7 @@ class BuildStats:
             total_dot_dps=float(d.get("totalDotDPS", 0.0)),
             average_damage=float(d.get("averageDamage", 0.0)),
             untimed_ratio=0.0 if d.get("timedPart") else 1.0,
+            release_speed=float(d.get("releaseSpeed") or 0.0),
             speed=float(d.get("speed", 0.0)),
             minion_hit_chance=float(d.get("minionHitChance", 0.0)),
             minion_rage_on_hit=float(d.get("minionRageOnHit", 0.0)),
@@ -525,6 +529,7 @@ class BuildStats:
             self_ignite_on_crit=bool(d.get("selfIgniteOnCrit", False)),
             es_sacrifice_pct_on_cast=max(0.0, min(50.0, float(d.get("esSacrificePctOnCast", 0.0) or 0.0))),
             es_sacrifice_more=max(0.0, float(d.get("esSacrificeMore", 0.0) or 0.0)),
+            es_lost_pct_on_use=max(0.0, float(d.get("esLostPctOnUse", 0.0) or 0.0)),
             has_infernal_flame=bool(d.get("hasInfernalFlame", False)),
             eternal_life=bool(d.get("eternalLife", False)),
             can_aggravate_bleed=bool(d.get("canAggravateBleed", False)),
@@ -720,6 +725,7 @@ class GroupWitness:
     totem_attack_speed: float = 0.0
     totem_duration: float = 0.0
     warcry_cast_time: float = 0.0
+    stored_uses: int = 0
     armour_break_per_hit: float = 0.0
     armour_break_min: float = 0.0
     armour_break_max: float = 0.0
@@ -900,6 +906,7 @@ class GroupWitness:
             totem_attack_speed=max(0.0, float(d.get("totemAttackSpeed") or 0.0)),
             totem_duration=max(0.0, float(d.get("totemDuration") or 0.0)),
             warcry_cast_time=max(0.0, float(d.get("warcryCastTime") or 0.0)),
+            stored_uses=max(0, int(d.get("storedUses") or 0)),
             armour_break_per_hit=max(0.0, float(d.get("armourBreakPerHit", 0.0) or 0.0)),
             armour_break_min=max(0.0, float(d.get("armourBreakMin", 0.0) or 0.0)),
             armour_break_max=max(0.0, float(d.get("armourBreakMax", 0.0) or 0.0)),

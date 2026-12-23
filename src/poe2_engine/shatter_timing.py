@@ -2,6 +2,7 @@
 
 One wall at a time. No additional totems, kill procs, charge bypasses, proxy
 damage or proxy recovery are credited. The totem must live and stay in range.
+Further warcries take turns with the main trigger, see `WarcryTurns`.
 """
 from __future__ import annotations
 
@@ -73,8 +74,54 @@ def shatter_period(wall_dt, hold, partner, kind, *, move_speed_mod=1.0, engage_d
     ), 1.
 
 
+class WarcryTurns:
+    """Warcries that set off the next wall whenever they are ready before its main trigger.
+
+    Each has its own cooldown, cast time, cost and stored uses, which recover one after the other. A titan on film
+    (https://www.youtube.com/watch?v=FMKabMYBYjA, 12.5 to 106.3 s) set off 14 of 18 walls with three of them in turn.
+    Only the trigger counts. Empowered attacks, Guard and the warcry's own hit earn nothing here.
+    """
+
+    def __init__(self, cries, *, wall_cost, wall_dt, regen):
+        self.wall_cost, self.wall_dt = wall_cost, wall_dt
+        self.cries = [(cry, cost, tuple(max(w, w + c - r * wall_dt) for w, c, r in zip(wall_cost, cost, regen)))
+                      for cry, cost in cries]
+        self.full = {cry.index: 0. for cry, _ in cries}  # when all stored uses are back
+        self.used = {}  # number of the wall: group index of the warcry that set it off
+
+    def ready(self, cry):
+        return self.full[cry.index] - max(0, cry.stored_uses - 1) * cry.cooldown
+
+    def spend(self, cry, trigger):
+        self.full[cry.index] = max(trigger, self.full[cry.index]) + cry.cooldown
+
+    def next(self, now, wait, before=math.inf):
+        """The warcry with the earliest impact, or None if the main trigger's comes first."""
+        best = None
+        for cry, cost, reserve in self.cries:
+            start = max(now + wait(reserve), self.ready(cry) - self.wall_dt)
+            impact = start + self.wall_dt + cry.warcry_cast_time
+            if impact < before - EPS:
+                before, best = impact, (cry, cost, reserve)
+        return best
+
+    def shout(self, turn, now, pay, advance):
+        """Place a wall and set it off. Times of placement, trigger and impact, or None without time or resources."""
+        cry, cost, reserve = turn
+        advance(max(now(), self.ready(cry) - self.wall_dt))
+        if not pay(self.wall_cost, reserve):
+            return None
+        start = now()
+        advance(start + self.wall_dt)
+        if not pay(cost):
+            return None
+        self.spend(cry, now())
+        return start, now(), now() + cry.warcry_cast_time
+
+
 def trigger_timeline(wall, slam, *, wall_dt, seconds, active_window, gap, curse, now, pay,
-                     advance, hit, events, gaps, refreshes, wall_cost, slam_cost, curse_cost, regen):
+                     advance, hit, events, gaps, refreshes, wall_cost, slam_cost, curse_cost, regen,
+                     turns=None, wait=None):
     """Drive the common payment clock using actual pre-use pool checks.
 
     One paid totem deployment starts a fixed series of autonomous impacts.
@@ -97,13 +144,34 @@ def trigger_timeline(wall, slam, *, wall_dt, seconds, active_window, gap, curse,
         cast = slam.warcry_cast_time
         reserve = tuple(a + b - r * wall_dt for a, b, r in zip(wall_cost, slam_cost, regen))
 
+    def next_strike():
+        """Impact of the totem if the next wall waits for it. A warcry as main trigger is one of the turns."""
+        ready = now() + wait(wall_cost) + wall_dt
+        if kind == "warcry" or ready == math.inf:
+            return math.inf
+        if deployed is not None:
+            dt = _ticks_to_cover(ready - deployed, period) * period
+            if dt < slam.totem_duration - EPS and deployed + dt <= ready + hold + EPS:
+                return deployed + dt
+        return now() + wait(reserve) + placement + _ticks_to_cover(wall_dt, period) * period
+
     while now() < seconds - EPS:
         if curse and (not refreshes or now() >= refreshes[-1] + curse.duration - EPS):
             if not pay(curse_cost):
                 break
             refreshes.append(now())
             advance(now() + 1 / curse.speed)
-        if kind == "totem":
+        turn = turns.next(now(), wait, next_strike()) if turns else None
+        if turn:
+            done = turns.shout(turn, now, pay, advance)
+            if not done:
+                break
+            start, trigger, impact = done
+            if turn[0] is slam:
+                placements.append(trigger)
+            else:
+                turns.used[len(events)] = turn[0].index
+        elif kind == "totem":
             # Wait for the wall first. If that spent the remaining totem
             # lifetime, replace it before committing a wall to an empty field.
             if not pay((0., 0.), wall_cost):
@@ -136,6 +204,8 @@ def trigger_timeline(wall, slam, *, wall_dt, seconds, active_window, gap, curse,
                 break
             trigger = now()
             placements.append(trigger)
+            if turns:
+                turns.spend(slam, trigger)
             impact = trigger + cast
         advance(impact)
         if impact > seconds + EPS:

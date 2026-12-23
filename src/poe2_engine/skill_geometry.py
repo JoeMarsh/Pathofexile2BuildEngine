@@ -785,11 +785,12 @@ class BaseSkillGeometry:
         # Effective engage/cast range (metres)
         eff_range = self.base_range_m
         if self.archetype == "fissure_line" and self.cascade_steps > 0 and eff_rad > 0.0:
-            # Approximation. The spacing override describes aftershocks, so
-            # the inferred corridor is not a measured targeting distance.
             est_fields.add("rangeM")
             step_r = self.step_radius_m * math.sqrt(eff_aoe_mod)
-            corridor = sum(2.0 * (eff_rad + i * step_r) * 0.9 for i in range(self.cascade_steps))
+            lengths = [eff_rad + i * step_r for i in range(self.cascade_steps)]
+            # Sunder moves on by the length of each new area (8.2 m, seen in 1.0 footage as 7.4 to 9 m). Its spacing
+            # override of 90% belongs to cascade aftershocks, which no skill that creates a Fissure can have.
+            corridor = sum(lengths) + lengths[-1] if self.shockwave_cap else 1.8 * sum(lengths)
             eff_range = round(max(eff_range, corridor), 2)
         elif self.archetype == "channel_beam" and self.spread_deg > 0.0 and eff_range == self.base_radius_m > 0.0:
             eff_range = eff_rad  # a cone reaches as far as its area
@@ -1171,11 +1172,10 @@ def spatial_pattern(g, scale=1.0):
     """
     if g.archetype == "fissure_line" and g.cascade_steps and g.shockwave_cap and g.radius_m > 0:
         radii = [(g.radius_m + i * g.step_radius_m) * scale for i in range(g.cascade_steps)]
-        factor = g.range_m * scale / (2 * sum(radii))
-        cursor, cells = 0., []
+        centre, cells = 0., []
         for radius in radii:
-            cells.append([round(cursor + radius * factor, 4), round(radius, 4)])
-            cursor += 2 * radius * factor
+            centre += radius
+            cells.append([round(centre, 4), round(radius, 4)])
         return dict(kind="cascade", estimatedPlacement=True, waves=cells,
                     shockwaveRadiusM=round(g.secondary_radius_m * scale, 4),
                     sourcesPerWave=g.shockwave_cap, excludeSource=True)

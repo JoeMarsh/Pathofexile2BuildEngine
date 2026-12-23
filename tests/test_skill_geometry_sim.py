@@ -299,7 +299,7 @@ def test_geometry_driven_coverage_scales_by_archetype_and_aoe():
     cov_stampede = _skill_coverage_factor(stampede, aoe_mod=1.0, stats=st_base, geometry=geo_stampede)
 
     # Expanding fissure cascade (Sunder) hits far more of a 3.2m pack than a narrow melee strike
-    assert cov_sunder > cov_strike + 2.5
+    assert cov_sunder > cov_strike + 2.0
     # AoE investment increases Comet's geometric pack coverage monotonically
     assert cov_comet_2 > cov_comet_1
     # Shield Wall arc & Stampede terminal slam both resolve cleanly into valid pack coverage bounds

@@ -31,9 +31,10 @@ def test_shared_patterns_and_contact_bounds(pair):
     assert doc["partner"]["spatialPattern"] == wave.to_preview_dict(include_pattern=True)["spatialPattern"]
     seq = doc["partner"]["spatialPattern"]
     assert seq["excludeSource"] and seq["sourcesPerWave"] == 7 and seq["shockwaveRadiusM"] == 1.2
-    assert [r for _, r in seq["waves"]] == [.9, 1.1, 1.3, 1.5, 1.7]
+    assert seq["waves"] == [[.9, .9], [2., 1.1], [3.3, 1.3], [4.8, 1.5], [6.5, 1.7]]
+    assert doc["partner"]["rangeM"] == 8.2
     assert doc["partner"]["secondary"]["kind"] == "shockwave"
-    assert contact(wave, 12.) > 0 and not contact(wave, 17.5)
+    assert contact(wave, 11.) > 0 and not contact(wave, 12.)
     assert contact(wave, 4.5) > contact(replace(wave, step_radius_m=0), 4.5)
     assert contact(wave, 4.5) != contact(replace(wave, cascade_steps=2), 4.5)
     assert contact(wave, 4.5) == contact(replace(wave, shockwave_cap=99), 4.5)
@@ -50,6 +51,21 @@ def test_combo_weights_only_paid_hits(pair):
     opt = PackClearOption("combo", None, BuildStats.from_dict({}), geometry=wall, **kw)
     expected = .75 * _skill_coverage_factor(None, geometry=wall) + .25 * _skill_coverage_factor(None, geometry=wave)
     assert _pack_option_coverage(opt) == pytest.approx(expected)
+
+
+def test_sunder_takes_more_of_a_pack_with_area_and_when_its_shockwaves_kill(pair, monkeypatch):
+    from poe2_engine import official_credit
+    # Counted on packs of 8 in two clusters, 4.5 m away: 3.0, 4.1 and 4.7 for the wave alone at 60%, 100% and 220% area,
+    # 3.7, 5.0 and 6.4 with shockwaves that kill.
+    _, wave = pair
+    def taken(area, dps):
+        stats = BuildStats.from_dict(dict(effectiveDPS=dps, speed=1.))
+        return _skill_coverage_factor(None, area, stats, wave)
+    assert [taken(a, 0.) for a in (.6, 1., 2.2)] == pytest.approx([3.0, 4.1, 4.7], abs=.35)
+    monkeypatch.setattr(official_credit, "allowed", lambda *a, **k: False)
+    assert taken(1., 1e6) == taken(1., 0.), "no credit for shockwaves while the rule is not verified"
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, part, **k: rule == "sunder_cascade_contact")
+    assert [taken(a, 1e6) for a in (.6, 1., 2.2)] == pytest.approx([3.7, 5.0, 6.4], abs=.45)
 
 
 def test_pack_opener_does_not_inherit_boss_conditions():

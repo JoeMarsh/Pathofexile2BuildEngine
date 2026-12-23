@@ -1037,6 +1037,11 @@ def _mean_smaller(limit: int, uses: int, chance: float) -> float:
     return limit - missing
 
 
+def _uses_per_second(gem: GemInfo | None, stats: BuildStats) -> float:
+    """Flameblast's speed is that of its stages, and only the blast hits."""
+    return stats.release_speed or stats.speed / (10.0 if getattr(gem, "name", "") == "Flameblast" else 1.0)
+
+
 class _UseClock:
     """Counts the uses of a skill in a boss fight, for damage that does not flow evenly.
 
@@ -1046,7 +1051,7 @@ class _UseClock:
     """
 
     def __init__(self, gem: GemInfo | None, stats: BuildStats, ailments: float, charged: bool, dt: float) -> None:
-        self.rate = max(0.05, stats.speed) / (10.0 if gem is not None and gem.name == "Flameblast" else 1.0)
+        self.rate = max(0.005, _uses_per_second(gem, stats))
         self.crit, self.bonus = min(1.0, max(0.0, stats.crit_chance / 100.0)), max(1.0, stats.crit_multiplier) - 1.0
         self.lost = CHARGE_LOST.get(gem.name, CHARGE_LOST_ELSEWHERE) if charged else 0.0
         self.dt, self.ailments = dt, ailments > 0
@@ -1175,6 +1180,24 @@ def _spread_reach(gem: GemInfo | None, stats: BuildStats, own: float) -> float:
     return 1.25 * radius * max(0.0, 8.0 - own) / 7.0
 
 
+SHOCKWAVE_DAMAGE = 0.4  # a shockwave of Sunder deals 265% where the wave deals 653%, the same share at every level
+
+
+def _cascade_reach(fraction: float, stats: BuildStats | None) -> float:
+    """Monsters Sunder takes per use of a pack of 8 in two clusters, from the share of the pack area its wave covers.
+
+    Up to seven monsters in each area release a shockwave on those around them. It adds those that it can kill.
+    """
+    from .official_credit import allowed
+    root = math.sqrt(fraction)
+    wave, both = 8.4 * root - 2.0, 11.6 * root - 3.1
+    if stats is None or both <= wave or not allowed("sunder_cascade_contact", "shockwave_kills", actor="Sunder",
+                                                    action="clear", amount=both - wave, unit="monsters"):
+        return max(1.0, wave)
+    hit = stats.effective_dps / max(0.1, stats.speed)
+    return max(1.0, wave + (both - wave) * min(1.0, SHOCKWAVE_DAMAGE * hit / PACK_LIFE))
+
+
 def _skill_coverage_factor(
     gem: GemInfo | None,
     aoe_mod: float = 1.0,
@@ -1228,9 +1251,7 @@ def _skill_coverage_factor(
             fraction = _pack_intersection(
                 tuple(map(tuple, pattern.get("waves", ()))), tuple(map(tuple, pattern.get("segments", ()))),
                 pattern.get("frontM", 0), pattern.get("nearM", 0), min(4.5, range_m))
-            # Preserve the existing coverage response curves. A cap on
-            # shockwave sources alone supplies no additional guaranteed hits.
-            base = (2.1 + 5.3 * fraction**.78 if pattern["kind"] == "cascade"
+            base = (_cascade_reach(fraction, stats) if pattern["kind"] == "cascade"
                     else 2.0 + 4.8 * fraction**.82)
         elif rad > 0.0 and getattr(geometry, "granted_effect_id", "") in _LENGTHS:
             # Quality can widen a line, so the live second radius goes first.
@@ -3295,7 +3316,7 @@ def _simulate_interleaved_waystone_route(
     use_time = 0.0
     if rotation_accounted and pack_gem and not set(pack_gem.tags) & {"minion", "totem", "trigger", "meta"}:
         if stats.speed > 0:
-            use_time = 1.0 / stats.speed
+            use_time = 1.0 / _uses_per_second(pack_gem, stats)
 
     steps = list(route.get("steps") or [])
     required_rares_total = sum(1 for st in steps if st["kind"] == "rare" and int(st["index"]) <= req_idx)
@@ -3929,9 +3950,8 @@ def _use_seconds(gem: GemInfo | None, stats: BuildStats, share: float) -> float:
     if (gem is None or stats.speed <= 0.05 or share <= 0 or stats.skill_flags.get("paid_contact_cycle")
             or set(gem.tags) & {"minion", "totem", "meta"} or _only_triggered(gem)):
         return 0.0
-    # Flameblast's speed is that of its stages, and only the blast hits. Oil Barrage's is that of one of three shots.
-    steps = {"Flameblast": 10.0, "Oil Barrage": 3.0}.get(getattr(gem, "name", ""), 1.0)
-    return steps / (stats.speed * share)
+    # Oil Barrage's speed is that of one of three shots.
+    return (3.0 if getattr(gem, "name", "") == "Oil Barrage" else 1.0) / (_uses_per_second(gem, stats) * share)
 
 
 @lru_cache(maxsize=8192)
@@ -4109,7 +4129,8 @@ def _first_clear_seconds(gem, stats: BuildStats, coverage: float, geometry, dela
 
 def _cooldown_clear_seconds(gem, stats: BuildStats, walk_s: float) -> float:
     """A main skill with a long cooldown cannot clear packs faster than it comes back, less the walk between them."""
-    if gem is None or set(gem.tags) & {"minion", "totem", "meta"} or _only_triggered(gem) or not 0.0 < stats.speed < 0.70:
+    if (gem is None or set(gem.tags) & {"minion", "totem", "meta"} or _only_triggered(gem) or not 0.0 < stats.speed < 0.70
+            or stats.release_speed):  # a charge takes long because of its attack time, not because of a cooldown
         return 0.0
     interval = 1.0 / max(0.08, stats.speed)
     return min(7.5, max(interval - walk_s, interval * (0.72 if stats.speed < 0.35 else 0.50)))

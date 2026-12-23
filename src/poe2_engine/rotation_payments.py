@@ -132,8 +132,10 @@ def action_costs(stats, group):
 
 
 def simulate_payments(stats, wall, slam, overhead, *, seconds=60, active_window=0, gap=0, seed=0,
-                      curse=None, hits=True):
+                      curse=None, hits=True, extras=()):
     """Cold start at full pools. Pay both costs before each action.
+
+    `extras` are further warcries that take turns with `slam` at setting off the wall.
 
     One recovery opportunity per contributor at a shared impact is conservative
     where several segments land. An expired delayed hit cannot sustain leech.
@@ -146,7 +148,8 @@ def simulate_payments(stats, wall, slam, overhead, *, seconds=60, active_window=
     rng = random.Random(seed)
     mana, life = pools = payment_pools(stats, wall)
     wall_cost, slam_cost, curse_cost = (action_costs(stats, g) for g in (wall, slam, curse))
-    life.pressured = not (wall_cost[1] or slam_cost[1] or curse_cost[1])
+    extra_costs = [action_costs(stats, g) for g in extras]
+    life.pressured = not (wall_cost[1] or slam_cost[1] or curse_cost[1] or any(c[1] for c in extra_costs))
     if not life.pressured and stats.eternal_life and stats.energy_shield > 0:
         raise ValueError("Eternal Life prevents life payments while Energy Shield remains")
     duty = 1 - overhead
@@ -233,6 +236,32 @@ def simulate_payments(stats, wall, slam, overhead, *, seconds=60, active_window=
             pool.pay(cost)
         return True
 
+    def wait(needs):
+        """Seconds until the pools hold this much at their present rates."""
+        return max(p.time_to(need + p.floor) for p, need in zip(pools, needs))
+
+    turns = None
+    if extras:
+        from .shatter_timing import WarcryTurns
+
+        cries = list(zip(extras, extra_costs))
+        if slam.warcry_cast_time > 0 and not slam.totem_duration:
+            cries.insert(0, (slam, slam_cost))
+        turns = WarcryTurns(cries, wall_cost=wall_cost, wall_dt=wall_dt, regen=tuple(p.regen for p in pools))
+
+    def next_strike():
+        """Impact of an attack as main trigger if the next wall waits for it."""
+        paid = wait(tuple(map(max, wall_cost, reserve)))
+        if paid == math.inf:
+            return paid
+        ready = paid + wall_dt
+        for p, a, b in zip(pools, wall_cost, slam_cost):
+            rate = p.regen + p.rate
+            short = a + b + p.floor - min(p.capacity, p.balance + rate * paid)
+            if short > EPS:
+                ready = max(ready, paid + short / rate if rate else math.inf)
+        return now + ready + slam_dt
+
     trigger_times = {}
     if independent:
         from .shatter_timing import trigger_timeline
@@ -241,7 +270,7 @@ def simulate_payments(stats, wall, slam, overhead, *, seconds=60, active_window=
             wall, slam, wall_dt=wall_dt, seconds=seconds, active_window=active_window, gap=gap,
             curse=curse, now=lambda: now, pay=pay, advance=advance, hit=hit, events=events,
             gaps=gaps, refreshes=refreshes, wall_cost=wall_cost, slam_cost=slam_cost,
-            curse_cost=curse_cost, regen=tuple(p.regen for p in pools))
+            curse_cost=curse_cost, regen=tuple(p.regen for p in pools), turns=turns, wait=wait)
 
     while not independent and now < seconds - EPS:
         if curse and (not refreshes or now >= refreshes[-1] + curse.duration - EPS):
@@ -249,22 +278,31 @@ def simulate_payments(stats, wall, slam, overhead, *, seconds=60, active_window=
                 break
             refreshes.append(now)
             advance(now + 1 / curse.speed)
-        if not pay(wall_cost, reserve):
-            break
-        start = now
-        advance(now + wall_dt)
-        if not pay(slam_cost):
-            break
-        trigger = now
-        impact = now + slam_dt
+        turn = turns.next(now, wait, next_strike()) if turns else None
+        if turn:
+            done = turns.shout(turn, lambda: now, pay, advance)
+            if not done:
+                break
+            start, trigger, impact = done
+            turns.used[len(events)] = turn[0].index
+        else:
+            if not pay(wall_cost, reserve):
+                break
+            start = now
+            advance(now + wall_dt)
+            if not pay(slam_cost):
+                break
+            trigger = now
+            impact = now + slam_dt
         advance(impact)
         if impact > seconds + EPS:
             break
         events.append([start, trigger, impact, None])
-        hit('slam')
+        if not turn:
+            hit('slam')
         hit('main')
         delay = slam.detonation_time
-        if delay > 0 and len(pending) < int(slam.detonation_limit):
+        if not turn and delay > 0 and len(pending) < int(slam.detonation_limit):
             pending.append((now + delay, len(events) - 1))
         if gap and now - active_start >= active_window - EPS and now < seconds - EPS:
             gaps.append((now, min(seconds, now + gap)))
@@ -276,6 +314,7 @@ def simulate_payments(stats, wall, slam, overhead, *, seconds=60, active_window=
         assert abs(p.capacity + p.instant + p.leeched + p.regenerated - p.spent - p.balance) < .001
     return dict(events=[tuple(x) for x in events], gaps=gaps, spent=mana.spent, waiting=waiting,
                 trigger_times=trigger_times,
+                extra_triggers={i: k for i, k in turns.used.items() if i < len(events)} if turns else {},
                 ending_pool=mana.balance, regenerated=mana.regenerated, leeched=mana.leeched,
                 instant=mana.instant, leech_time=mana.leech_time, mana_waiting=mana.waiting,
                 life_capacity=life.capacity, life_spent=life.spent, life_regenerated=life.regenerated,
@@ -287,6 +326,27 @@ def simulate_payments(stats, wall, slam, overhead, *, seconds=60, active_window=
 
 REPLAY_CONDITIONS = ("conditionLeeching", "conditionLeechingLife", "conditionLeechingMana",
                      "conditionLeechingEnergyShield", "conditionEnemyArmourBroken", "conditionEnemySunderedArmour")
+
+
+def warcry_turns(stats, wall, partner, cries, overhead, wall_hit, partner_hit):
+    """Gain over the main trigger alone when these warcries take turns with it, and their group indices.
+
+    Both sides pay for the same minute. Without a gain the warcries stay out of the rotation.
+    """
+    def worth(extras):
+        trace = simulate_payments(stats, wall, partner, overhead, extras=extras)
+        if trace["blocked"] or trace["stalled"]:
+            return 0.
+        own = [e for i, e in enumerate(trace["events"]) if i not in trace["extra_triggers"]]
+        return (len(trace["events"]) * wall_hit + len(own) * partner_hit
+                + sum(e[3] is not None for e in own) * partner.detonation_damage)
+
+    try:
+        alone = worth(())
+        gain = worth(cries) / alone if alone > 0 else 1.
+    except ValueError:
+        return 1., ()
+    return (gain, tuple(c.index for c in cries)) if gain > 1 + EPS else (1., ())
 
 
 def replay_rotation(worker, gd, spec, *, trials=24, seconds=60, active_window=0, gap=0,
@@ -355,18 +415,33 @@ def replay_samples(gd, gem, supports, neutral, sample, *, trials=16, seconds=60,
     if len(curses) > 1:
         raise ValueError("Multiple manual refresh schedules not supported")
     curse = next(iter(curses), None)
-    records, dam = [], []
-    for seed in range(trials):
-        trace = simulate_payments(off.ev.stats, wall, slam, off.paid.utility_overhead_frac,
-                                  seconds=seconds, active_window=active_window, gap=gap, seed=seed, curse=curse)
-        if trace["blocked"]:
-            raise UnaffordableAction("An action exceeds the unreserved pool")
-        price = price_armour(on, off, events=trace["events"], gaps=trace["gaps"],
-                             seconds=seconds, trials=1, seed=11683+seed, overlap_hits=overlap_hits)
-        if not price:
-            raise ValueError("Missing linked action pricing")
-        records.append(trace)
-        dam.append(price)
+    extras = [g for g in off.ev.group_witnesses if g.index in off.paid.shatter_extras]
+
+    def replay(extras):
+        records, dam = [], []
+        for seed in range(trials):
+            trace = simulate_payments(off.ev.stats, wall, slam, off.paid.utility_overhead_frac,
+                                      seconds=seconds, active_window=active_window, gap=gap, seed=seed, curse=curse,
+                                      extras=extras)
+            if trace["blocked"]:
+                raise UnaffordableAction("An action exceeds the unreserved pool")
+            price = price_armour(on, off, events=trace["events"], gaps=trace["gaps"],
+                                 seconds=seconds, trials=1, seed=11683+seed, overlap_hits=overlap_hits,
+                                 by_warcry=trace["extra_triggers"])
+            if not price:
+                raise ValueError("Missing linked action pricing")
+            records.append(trace)
+            dam.append(price)
+        return records, dam
+
+    records, dam = replay(())
+    if extras:
+        # The main trigger alone can still pay more, a warcry takes Mana and strikes no broken Armour.
+        turns = replay(extras)
+        if mean(x.dps for x in turns[1]) > mean(x.dps for x in dam):
+            records, dam = turns
+        else:
+            extras = []
     d = {k: mean(v for x in dam if (v := getattr(x, k)) is not None)
          for k in vars(dam[0]) if any(getattr(x, k) is not None for x in dam)}
     wall_cost, slam_cost, curse_cost = (action_costs(off.ev.stats, g) for g in (wall, slam, curse))
@@ -383,6 +458,9 @@ def replay_samples(gd, gem, supports, neutral, sample, *, trials=16, seconds=60,
              curse_cost=curse_cost[0], curse=curse.gem_name if curse else "",
              refreshes=mean(len(x["refreshes"]) for x in records), has_break=has_break,
              wall_rage_cost=wall.rage_cost, slam_rage_cost=slam.rage_cost)
+    if extras:
+        d["extra_triggers"] = {g.gem_name: mean(list(x["extra_triggers"].values()).count(g.index) for x in records)
+                               for g in extras}
     if records[0]["trigger_times"]:
         d.update(trigger_kind=records[0]["trigger_times"]["trigger_kind"],
                  placements=mean(len(x["trigger_times"]["placements"]) for x in records))

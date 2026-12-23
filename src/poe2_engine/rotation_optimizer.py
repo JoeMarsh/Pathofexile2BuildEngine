@@ -288,6 +288,8 @@ class PaidBossRotationMetrics:
     shatter_delayed_hit: float = 0.0
     shatter_delayed_dps: float = 0.0
     shatter_delayed_fraction: float = 0.0
+    shatter_extras: tuple = ()  # groups of further warcries that take turns with the partner
+    shatter_gain: float = 1.0  # their gain in realized_paid_dps, the cycle stays the partner's own
     cycle_mana: float = 0.0
     cycle_life: float = 0.0
     charge_cycle: object | None = None
@@ -868,6 +870,28 @@ def _paid_boss_cycle(
             return "attack" if gw.speed > 0 else ""
         return ""
 
+    def _further_warcries(partner: GroupWitness) -> list[GroupWitness]:
+        """Warcries that can take turns with the partner. Without a second warcry the partner stays alone.
+
+        Leaving human form, spending Glory or Rage and commanding a Minion are not paid here. Whether two gems of one
+        skill share their cooldown is not known, so one of them counts.
+        """
+        from poe2_engine.official_credit import allowed
+
+        found, names = [], {partner.gem_name}
+        for gw, kind in shatter_gws:
+            gem = game_data.gems_by_name.get(gw.gem_name) if game_data is not None else None
+            tags = {t.lower() for t in (gem.tags if gem else ())}
+            if (kind == "warcry" and gw.gem_name not in names
+                    and not (gw.rage_cost or tags & {"shapeshift", "conditional", "command", "minion", "meta"})
+                    and shatter_period(1 / wall_speed, wall.duration or math.inf, gw, kind)):
+                found.append(gw)
+                names.add(gw.gem_name)
+        if len(found) + (_gw_shatter_kind(partner) == "warcry") < 2 or not allowed(
+                "shield_wall_slam_shatter", "warcry", actor=main_gem.name, source="rotation_optimizer"):
+            return []
+        return found
+
     shatter_gws: list[tuple[GroupWitness, str]] = (
         [(gw, k) for gw in (group_witnesses or ()) if (k := _gw_shatter_kind(gw))]
         if not one_button
@@ -879,6 +903,7 @@ def _paid_boss_cycle(
     shatter_alt_base_dps: float | None = None
     shatter_group_index = 0
     shatter_cycle_seconds = 0.
+    shatter_extras, shatter_gain = (), 1.
     delayed_hit = delayed_rate = delayed_fraction = 0.0
 
     # Count manual utility actions by real PoE2 cast & activation latency:
@@ -1231,13 +1256,17 @@ def _paid_boss_cycle(
                     shatter_cycle_seconds = cycle
                     eta_mana_solo = eta
                     delayed_hit, delayed_rate, delayed_fraction = extra, extra / cycle, fraction
+                    trigger, trigger_hit = partner, hit
+            if shatter_group_index and requires_wall_shatter(main_gem) and (cries := _further_warcries(trigger)):
+                from .rotation_payments import warcry_turns
+                shatter_gain, shatter_extras = warcry_turns(stats, wall, trigger, cries, util_overhead, wall_hit, trigger_hit)
 
         if requires_wall_shatter(main_gem) and shatter_alt_base_dps is None:
             # No paid trigger. Enemy destruction and replacement are not proven sources.
             return PaidBossRotationMetrics(duty_cycle_mult=0.)
         if shatter_alt_base_dps is not None:
             # The cycle already pays for the detonation action.
-            base_pre_throttle = shatter_alt_base_dps * overlap_main
+            base_pre_throttle = shatter_alt_base_dps * overlap_main * shatter_gain
             eff_partner_mult = 1.0
         else:
             base_pre_throttle = overlapped
@@ -1302,6 +1331,8 @@ def _paid_boss_cycle(
             shatter_delayed_hit=delayed_hit,
             shatter_delayed_dps=delayed_dps,
             shatter_delayed_fraction=delayed_fraction,
+            shatter_extras=shatter_extras,
+            shatter_gain=shatter_gain,
             primer_group_index=best_gw.index if best_gw else (1 if can_freeze else 0),
             primer_skill_name=best_gw.gem_name if best_gw else (main_gem.name if can_freeze else ""),
             primer_dps=best_gw.own_dps if best_gw else 0.0,

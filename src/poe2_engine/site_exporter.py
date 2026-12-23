@@ -3671,6 +3671,9 @@ def _add_mechanic_evidence(
     return True
 
 
+EXPERIMENT_GAIN = 1.0  # points an unproven rule must add. 107 of the 120 copies in release v3.17 only repeated a listed build
+
+
 def _experimental_candidates(root: Path, limit: int):
     """Keep research winners in their trained lane, outside all official selection."""
     from .research_search import ASSUMPTIONS
@@ -3711,7 +3714,9 @@ def _experimental_candidates(root: Path, limit: int):
                                  "Guide adjustments and other stages were not tested in this pair.",
                     }
                     rows.append((bid, (entry, tier, ps, one_button), evidence))
-                yield from sorted(rows, key=lambda row: (-row[2]["experimentalScore"], row[0]))[:limit]
+                rows.sort(key=lambda row: (-row[2]["experimentalScore"], row[0]))
+                yield from (row for row in rows[:limit]
+                            if row[2]["experimentalScore"] - row[2]["officialScore"] >= EXPERIMENT_GAIN)
 
 
 def _attach_evidence(build, payload, evidence, playstyle):

@@ -30,8 +30,8 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Only a witnessed trigger can set the verified slam flag. Paid slam, Shield Charge, timed warcry and totem controls pass. Verify timing and independent trigger rates in play.",
-            "test": "tests/test_wall_clear_credit.py::test_witness_config_rejects_forced_or_socket_only_flags"
+            "note": "Only a witnessed trigger can set the verified slam flag. Paid slam, Shield Charge, timed warcry and totem controls pass. Several warcries can set off the wall in turn, each with its own cooldown, cast time, cost and stored uses, and only if the replay pays more than for the main trigger alone. Film: 14 of 18 walls set off by three cries in turn (https://www.youtube.com/watch?v=FMKabMYBYjA, 12.5 to 106.3 s).",
+            "test": "tests/test_wall_trigger_turns.py::test_the_filmed_titan_gets_his_walls_and_no_more_than_his_hands_allow"
           },
           "trainer": {
             "state": "partial",
@@ -2646,8 +2646,8 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Geometric bounds only. Actual overlap still needs evidence. Isolated sensitivity replay only. Sunder area centres are evenly spaced across the wave's reach. Validate against measured encounter data before changing the baseline.",
-            "test": "tests/test_spatial_contacts.py::test_shared_patterns_and_contact_bounds"
+            "note": "The clear value follows the share of a pack of eight that the wave covers, 4.1 monsters at normal area instead of 4.8. Shockwaves that kill would add to it and stay unpaid while the rule is unverified. Additional and branching Fissures of Sunder earn nothing yet.",
+            "test": "tests/test_spatial_contacts.py::test_sunder_takes_more_of_a_pack_with_area_and_when_its_shockwaves_kill"
           },
           "trainer": {
             "state": "partial",
@@ -2656,7 +2656,7 @@
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Schedules five waves four ticks apart and deduplicates primary contacts. One centred 4 m control reached the boss before the wall. The rotation currently combines impacts. Do not equate delayed contact with additional action lock.",
+            "note": "Schedules five waves four ticks apart and deduplicates primary contacts. One centred 4 m control reached the boss before the wall. The rotation currently combines impacts. Do not equate delayed contact with additional action lock. The pace of four ticks matches 1.0 footage, the area centres still have to move to 0.9, 2.0, 3.3, 4.8 and 6.5 m.",
             "test": "external:Wave count, shockwave cap and source exclusions"
           },
           "visuals": {
@@ -2683,7 +2683,7 @@
             "test": "tests/test_pob_optimizer_experimental.py::test_real_gear_locked_comparison_preserves_verified_output"
           }
         },
-        "next": "Measure the distance between shockwaves of Sunder in 1.0 footage with two enemies. The client gives their radii and not their spacing."
+        "next": "Count shockwave hits per monster in 1.0 footage of Sunder on a small pack without fire effects. Rings start at each monster hit, one area every 0.13 s."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -2694,7 +2694,7 @@
         "kind": "state",
         "name": "cascade_contact"
       },
-      "summary": "SunderPlayer has five areas, 0.9 m base radius and 0.2 m growth. At most seven enemies per area emit shockwaves against other enemies. SunderShockwavePlayer has a 1.2 m radius. Exact centre spacing and repeated hits remain unresolved.",
+      "summary": "SunderPlayer has five areas, 0.9 m base radius and 0.2 m growth. Each area moves on by its own radius, one every 0.13 s, so the wave ends 8.2 m away at normal area. At most seven enemies per area emit shockwaves against other enemies. SunderShockwavePlayer has a 1.2 m radius. How often one monster takes a shockwave in 1.0 is unresolved, so shockwaves earn nothing.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -2710,10 +2710,10 @@
           "active_skill_base_secondary_area_of_effect_radius",
           "cascade_aftershock_spacing_area_%_override"
         ],
-        "validation": "The aftershock spacing stat does not prove wave centre positions. No automatic secondary hits or additional boss multipliers. The client gives five radii from 0.9 to 1.7 m and no spacing or delay for the first wave. Its 90% spacing and 60 degree angle belong to the aftershock. A shockwave needs a second enemy, so a lone boss takes none."
+        "validation": "Length and pace read from three 1.0 characters, 7.4 to 9.0 m at normal area: https://www.youtube.com/watch?v=OiTRX8kTTQ8 (166.07 to 171.42 s), https://www.youtube.com/watch?v=FrknVTdCZvE (1413.65 to 1465.06 s), https://www.youtube.com/watch?v=7phqg_Tyg8s (606.72 to 607.40 s). Their area was inferred from the width of the fissure. The 90% spacing and 60 degree angle in the client belong to cascade aftershocks, which come only from sources that exclude skills that create Fissures. An ordinary aftershock repeats the wave on the same line about 0.8 s later. In the official clip, from an older patch, shockwaves reach monsters outside the wave and one monster can take several. A lone boss takes none."
       },
       "verification_questions": [
-        "Measure centres, first contact and inter-wave times at two AoE modifiers with fixed origin and no aftershocks.",
+        "Does one monster take several shockwaves of one use of Sunder in 1.0, and how many at pack density?",
         "Compare one isolated target with one adjacent enemy and a dense pack. Count primary and secondary hits separately per target."
       ]
     },
@@ -8919,12 +8919,12 @@
         "url": "https://poe2db.tw/us/Perfect_Timing"
       },
       "verification_questions": [
-        "How many seconds lie between two Snipes or two Gathering Storms of a player whose attack speed is known?",
+        "How many seconds lie between two Gathering Storms of a second player whose attack time is known?",
         "In what share of uses does a player of patch 1.0 release Perfect Strike inside the window?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Decide on the shares of Snipe and Gathering Storm for bosses. Before that time their repeated uses, because the paid rate is not seen on film.",
+        "next": "Decide on the shares of Snipe and Gathering Storm for bosses. Their paid rates now agree with film, each with one player.",
         "systems": {
           "trainer": {
             "state": "partial",
@@ -8933,7 +8933,9 @@
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview shows each part on its own and assumes the release at the end of the attack time. The bridge reports the timed part together with the damage of the plain one."
+            "note": "Preview shows each part on its own and assumes the release at the end of the attack time. The bridge reports the timed part together with the damage of the plain one, and lets a Gathering Storm take twice the attack time.",
+            "test": "tests/test_audited_prices.py::test_gathering_storm_takes_two_attack_times",
+            "patch": "poe2_1.0"
           }
         }
       },
@@ -9025,16 +9027,28 @@
         "rate_of_uses": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "How often the paid rotation really releases. Snipe is paid every 1.30 s and films show one or two finishers a minute. Gathering Storm is paid every 0.79 s, its fastest series on film takes 1.55 to 1.65 s. Perfect Strike reaches its paid 0.55 s.",
+          "scope": "How often the paid rotation really releases. Snipe is paid every 1.30 s, and one player of patch 1.0 released it with a median of 1.26 s on a boss that stands still. Gathering Storm was paid every 0.79 s. Its fastest series on film takes twice the attack time, and the bridge now pays that. Players release it on bosses every 2.95 s with another skill in between. Perfect Strike reaches its paid 0.55 s.",
           "evidence": [
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=bFYJGPqT4Rw",
-              "conditions": "Gathering Storm, fastest series 1.55 to 1.65 s between releases, else 1.9 to 3.0 s. The attack speed of the character is not visible."
+              "conditions": "Gathering Storm, fastest series 1.55 to 1.65 s between releases. 14 intervals on five bosses: median 2.95 s, fastest quarter up to 2.24 s."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=9cTi8EzZYpA",
+              "conditions": "The same player, skill panel at 70 s: attack time of Gathering Storm 0.77 s. Read in town the day before the fights."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=NFJVjW9S8NI",
+              "conditions": "Snipe on Core of the Blight, 3796 to 3870 s, 51 intervals: median 1.26 s, fastest quarter up to 1.08 s, mean 1.44 s, low end one per 1.57 s. A build made for quick Snipes."
             }
           ],
-          "next": "Time repeated uses of a player whose attack speed is known, first for Gathering Storm, then for Snipe on a boss that is not Frozen."
+          "next": "Time a second player of Gathering Storm and of Snipe with a readable attack time."
         }
       }
     },
@@ -9387,12 +9401,12 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Model several triggers of one wall with their own cooldowns. Only then does the order of slam and explosion matter: 7 of 18 or 11 of 18 filmed walls would meet broken Armour. No player with Exploit Weakness is on film yet, 9 of 2,604 Shield Wall characters use it.",
+        "next": "Find a film of a Shield Wall player with Exploit Weakness and several warcries, then count the walls that meet broken Armour. The replay can now price it.",
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "A build whose second skill consumes the broken Armour pays its main skill against intact Armour until the rule is verified. Armour that nobody consumes is paid as before.",
-            "test": "tests/test_armour_cycle.py::test_a_wall_never_meets_broken_armour_when_each_slam_consumes_it",
+            "note": "A build whose second skill consumes the broken Armour pays its main skill against intact Armour until the rule is verified. Armour that nobody consumes is paid as before. The schedule knows which walls a further warcry set off, and while this rule is closed none of them is paid against broken Armour.",
+            "test": "tests/test_wall_trigger_turns.py::test_walls_between_two_slams_ask_the_closed_rule",
             "patch": "poe2_1.0"
           },
           "pob2": {
@@ -9714,6 +9728,149 @@
       }
     },
     {
+      "id": "exposure_default_value",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "state",
+        "name": "Exposure"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Elemental Resistances of an enemy"
+      },
+      "summary": "Since 1.0.0 Exposure lowers Elemental Resistances by 30% unless its source names another value. Preview still takes 20%. On a Unique monster half of it counts, 15% instead of 10%.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Official 1.0.0 notes and KeywordPopups 152 of client Steam 27491293.",
+        "url": "https://pathofexile2.com/community/post/683",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "A Flameblast build with Flame Wall and Fire Exposure deals 3% more to a boss. Six leaders gain 0.2 to 0.7 points."
+      },
+      "verification_questions": [
+        "Do Exposure sources of Preview that print a number still have the value of the 1.0 client?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Send the value to official PoB2.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Corrected in the bridge. The uptime stays with exposure_support_ailment.",
+            "test": "tests/test_exposure_and_presence.py::test_exposure_lowers_resistance_by_30_and_half_of_that_on_a_boss"
+          },
+          "pob2": {
+            "state": "missing",
+            "note": "Preview and Official take 20%."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Live builds keep the old values until the next export."
+          }
+        }
+      },
+      "parts": {
+        "value": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Exposure without a printed value.",
+          "evidence": [
+            {
+              "namespace": "official",
+              "kind": "official_text",
+              "patch": "poe2_1.0",
+              "url": "https://pathofexile2.com/community/post/683",
+              "text": "Exposure now applies -30% to Elemental Resistances if not otherwise specified"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "overwhelming_presence_threshold",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Overwhelming Presence"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Ailment and Stun Threshold of enemies in the Presence"
+      },
+      "summary": "Overwhelming Presence gives enemies in the Presence 24% less Ailment Threshold and 25% less Stun Threshold at level 20. Its stats were renamed in 1.0.0 and Preview does not know the new names. It earns nothing, because nobody has counted how long a boss stays within its 4 metres for the builds that use it.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Client Steam 27491293, level 20 values in Preview's own export.",
+        "url": "https://pathofexile2.com/community/post/683",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "skill_overwhelming_pressure_aura_enemy_ailment_threshold_+%_final",
+          "skill_overwhelming_pressure_aura_enemy_stun_threshold_+%_final"
+        ],
+        "validation": "Mapped for a test, the threshold of a boss falls from 71,303 to 54,190 and the Shock chance of Storm Wave rises from 50.1 to 65.9%. Three leaders gain at most 0.1 points. Most of the 25 users deal Chaos Damage and gain nothing."
+      },
+      "verification_questions": [
+        "Is the boss within the 4 metres of the Presence often enough for a build that attacks from a distance?"
+      ],
+      "coverage": {
+        "priority": 3,
+        "next": "Map the two stats together with boss_in_presence once a share for ranged builds is decided.",
+        "systems": {
+          "engine": {
+            "state": "blocked",
+            "patch": "poe2_1.0",
+            "note": "Not mapped. Waits for the share of the fight within 4 metres.",
+            "test": "tests/test_exposure_and_presence.py::test_overwhelming_presence_waits_for_the_time_a_boss_spends_in_it"
+          },
+          "pob2": {
+            "state": "missing",
+            "note": "Preview maps the older stat names alone."
+          }
+        }
+      },
+      "parts": {
+        "value": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "24% and 25% less at level 20.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "OverwhelmingPresencePlayer",
+              "ids": [
+                "skill_overwhelming_pressure_aura_enemy_ailment_threshold_+%_final",
+                "skill_overwhelming_pressure_aura_enemy_stun_threshold_+%_final"
+              ]
+            }
+          ]
+        },
+        "boss_contact": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of the fight with the boss in the Presence.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "KeywordPopups 162",
+              "text": "By default this has a 4 metre radius."
+            }
+          ],
+          "next": "Same question as withering_presence_boss_contact."
+        }
+      }
+    },
+    {
       "id": "withering_presence_boss_contact",
       "status": "unverified_hypothesis",
       "producer": {
@@ -9739,12 +9896,12 @@
         "url": "https://poe2db.tw/us/Withering_Presence"
       },
       "verification_questions": [
-        "Does a bow, totem or trap player with Withering Presence stand within 4 metres of a boss for most of the fight?",
-        "Do the Withered stacks fall one by one when the boss leaves the Presence?"
+        "Do two more players with Withering Presence and a bow, totem or trap keep the counter full on a boss?",
+        "Does the Presence reach the edge of a boss or its centre?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Read the distance to the boss and its Withered counter in 1.0 footage of a Poisonburst Arrow or Dark Effigy player.",
+        "next": "Decide on 0.62 for ranged players. Film shows melee players outside for a part of the fight too, 4 of 7 seconds in one short fight.",
         "systems": {
           "trainer": {
             "state": "partial",
@@ -9809,6 +9966,12 @@
               "kind": "client_text",
               "row": "KeywordPopups 201",
               "text": "If not otherwise specified, each stack lasts for 8 seconds."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=rN4c5sxbO0g",
+              "conditions": "The counter falls one by one after the fight moves away. The first stack lasted about 9 s with a duration support."
             }
           ],
           "next": "Watch the counter after the player walks away."
@@ -9816,7 +9979,7 @@
         "ranged_contact": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "Share of a boss fight in which a player with a bow, Spell, Totem or Trap stands within 4 metres.",
+          "scope": "Share of a boss fight in which a player with a bow, Spell, Totem or Trap stands within 4 metres. Ten players of patch 1.0, 249 readable seconds: 191 inside, mean of the players 0.83, lower 95% bound 0.72, or 0.62 with every unclear second outside. The scale of the picture comes from walking and sprinting speeds.",
           "evidence": [
             {
               "namespace": "client",
@@ -9825,9 +9988,33 @@
               "kind": "client_text",
               "row": "KeywordPopups 162",
               "text": "By default this has a 4 metre radius."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=rN4c5sxbO0g",
+              "conditions": "Poisonburst Arrow with the aura, T15 bosses: 17 of 17 possible ticks of Withered from 125.8 to 152.1 s."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=4ttDren1JHY",
+              "conditions": "Flameblast with the aura: 14 stacks in 19.7 s, 13.6 were possible."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=sBpEfAupllQ",
+              "conditions": "Incinerate with the aura, three bosses, 21 of 21 readable seconds within 4 metres."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=0buJgzoSI4Q",
+              "conditions": "Essence Drain with Dark Effigy, map bosses and Divinity. With a second film 32 of 59 seconds within 4 metres, the lowest of the ten players."
             }
           ],
-          "next": "No film distance exists for these skills. Crossbow players stood within 4 metres in 13 of 17 read shots, but their skill rewards it."
+          "next": "Decide on a share for ranged players. More players with the aura on film would raise the lower bound."
         }
       }
     },
@@ -10035,6 +10222,172 @@
             }
           ],
           "next": "Count impacts on a lone boss and on a pack."
+        }
+      }
+    },
+    {
+      "id": "fissure_aftershock_damage",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "state",
+        "name": "Aftershocks of Molten Fissures"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Damage of slams that create Molten Fissures"
+      },
+      "summary": "Since 1.0.0 an Aftershock of a skill that creates Molten Fissures deals 70% less damage. Preview pays it like the first hit, so the bridge multiplies the share of the Aftershocks by 0.3 on every part that carries the client stat.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "Official 1.0.0 and 1.0.0b notes, client Steam 27491293.",
+        "url": "https://pathofexile2.com/community/post/683",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "active_skill_aftershock_damage_+%_final"
+        ],
+        "validation": "With 35% Surpassing chance the calculator pays 1.105 instead of 1.35 for Volcanic Fissure and Fury of the Mountain. The best league start builds fall from 60.3 to 58.4 and from 60.0 to 58.2 points. Sunder and the slam of Molten Crash keep their value."
+      },
+      "verification_questions": [
+        "Does the Aftershock of the slam of Molten Crash also deal 70% less? The notes name the whole skill, the client gives the stat to its fissures alone.",
+        "How many fissures of one Volcanic Fissure Aftershock beneath a boss at the same time? Since 1.0.0 each of them can hit it."
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Send the stat to official PoB2. Count the simultaneous Aftershocks beneath a boss on film.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Corrected in the bridge for every build.",
+            "test": "tests/test_fissure_aftershocks.py::test_an_aftershock_of_a_molten_fissure_deals_70_percent_less"
+          },
+          "pob2": {
+            "state": "missing",
+            "note": "Preview and Official pay a full hit."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Live builds keep the old values until the next export."
+          }
+        }
+      },
+      "parts": {
+        "damage": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "70% less damage on every skill part with the client stat.",
+          "evidence": [
+            {
+              "namespace": "official",
+              "kind": "official_text",
+              "patch": "poe2_1.0",
+              "url": "https://pathofexile2.com/community/post/683",
+              "text": "all skills which create Molten Fissures now deal 70% less damage with Aftershocks"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "VolcanicFissurePlayer",
+              "ids": [
+                "active_skill_aftershock_damage_+%_final"
+              ]
+            }
+          ]
+        },
+        "simultaneous": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Further fissures that Aftershock beneath the same target at the same time. Not paid.",
+          "evidence": [
+            {
+              "namespace": "official",
+              "kind": "official_text",
+              "patch": "poe2_1.0",
+              "url": "https://pathofexile2.com/community/post/683",
+              "text": "can now hit the same target multiple times if multiple fissures aftershock underneath them"
+            }
+          ],
+          "next": "Count the damage numbers of one Aftershock on a boss that stands on two fissures."
+        }
+      }
+    },
+    {
+      "id": "event_horizon_use_cost",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Event Horizon"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Life and Energy Shield of the player"
+      },
+      "summary": "Event Horizon gives 53% increased Chaos Damage and takes 3% of maximum Life and Energy Shield whenever a Chaos Skill is used. The calculator pays the damage and ignores the loss. The engine charges it per use now, once for a whole channel and not at all for what a Totem fires.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PassiveSkills 3318 and Stats 13771 of client Steam 27491293, passive tree of Preview.",
+        "url": "https://pathofexile2.com/community/post/683",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "lose_%_of_life_and_energy_shield_when_you_use_a_chaos_skill"
+        ],
+        "validation": "186 saved builds take the passive, most of them without a Chaos Skill as their main skill or with a Totem. Null Trap (Acolyte of Chayula, hardcore) falls from 60.8 to 59.5."
+      },
+      "verification_questions": [
+        "Does a channelled Chaos Skill such as Soul Extraction lose 3% once, or again and again while the channel lasts?",
+        "Does the loss interrupt the recharge of Energy Shield?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "next": "Watch Life during a channel of Soul Extraction with the passive on 1.0 film.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Paid as a percent cost of Life and as a sacrifice of Energy Shield per use.",
+            "test": "tests/test_event_horizon.py::test_every_use_of_a_chaos_skill_costs_life_and_energy_shield"
+          },
+          "pob2": {
+            "state": "missing",
+            "note": "Preview shows the line and does not count it."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Live builds do not lose anything until the next export."
+          }
+        }
+      },
+      "parts": {
+        "loss": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "One use of a Chaos Skill.",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "effect": "PassiveSkills 3318",
+              "stat_set": 0,
+              "ids": [
+                "lose_%_of_life_and_energy_shield_when_you_use_a_chaos_skill"
+              ]
+            }
+          ]
+        },
+        "channel": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "How often a channel pays.",
+          "evidence": [],
+          "next": "Watch Life during a channel of Soul Extraction with the passive on 1.0 film."
         }
       }
     }

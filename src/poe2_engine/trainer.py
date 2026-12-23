@@ -2587,7 +2587,8 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
         encounter = _encounter_stats(boss_for_sim.stats, dict(payment, dps=witnessed))
         boss_for_sim = replace(boss_for_sim, stats=encounter)
         eff_combo_mult = 1.0
-        rotation_notes = f'{payment["partner"]}, {payment["waiting"]:.1f}s mana wait per minute'
+        triggers = " + ".join([payment["partner"], *payment.get("extra_triggers", ())])
+        rotation_notes = f'{triggers}, {payment["waiting"]:.1f}s mana wait per minute'
     elif ver_rep.valid and ver_rep.rage_price:
         # Witnessed rare DPS is already integrated. Boss simulation and any
         # recomposed melee payoff still use the raw snapshot as their base.

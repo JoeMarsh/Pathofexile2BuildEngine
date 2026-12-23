@@ -141,7 +141,7 @@ def _timeline(events, end):
 
 
 def price_armour(curve_on, curve_off, *, seconds=60, warmup=0, trials=128,
-                 active_window=0, gap=0, events=None, gaps=(), seed=92173, overlap_hits=None):
+                 active_window=0, gap=0, events=None, gaps=(), seed=92173, overlap_hits=None, by_warcry=()):
     """Price a shatter schedule using paired PoB samples differing only in armour.
 
     Pass explicit (placement, trigger, impact, optional eruption) timestamps for
@@ -149,6 +149,7 @@ def price_armour(curve_on, curve_off, *, seconds=60, warmup=0, trials=128,
     fully broken / intact controls share the same contacts and pre-use Rage.
     Damage against partially broken targets uses the intact control.
     overlap_hits changes contacts only, keeping each segment's native damage.
+    by_warcry numbers the walls that a further warcry set off. The partner did not strike there.
     """
     schedule = curve_on.schedule
     if not schedule or schedule.kind != "shatter":
@@ -169,6 +170,12 @@ def price_armour(curve_on, curve_off, *, seconds=60, warmup=0, trials=128,
     contacts = overlap if overlap_hits is None else overlap_hits
     if not 1 <= contacts < float("inf"):
         raise ValueError("Expected at least one overlapping segment")
+    # Between two slams that consume the broken Armour a warcry's wall could break it for the next one.
+    unproven = False
+    if by_warcry and partner.consumes_armour_break:
+        from .official_credit import allowed
+        unproven = not allowed("armour_between_consumptions", "broken_for_payoff", actor=wall.gem_name,
+                               action=partner.gem_name, source="armour_cycle")
     end = seconds + warmup
     gaps = list(gaps)
     if events is None:
@@ -212,7 +219,7 @@ def price_armour(curve_on, curve_off, *, seconds=60, warmup=0, trials=128,
             duty = (1 - paid.utility_overhead_frac) * paid.mana_throttle_mult
             if duty <= 0:
                 return 0.0
-            period = cycle / duty
+            period = cycle / duty / getattr(paid, "shatter_gain", 1.)  # the use of one wall and one partner
             if part == 2:
                 return paid.shatter_delayed_dps * period
             return curve._contribution(pos, stack) * period / (overlap if part == 0 else 1)
@@ -261,6 +268,8 @@ def price_armour(curve_on, curve_off, *, seconds=60, warmup=0, trials=128,
             now = t
             if kind == 4:
                 continue
+            if kind == 1 and i in by_warcry:
+                continue
             if kind < 2:
                 stacks[i, kind] = int(rage + 1e-8)
                 action = schedule.actions[kind]
@@ -275,6 +284,8 @@ def price_armour(curve_on, curve_off, *, seconds=60, warmup=0, trials=128,
             # The initiating impact can consume a pre-existing break. Each
             # released segment then checks the target before its own damage.
             parts = [2] if kind == 3 else [1] + [0]*(int(contacts) + (rng.random() < contacts % 1))
+            if i in by_warcry:
+                parts = parts[1:]
             for part in parts:
                 g, on, off = sample(stacks[i, min(part, 1)], part)
                 chance = g.hit_chance / 100
@@ -282,7 +293,7 @@ def price_armour(curve_on, curve_off, *, seconds=60, warmup=0, trials=128,
                     continue
                 measuring = t > warmup + 1e-8
                 before = state.breaks, state.consumptions
-                full = state.hit(t, g, rng)
+                full = state.hit(t, g, rng) and not (unproven and part == 0)
                 if measuring:
                     breaks += state.breaks - before[0]
                     consumed += state.consumptions - before[1]

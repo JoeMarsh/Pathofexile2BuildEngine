@@ -488,6 +488,10 @@ local AILMENT_EXACT = AILMENT_BASE .. [[ if not gasCloud and not necrotic and co
 	globalOutput[ailment .. "TopRatio"] = exact / baseVal
 	baseVal = exact
 end]]
+-- 1.0.0 notes: "all skills which create Molten Fissures now deal 70% less damage with Aftershocks". The client keeps that
+-- on the part with the fissures. Preview has no mapping for the stat and pays every Aftershock like the first hit.
+local AFTERSHOCK_FULL = "output.AftershockEffect = 1 + output.AftershockChance / 100"
+local AFTERSHOCK_PAID = AFTERSHOCK_FULL .. [[ * skillModList:More(cfg, "AftershockDamage")]]
 local function exactAilments()
 	local name = "Modules.CalcOffence"
 	if package.preload[name] or package.loaded[name] then
@@ -498,12 +502,20 @@ local function exactAilments()
 	if file then
 		file:close()
 	end
-	local first, last = source:find(AILMENT_BASE, 1, true)
-	if not first or source:find(AILMENT_BASE, last, true) then
+	-- Each text must occur once. A PoB2 whose text differs keeps its own estimate.
+	local function swap(old, new)
+		local first, last = source:find(old, 1, true)
+		if not first or source:find(old, last, true) then
+			return false
+		end
+		source = source:sub(1, first - 1) .. new:gsub("%s*\n%s*", " ") .. source:sub(last + 1)
+		return true
+	end
+	local ailments, aftershocks = swap(AILMENT_BASE, AILMENT_EXACT), swap(AFTERSHOCK_FULL, AFTERSHOCK_PAID)
+	if not ailments and not aftershocks then
 		return
 	end
-	local chunk = loadstring(source:sub(1, first - 1) .. AILMENT_EXACT:gsub("%s*\n%s*", " ") .. source:sub(last + 1),
-		"@Modules/CalcOffence.lua")
+	local chunk = loadstring(source, "@Modules/CalcOffence.lua")
 	if chunk then
 		ENGINE_STRONGEST_AILMENTS = strongestAilments
 		package.preload[name] = chunk
@@ -664,6 +676,15 @@ local function safeMaxHit(v)
 		return v
 	end
 	return 0
+end
+
+-- Uses per second of Snipe, Perfect Strike and Gathering Storm, where Speed is only the rate of the attack time. A skill
+-- charged in stages has no such rate, because players release it early on weak monsters.
+local function releasesPerSecond(skill, o)
+	local set = skill and skill.activeEffect and skill.activeEffect.statSet
+	local flags = set and set.skillFlags or skill and skill.skillFlags or { }
+	local fixed = skill and skill.skillData and skill.skillData.channelPercentOfAttackTime
+	return fixed and flags.channelRelease and safeNum(o.HitSpeed) or 0
 end
 
 local function resolveChannelAdjustedDps(o)
@@ -852,6 +873,37 @@ function ENGINE_INIT()
 			end
 		end
 	end)
+	-- Exposure lowers Elemental Resistances by 30% unless its source names another value (1.0.0 notes, client keyword 152).
+	-- Preview still takes 20%. Its half effect on a Unique monster is applied later and stays.
+	pcall(function()
+		local function default(value)
+			if type(value) ~= "table" then return end
+			if type(value.name) == "string" and value.name:match("^%a+Exposure$") and value.type == "BASE" and value.value == 20 then
+				value.value = 30
+			end
+			for _, inner in pairs(value) do default(inner) end
+		end
+		for _, option in ipairs(require("Modules.ConfigOptions")) do
+			if type(option.var) == "string" and option.var:match("^conditionEnemy%a+Exposure$") and not option.enginePaid then
+				local apply = option.apply
+				option.enginePaid = true
+				option.apply = function(val, modList, enemyModList, ...)
+					apply(val, modList, { NewMod = function(_, name, type, value, ...)
+						enemyModList:NewMod(name, type, value == 20 and 30 or value, ...)
+					end }, ...)
+				end
+			end
+		end
+		for line, parsed in pairs(modLib.parseModCache) do
+			if line:find("Exposure", 1, true) and not line:find("%d") then default(parsed[1]) end
+		end
+		local parse = modLib.parseMod
+		modLib.parseMod = function(line, ...)
+			local mods, extra = parse(line, ...)
+			if type(line) == "string" and line:lower():find("exposure", 1, true) and not line:find("%d") then default(mods) end
+			return mods, extra
+		end
+	end)
 	-- Incinerate ignites every 0.075 seconds, and each new Ignite of one use removes the last one and multiplies its own
 	-- magnitude by the number compounded. Preview has no mapping for that. This is the 67th Ignite, the most that fit in
 	-- the 5 seconds of a full tank. combat_mechanics.CompoundingBurn pays the share of it that a build keeps up.
@@ -869,6 +921,16 @@ function ENGINE_INIT()
 			modLib.createMod("SkillData", "LIST", { key = "hitRateLimitedByDetonation" }, "", 0, 0),
 		}
 	end)
+	-- A release of Gathering Storm comes after 85% of the attack time, and Preview pays the next one at once. The flip back
+	-- and the dash take time too. The fastest releases on film lie 1.55 to 1.65 seconds apart at an attack time of 0.77.
+	pcall(function()
+		local ge = data.skills["GatheringStormPlayer"]
+		local charge = ge.preDamageFunc
+		ge.preDamageFunc = function(activeSkill, ...)
+			charge(activeSkill, ...)
+			activeSkill.skillData.hitTimeMultiplier = math.max(2, activeSkill.skillData.hitTimeMultiplier or 0)
+		end
+	end)
 	-- The storm empowers Spells while you stand in it and for 2 seconds after. Its drain grows with every Spell, so nobody
 	-- can stay. One second inside, the 2 seconds and the cooldown of a second, which starts late, leave three quarters.
 	pcall(function()
@@ -876,6 +938,11 @@ function ENGINE_INIT()
 			modLib.createMod("DamageGainAsLightning", "BASE", nil, "", ModFlag.Spell, 0,
 				{ type = "GlobalEffect", effectType = "Buff" }, { type = "StatThreshold", stat = "ManaCost", threshold = 1 }),
 			div = 4 / 3,
+		}
+	end)
+	pcall(function()
+		data.skillStatMap["active_skill_aftershock_damage_+%_final"] = {
+			modLib.createMod("AftershockDamage", "MORE", nil, "", 0, 0),
 		}
 	end)
 	-- A display choice of the client: Path of Building then shows one Hit in place of damage per second. This engine reads
@@ -2449,6 +2516,25 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		end
 	end
 
+	-- Event Horizon: "Lose 3% of maximum Life and Energy Shield when you use a Chaos Skill". What a Totem does is no use,
+	-- and a channel is one use, however many hits it deals.
+	local lostOnUse = 0
+	local useFlags = mainSkill and mainSkill.skillFlags or {}
+	if mainSkill and mainSkill.skillTypes and mainSkill.skillTypes[SkillType.Chaos] and not useFlags.totem
+			and not mainSkill.skillTypes[SkillType.UsedByTotem] and not mainSkill.skillTypes[SkillType.SummonsTotem] and not (mainSkill.skillTypes[SkillType.Channel] and not useFlags.channelRelease) then
+		local env, seen = build.calcsTab and build.calcsTab.mainEnv, {}
+		for id, node in pairs(build.spec and build.spec.allocNodes or {}) do seen[id] = node end
+		for id in pairs(env and env.grantedPassives or {}) do seen[id] = build.spec.tree.nodes[id] end
+		for _, node in pairs(seen) do
+			if (node.allocMode or 0) == 0 or node.allocMode == activeWs then
+				for _, line in ipairs(node.sd or {}) do
+					lostOnUse = lostOnUse + (tonumber(string.match(string.lower(tostring(line)),
+						"^lose (%d+)%% of maximum life and energy shield when you use a chaos skill")) or 0)
+				end
+			end
+		end
+	end
+
 	-- Witness PoB2-disabled item slots (e.g. The Bringer of Rain disabling Body Armour, illegal Weapon 2 offhand,
 	-- Ring 3 without AdditionalRingSlot, CanNotUseHelm, or duplicate Limited-to-1 tree jewels) + armed/HollowPalm state.
 	local disabledItemSlots = {}
@@ -2542,6 +2628,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			averageDamage = safeNum(out.AverageDamage),
 			timedPart = (activeSsIdx or 1) > 1 and activeStatSetTbl and isValueInArray(activeStatSetTbl.stats or {}, "perfectly_timed") or false,
 			speed = safeNum(out.Speed),
+			releaseSpeed = releasesPerSecond(mainSkill, out),
 			minionHitChance = safeNum(out.Minion and out.Minion.HitChance),
 			minionRageOnHit = safeNum(out.Minion and out.Minion.RageOnHit),
 			minionRage = safeNum(out.Minion and out.Minion.Rage),
@@ -2662,7 +2749,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			bloodMagic = hasBloodMagic,
 			lifeCost = lifeCost,
 			lifePerSecondCost = lifePerSecondCost,
-			lifePercentCost = lifePercentCost,
+			lifePercentCost = lifePercentCost + lostOnUse,
+			esLostPctOnUse = lostOnUse,
 			lifePercentPerSecondCost = lifePercentPerSecondCost,
 			esCost = esCost,
 			esPerSecondCost = esPerSecondCost,
@@ -3463,6 +3551,7 @@ local function collectGroupWitnesses()
 				totemAttackSpeed = totemAttackSpeed,
 				totemDuration = math.max(placedDuration, safeNum(gOut and gOut.TotemDuration)),
 				warcryCastTime = safeNum(gOut and gOut.WarcryCastTime),
+				storedUses = safeNum(gOut and gOut.StoredUses),
 				armourBreakMin = safeNum(gOut and gOut.ArmourBreakMin),
 				armourBreakMax = safeNum(gOut and gOut.ArmourBreakMax),
 				armourBreakCritMin = safeNum(gOut and gOut.ArmourBreakCritMin),

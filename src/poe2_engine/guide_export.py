@@ -106,6 +106,8 @@ def advice(gd, row, check, *, switch_at, target, bench):
         boss.append(f"Aim {paid['partner']} to hit both {skill} and the boss. "
                     f"Budget {paid['wall_cost']:.0f} + {paid['slam_cost']:.0f} mana. "
                     f"Wait for a safe opening if the boss moves.")
+        if paid.get("extra_triggers"):
+            boss.append(f"Set off further walls with {' and '.join(paid['extra_triggers'])} whenever they are ready.")
         if paid["has_break"]:
             boss.append(f"From zero Rage the replay averages {paid['mean_rage']:.1f} Rage "
                         f"and {100*paid['uptime']:.0f}% fully broken Armour.")

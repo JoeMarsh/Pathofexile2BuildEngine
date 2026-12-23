@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -818,6 +819,9 @@ def test_export_static_site_emits_skill_geometry_combat_sim_and_catalog_geo(tmp_
                           experimental_rules=["shield_wall_blast_shape", "sunder_cascade_contact"])
     trial.archetypes[candidate.archetype_key] = candidate
     trial.archetypes[entries[0].archetype_key] = entries[0]  # no scenario reached
+    small = replace(candidate, archetype_key="Titan::Shield Wall", ascendancy_name="Titan",
+                    experimental_fitness=candidate.fitness + .9)  # says no more than the official build
+    trial.archetypes[small.archetype_key] = small
     trial.save()
     exp_id = "experiment_endgame_softcore_std_smith_of_kitava_shield_wall"
     eval_cache[exp_id] = eval_cache["smith_of_kitava_shield_wall"]

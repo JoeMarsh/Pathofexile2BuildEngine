@@ -171,6 +171,17 @@ def test_shattering_palm_explodes_once_for_two_strikes(worker):
     assert 0 < explosion / strike.speed / strike.average_damage < 3.74 / 1.12 / 2 * 1.25
 
 
+def test_gathering_storm_takes_two_attack_times(worker):
+    from poe2_engine.sim import _use_seconds
+    gems = load_game_data()
+    flip = price(worker, group("Gathering Storm"), items=[STAFF]).stats
+    assert flip.release_speed == pytest.approx(flip.speed / 2, rel=.01), "0.85 of the attack time is only the charge"
+    assert flip.total_dps == pytest.approx(flip.average_damage * flip.release_speed, rel=.02)
+    assert _use_seconds(gems.find_gem("Gathering Storm"), flip, 1.0) == pytest.approx(2 / flip.speed, rel=.01)
+    whirl = price(worker, group("Whirling Assault"), items=[STAFF]).stats
+    assert whirl.release_speed == 0 and _use_seconds(gems.find_gem("Whirling Assault"), whirl, 1.0) == pytest.approx(1 / whirl.speed)
+
+
 def rare(slot, base, line):
     return {"slot": slot, "raw": f"Rarity: RARE\nTest Item\n{base}\n--------\nImplicits: 0\n{line}\n"}
 
