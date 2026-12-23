@@ -38,7 +38,7 @@ def validate(registry):
     for rule in registry.interactions:
         key, cov = rule.id, rule.coverage
         require(re.fullmatch(r"[a-z0-9_]+", key), f"Invalid ID {key}")
-        require(not set(cov) - {"priority", "next", "systems", "depends_on", "blocker"}, f"{key}: unknown field")
+        require(not set(cov) - {"priority", "next", "systems", "depends_on", "blocker", "parked"}, f"{key}: unknown field")
         require(type(cov.get("priority")) is int and cov["priority"] in (1, 2, 3), f"{key}: priority must be 1-3")
         cells = cov.get("systems", {})
         require(isinstance(cells, dict) and not set(cells) - set(SYSTEMS), f"{key}: unknown system")
@@ -167,6 +167,8 @@ def report(path=DEFAULT_INTERACTIONS_PATH, review=None, sensitivity=None):
             impact = max(3 if x["winner_changed"] else 2 if x["cutoff_changes"] else
                          1 if x["reversals"] else 0 for x in comparisons)
         rows.append(dict(rule_id=r.id, status=r.status, summary=r.summary, priority=c["priority"],
+                         evidence_level=r.validation.get("level"), checked=r.validation.get("checked"),
+                         overturned_by=r.validation.get("overturned_by"), parked=c.get("parked"),
                          task=task, systems=states, details=cells, remaining=missing, waiting_for=waiting,
                          blocker=c.get("blocker"), questions=list(r.verification_questions),
                          next=c.get("next") or (r.verification_questions or [None])[0],
@@ -196,7 +198,7 @@ def report(path=DEFAULT_INTERACTIONS_PATH, review=None, sensitivity=None):
 def export(data, out):
     out.mkdir(parents=True, exist_ok=True)
     (out / "coverage.json").write_text(json.dumps(data, indent=2, allow_nan=False) + "\n", encoding="utf8")
-    fields = ["rule_id", "status", "task", "priority", "ranking_impact", *SYSTEMS, "attempts", "next", "blocker"]
+    fields = ["rule_id", "status", "evidence_level", "checked", "task", "priority", "ranking_impact", *SYSTEMS, "attempts", "next", "blocker"]
     table = []
     for row in data["rules"]:
         values = {**row, **row["systems"]}

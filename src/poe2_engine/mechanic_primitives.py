@@ -247,6 +247,8 @@ class VerifiedInteraction:
     coverage: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
     eligibility: EligibilityRule = field(default_factory=EligibilityRule)
     parts: tuple[RulePart, ...] = ()
+    # Evidence log: level, sources, who checked it, what would overturn it. Metadata, never read by pricing.
+    validation: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
     # Unmet scoring prerequisites found by strict validation. A blocked rule keeps its recorded status
     # but prices as an unverified hypothesis until its evidence is completed.
     credit_blockers: tuple[str, ...] = field(default=(), compare=False)
@@ -300,6 +302,7 @@ class VerifiedInteraction:
             coverage=dict(data.get("coverage") or {}),
             eligibility=EligibilityRule.from_dict(data.get("eligibility")),
             parts=_parse_parts(data.get("parts"), data.get("id")),
+            validation=dict(data.get("validation") or {}),
         )
 
 

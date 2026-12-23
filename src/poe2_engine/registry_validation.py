@@ -25,10 +25,15 @@ MODES = (
     "on_kill",
 )
 RULE_KEYS = {"id", "status", "producer", "consumer", "summary", "pricing_constraints", "evidence",
-             "verification_questions", "coverage", "eligibility", "parts"}
+             "verification_questions", "coverage", "eligibility", "parts", "validation"}
 PART_KEYS = {"kind", "state", "scope", "evidence", "next", "control", "assumptions", "depends_on", "unit", "range"}
 PART_KINDS = ("fixed_value", "eligibility", "frequency", "benefit")
 PART_STATES = ("supported", "unresolved", "excluded")
+# How well a rule is proven decides its status. The log says who checked it, on what, and what would overturn it.
+LEVEL_STATUS = {"strong": "verified", "good": "verified", "weak": "unverified_hypothesis", "against": "disproved"}
+LOG_TEXT = ("patch", "checked_by", "refutation", "score_effect", "overturned_by")
+LOG_KEYS = {"level", "checked", "sources", "rate", *LOG_TEXT}
+PARKED_KEYS = {"effect", "measured_on", "returns_when"}
 # Each evidence format names where its identifiers live. They are not interchangeable.
 EVIDENCE_FORMATS: dict[str, tuple[str, set[str]]] = {
     "client_stat": ("client", {"client_build", "patch"}),
@@ -81,6 +86,41 @@ def _cycle(edges: dict[str, list[str]]) -> list[str]:
             return sorted(remaining)
         remaining -= ready
     return []
+
+
+def _check_log(rid: str, row: dict[str, Any], patch: Any, f: Findings) -> None:
+    """The evidence log of a rule. Its level and the rule's status may not disagree."""
+    log, status = row["validation"], row.get("status")
+    if not isinstance(log, dict):
+        f.errors.append(f"{rid}: validation must be an object")
+        return
+    for key in sorted(set(log) - LOG_KEYS):
+        f.errors.append(f"{rid}: validation has unsupported field {key!r}")
+    level = log.get("level")
+    if level not in LEVEL_STATUS:
+        f.errors.append(f"{rid}: validation.level must be one of {tuple(LEVEL_STATUS)}")
+        return
+    if status != LEVEL_STATUS[level]:
+        f.errors.append(f"{rid}: evidence level {level!r} means {LEVEL_STATUS[level]}, the rule says {status}")
+    for key in LOG_TEXT:
+        if not isinstance(log.get(key), str) or not log[key].strip():
+            f.errors.append(f"{rid}: validation.{key} is required")
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(log.get("checked", ""))):
+        f.errors.append(f"{rid}: validation.checked must be a date like 2026-12-23")
+    sources = log.get("sources")
+    if not isinstance(sources, list) or not sources or any(not isinstance(s, str) or not s.strip() for s in sources):
+        f.errors.append(f"{rid}: validation.sources must list what was checked")
+    elif level == "strong" and len(set(sources)) < 2:
+        f.errors.append(f"{rid}: a strong rule needs a second, independent source")
+    rate = log.get("rate")
+    if rate is not None and not (isinstance(rate, dict) and set(rate) == {"value", "unit", "basis"}
+                                 and isinstance(rate["value"], (int, float)) and not isinstance(rate["value"], bool)
+                                 and rate["value"] > 0 and str(rate["unit"]).strip() and str(rate["basis"]).strip()):
+        f.errors.append(f"{rid}: validation.rate needs a positive value, a unit and its basis")
+    if level == "good" and rate is None:
+        f.errors.append(f"{rid}: a good rule is paid at a cautious rate, which validation.rate must name")
+    if LEVEL_STATUS[level] == "verified" and log.get("patch") != patch:
+        f.block(rid, f"validated for patch {log.get('patch')!r}, registry is {patch!r}")
 
 
 def validate(raw: Any, *, root: Path | None = None, client_stats: Iterable[str] | None = None) -> Findings:
@@ -209,7 +249,17 @@ def validate(raw: Any, *, root: Path | None = None, client_stats: Iterable[str] 
         if stuck:
             f.errors.append(f"{rid}: dependency cycle between parts {stuck}")
 
+        if "validation" in row:
+            _check_log(rid, row, patch, f)
+        elif status == "verified":
+            f.note(rid, "no evidence level logged")
         cov = row.get("coverage") if isinstance(row.get("coverage"), dict) else {}
+        parked = cov.get("parked")
+        if parked is not None and not (isinstance(parked, dict) and set(parked) == PARKED_KEYS
+                                       and all(isinstance(v, str) and v.strip() for v in parked.values())):
+            f.errors.append(f"{rid}: coverage.parked needs {sorted(PARKED_KEYS)}")
+        elif parked is not None and (cov.get("priority") != 3 or status != "unverified_hypothesis"):
+            f.errors.append(f"{rid}: only an unverified rule of priority 3 can be parked")
         deps = cov.get("depends_on", [])
         deps = deps if isinstance(deps, list) else []
         rule_edges[rid] = [d for d in deps if d in by_id]

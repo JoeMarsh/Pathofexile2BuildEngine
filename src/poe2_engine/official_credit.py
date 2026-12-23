@@ -43,7 +43,9 @@ def allowed(rule_id: str, component: str, *, actor: str = "", action: str = "", 
     rule, status = status_of(rule_id)
     reason = ""
     if status == "verified":
-        if rule.parts and not rule.part_supported(component):
+        if not rule.is_verified:  # its own evidence is incomplete or belongs to another patch
+            reason = "rule_blocked"
+        elif rule.parts and not rule.part_supported(component):
             reason = f"part_not_supported:{component}"
     elif status == "unverified_hypothesis":
         reason = "rule_unverified"

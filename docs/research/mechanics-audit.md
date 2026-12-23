@@ -1,5 +1,31 @@
 # Mechanics audit across build families
 
+## Resume here
+
+This document holds the process. What is running, what comes next and what is blocked stands in the private work log of the main checkout, which Git ignores: `build/STATE.md` first, then the newest entries of the ledger and the audit list it links to. Refresh `build/STATE.md` at every handover and whenever a run or an audit starts or ends, and give each entry the time from the system clock.
+
+To pick up the work in a fresh session:
+
+1. Read `build/STATE.md`. Check that the processes it names still run before you start anything beside them. Leave a running campaign alone.
+2. Run `python scripts/mechanics_coverage.py check` and `python scripts/registry_migration.py --strict`. Both must be clean.
+3. Take the first open task that nobody holds. Claim a rule with `python scripts/mechanics_coverage.py claim --run $batch --agent $agent --rule $id`, which refuses a rule that someone else holds. Read its registry entry and its records in `build/audit-evidence`, then follow [Evidence levels decide the status](#evidence-levels-decide-the-status).
+4. Log the result in three places: the claim's `validation`, `parts` and `coverage` in the registry, the evidence records in `build/audit-evidence`, and one dated line in the ledger. A record that exists only in a temporary folder does not count, because nobody can check it later.
+5. Close the claim with `finish`, run the change check with the affected rule IDs, then the tests, then commit locally. The commands stand under [Agent commands](#agent-commands).
+
+| Needs the owner's OK each time | Goes ahead without asking |
+|---|---|
+| Publishing or changing the website | Research, evidence and rule status by the table below |
+| Pushing to GitHub, opening, merging or closing a pull request | Fixes in the engine worktree with tests, local commits |
+| Downloading files, stopping programs that others started | Rescoring, training runs and private exports |
+
+### Goals for a game patch
+
+The number of verified rules is no finish line. These three goals say when a patch is done:
+
+1. The 50 most played builds each have a sensible score, and training finds most of them by itself. Lists of played builds are the yardstick and may fill gaps, but a build that was seeded from one does not count as found.
+2. The top 20 builds of every list move by less than 2 points from one rules version to the next.
+3. Missing popular builds come before more audits. Where both compete for time or memory, the builds go first.
+
 ## What the evidence covers
 
 The Game Data Index (`game.sqlite`) contains extracted game data. The Mechanics Registry
@@ -59,13 +85,66 @@ Before any engine, PoB, trainer, exporter, optimizer, website, inspector, Combat
 - Check all nine systems. **engine** covers shared rules, state, costs, trigger limits and geometry. **pob2** covers Preview witnesses plus positive and negative XML controls. **trainer** covers paid boss and pack outcomes, uptime and score eligibility. **optimizer** covers candidate discovery, constraints, reprice and import round trip, including parallel parity. **website** covers exports, filters, selected variant and visible values. **combat_lab** covers manual and AI actions, targets, movement, procs, buffs and cooldowns. **inspector** covers visible inputs, sources, timing, rejection reasons and event order. **visuals** covers timing, range, impact and effects. **card_preview** covers the matching compact, uncluttered replay. Reuse shared rules and witnesses. Track presentation separately from gameplay.
 - Only the evidence tier determines eligibility for scoring. Coverage is descriptive. A tested negative control cannot enable a disproved or hypothetical claim. A verified rule with open cells still needs implementation review. Disproved rules stay excluded with regression guards. Do not equate complete registry rows with complete game coverage.
 
+### Evidence levels decide the status
+
+A fixed rule sets the status of a claim, so nobody has to approve claims one by one. Record it in the rule's `validation` block. The loader refuses a rule whose level and status disagree.
+
+| Level | Evidence | Status |
+|---|---|---|
+| `strong` | Client data or official text, plus an independent confirmation for the current patch (footage or a second reliable source), and nothing solid against it | `verified`, paid as shown |
+| `good` | Client data or official text settles what it does, and footage gives how often | `verified`, paid at the cautious low rate named in `validation.rate`, never the average |
+| `weak` | Anything less, popularity alone included | `unverified_hypothesis`, earns nothing |
+| `against` | Solid evidence contradicts it | `disproved` |
+
+1. Collect the evidence and limit the wording to what it shows. Keep an open point as an `unresolved` part. It earns nothing, even when the rest of the rule is verified.
+2. A second auditor who did not collect the evidence tries to refute the claim from the sources themselves. Record who checked and what they tried in `checked_by` and `refutation`. A claim that nobody tried to refute stays `weak`. For k of n uses take the lower end of a 90% interval over footage of the current patch.
+3. Reprice the affected leaders before and after and put the result in `score_effect`. When a leader moves a lot, look for an exploit before accepting the change. The effect on scores never raises a level.
+4. Fill in `checked`, `patch`, `sources` and `overturned_by`, the finding that would change the level. The coverage report lists level and date, so any rule can be looked up again.
+5. Check a rule again when a patch touches it, and when a build that relies on a `good` rule enters a top 20. A new patch takes the credit away until then. Downgrade by the same table, without asking.
+
+### Effort follows the damage a wrong rule could do
+
+| A leading or popular build could move by | Check |
+|---|---|
+| Under 2 points | None. Log the claim and park it |
+| 2 to 5 points | One auditor and a short attempt by another to refute it |
+| Over 5 points | Full check with footage and a second auditor who goes through the sources |
+
+Give a claim about an hour. Then decide on the evidence there is: a cautious value, or parked with the one missing item named. Training never waits for an audit. New verdicts go in as one batch with the next rules version. A verified rule that earns points without a logged level is checked before new claims, because a mistake there already shows in the lists.
+
+### Guard every batch before it counts
+
+A wrong rule may cost a build some points. It may not carry a build to the top or break one that a player follows. Before a batch of verdicts counts in training or an export, test the top 20 of every list and the popular builds with and without the new rules:
+
+~~~powershell
+$guard = "scripts/rule_guard.py"
+python $guard pick --cohort $cohort --out "$batch/guard.jsonl"
+python $guard off --rule $id --out "$batch/registry-off.json"
+python $guard compare --on "$batch/on/results.jsonl" --off "$batch/off/results.jsonl"
+~~~
+
+Rescore `guard.jsonl` twice with `scripts/reprice_archives.py`, same seeds and run counts, once in a frozen engine copy with the new registry and once in a second copy that has `registry-off.json` in its place. Repeat `--rule` to switch off several rules. Never put that file into a working checkout.
+
+- **Moves and leaders.** `compare` flags a build that moves more than 5 points and a build that leads its list only with the rules. Find the cause before the rule counts. The same numbers go into `score_effect`.
+- **Does the build still work?** Before an export run `off --level good`, which switches off every less certain rule at once, and `compare --playable`. A build passes when it still kills bosses in half of the fights, survives 80% of its maps and keeps 80% mana uptime, even with a lower score, or was that weak already with the rules. These floors only find builds that fall apart. Qualification thresholds stay as they are. Keep a build that fails out of the default list.
+- **Removing a bad rule.** Change its status in the registry, which takes away its credit everywhere, and rescore the builds that used it. The rest of the batch stays.
+- **Spot checks.** After each batch check a small random sample of `good` rules again from the sources. If more than about 1 in 10 is wrong, tighten the `good` level.
+
+The guard cannot see a rule that is wrong by 2 or 3 points, a wrong `strong` rule or a simulator that is too kind. The spot checks, the recheck after a patch and the comparison with played builds are there for those.
+
+This rule covers mechanics only. Publishing the website, pushing to GitHub and opening pull requests need their own permission. An older verified rule without a `validation` block keeps its status, and the migration report lists it as a note until its evidence is logged.
+
+### Which claims are worth researching
+
+Research an unproven claim only if it could move a leading or popular build by 2 points or more. Set `coverage.priority` to 1 for these, to 2 while the effect is unknown and to 3 for the rest. Mechanics that players use a lot count as 1 or 2 even when none of our builds uses them. A claim of priority 3 stays unproven, earns nothing and is parked with `coverage.parked`: `effect` (the estimate), `measured_on` (which builds) and `returns_when` (a patch change, a build that uses it entering a top 20 or becoming popular, or several small claims that add up to 2 points on one build).
+
 ### Parts, credit decisions and strict loading
 
 - A rule can split its claim into `parts`. Each part has a `kind` (`fixed_value`, `eligibility`, `frequency` or `benefit`) and a `state` (`supported`, `unresolved` or `excluded`). A supported part needs `evidence` and a `scope`. An unresolved part needs a `next` test. Evidence of kind `client_text` quotes the game's own description with build, patch, table row and text. Use it where no stat ID carries the rule. Only a supported part of a verified rule earns official credit. A verified rule with an unresolved favourable part keeps its supported parts and prices the rest at zero.
 - The registry loader is strict. A malformed rule, an unknown key, a missing prerequisite or an unknown evidence format stops the load. A verified rule whose own evidence is incomplete loads with a credit blocker, prices as Tier 2 and earns nothing until it is repaired. Run `python scripts/registry_migration.py --strict` after any registry edit. Pass `--db` to check cited client stats against the extracted index.
 - Engine code that applies a favourable mechanic asks `official_credit.allowed(rule_id, part)`. The answer is recorded as a credit decision with the rule, part, amount, unit and reason. Add new favourable effects behind this gate with a registry rule in the same change. Do not add a name-based multiplier, buff flag or uptime estimate outside it. `official_credit.trace()` collects the decisions for a run and `credit_decisions.reconcile` checks that paid credit equals the allowed decisions.
 - An unresolved rule can be applied only inside `research_search.experiment({...})`. Scores produced there are experimental, are stored separately and never qualify, certify, rank or export.
-- `python scripts/evidence_queue.py build` lists the open questions once each, with dependencies and the cheapest source that could answer them. `check` and `summary` validate evidence records and report yield by source. They propose dispositions. A reviewer applies supported findings to the registry by hand. `python scripts/assumption_sensitivity.py` measures how far each unresolved assumption moves a fixed candidate. A large delta ranks the question. It is not evidence.
+- `python scripts/evidence_queue.py build` lists the open questions once each, with dependencies and the cheapest source that could answer them. `check` and `summary` validate evidence records and report yield by source. They propose dispositions. After the independent check the integrator applies supported findings to the registry by hand. `python scripts/assumption_sensitivity.py` measures how far each unresolved assumption moves a fixed candidate. A large delta ranks the question. It is not evidence.
 
 ### Pinned runs, qualification and qualified files
 
@@ -190,7 +269,7 @@ An audit that logs an open question is not finished. Keep one rolling list of ga
 3. **Trace one family end to end.** Run the checklist below on representatives and automate it over all variants. Start from the actual imported character. Identify missing evidence and the first layer where actual and expected behaviour diverge. Map findings back to existing rule IDs. Add a hypothesis only for a distinct unresolved interaction. Exit when every source has a disposition, including dormant effects and unmodelled behaviour.
 4. **Measure impact and assign work.** Compare fixed builds under verified, estimated and favourable assumptions where supported. Drop each assumption in turn, use matched seeds, test shared prerequisites together and repeat close races on fresh seeds. Measure score deltas, strict pair reversals, winner and top-cutoff changes, and affected distinct profiles. Separate gameplay replay and training results. Mark missing measurements explicitly. The three-score adapter currently covers Comet. Reuse the scoring utilities and add family-specific witnesses before claiming wider coverage.
 5. **Research and repair one claim.** Follow the evidence procedure below. Correct the earliest faulty layer, then downstream consumers. Prefer extraction, PoB calculations, bridge, shared engine mechanics and scoring over presentation patches. Check candidate selection, earned configuration, paid rotations, recovery, simulator, archive eligibility, export and Lab. Exit with a reproducer and tests or a precise blocker and next experiment.
-6. **Review and integrate.** A separate review checks version applicability, controls, hidden credit and affected consumers. Keep the existing tier policy. Never promote a claim based on ranking impact or automatically from a passing test. One integrator merges registry changes and checks conflicting IDs. Re-run the original case, negative controls and all affected families, then the repository test suites. Preserve both results. Failures remain visible.
+6. **Review and integrate.** A separate review checks version applicability, controls, hidden credit and affected consumers. Set the status by the evidence levels above. Never promote a claim based on ranking impact or automatically from a passing test. One integrator merges registry changes and checks conflicting IDs. Re-run the original case, negative controls and all affected families, then the repository test suites. Preserve both results. Failures remain visible.
 7. **Re-evaluate the search.** Rescore the frozen cohort first. After the accepted rule changes, run a separate authorised training campaign on matched inputs and evaluate an unseen family with held-out seeds. Keep reference choices out of generation. Compare legality, resource use, build diversity, rank changes and reproducibility. Preserve historical campaigns. Publication is separate.
 8. **Expand and maintain.** Pick the next family that covers the most material untested rules. Include spells, attacks and movement, persistent damage, triggered and spawned objects, companions, then hybrids as coverage warrants. Revisit low-impact and blocked claims each cycle. On a patch, invalidate affected evidence and repeat the affected checks. Track build coverage, rule coverage and search transfer separately. Report remaining unknowns even when a family passes.
 
@@ -241,7 +320,8 @@ If a supported fix is in scope, add a failing regression, fix the shared cause,
 then rerun the controls, affected cohort and relevant suites.
 Return findings, source versions and links, measurements, changed files,
 before/after scores, remaining uncertainty and proposed registry update.
-Keep unverified credit off. Do not promote rules, retrain, publish or edit
+Keep unverified credit off. Propose an evidence level, but do not change a
+status yourself. Do not retrain, publish or edit
 other agents' files as part of a research assignment.
 If blocked, save the exact missing evidence and next test, then take the
 next unclaimed assignment in your area. Do not repeat exhausted searches.
@@ -263,4 +343,4 @@ Every hour, have one reader copy completed archives into a new directory outside
 - Hours 7 and 8. Test the candidate export, browser optimizer, share codes, mobile layouts and leaderboard on the copies. Compare any incoming Preview patches on the same fixtures.
 - Final hour or early stop. Reconcile all remaining changes against the final completed snapshot. Report coverage, regressions, blocked recommendations and which results a dependency change invalidates.
 
-Run the checks on completed data as soon as available. If a batch is empty, continue the existing registry queue. Use separate caches and throttle checks if training slows. No automatic rule promotions or publication.
+Run the checks on completed data as soon as available. If a batch is empty, continue the existing registry queue. Use separate caches and throttle checks if training slows. No status change without the independent check above, and no automatic publication.

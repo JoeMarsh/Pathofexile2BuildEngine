@@ -175,3 +175,63 @@ def test_migration_report_runs_and_lists_each_verified_rule(tmp_path):
     assert len(report["verified_rules"]) == 11 and all(r["safe_to_enforce"] for r in report["verified_rules"])
     undeclared = [r["id"] for r in report["verified_rules"] if not r["parts"]]
     assert len(undeclared) == 5, "five verified rules still price without separated parts; listed for Phase B"
+
+
+LOG = {"level": "strong", "checked": "2026-12-23", "patch": RAW["game_patch"], "sources": ["client row 1", "film A"],
+       "checked_by": "a second auditor", "refutation": "Looked for a failing use, found none.",
+       "score_effect": "none", "overturned_by": "A use that fails."}
+
+
+def _logged(rule_status="verified", **change):
+    log = {k: v for k, v in {**LOG, **change}.items() if v is not None}
+    return rv.validate(_doc(lambda row, doc: row.update(status=rule_status, validation=log,
+                                                        verification_questions=["Resolve?"])))
+
+
+def test_evidence_level_decides_the_status():
+    """A rule cannot say verified on weak evidence, nor stay open once the evidence speaks against it."""
+    rate = {"value": .65, "unit": "share of uses", "basis": "lower end of 25 of 29"}
+    fits = {"strong": "verified", "good": "verified", "weak": "unverified_hypothesis", "against": "disproved"}
+    for level, right in fits.items():
+        for status in rv.STATUSES:
+            errors = _logged(status, level=level, rate=rate).errors
+            assert (errors == []) == (status == right), (level, status, errors)
+
+
+@pytest.mark.parametrize("change, part", [
+    ({"level": "sure"}, "level must be one of"), ({"sources": ["film A", "film A"]}, "second, independent source"),
+    ({"sources": []}, "must list what was checked"), ({"checked": "today"}, "must be a date"),
+    ({"checked_by": None}, "checked_by is required"), ({"refutation": " "}, "refutation is required"),
+    ({"overturned_by": None}, "overturned_by is required"), ({"score_effect": None}, "score_effect is required"),
+    ({"level": "good"}, "cautious rate"), ({"rate": {"value": 0, "unit": "x", "basis": "y"}}, "positive value"),
+    ({"credit": 1}, "unsupported field 'credit'"),
+])
+def test_incomplete_evidence_log_is_refused(change, part):
+    assert any(part in e for e in _logged(**change).errors)
+
+
+def test_a_new_patch_takes_credit_until_the_rule_is_checked_again(tmp_path, monkeypatch):
+    rid = "blade_vortex_herald_of_chayula_decay"  # every part of it is supported
+    log = dict(LOG, patch="poe2_0.9")
+    reg = _load(_doc(lambda row, doc: row.update(validation=log), rid), tmp_path, monkeypatch)
+    assert reg.get(rid).credit_blockers and not training_verified(rid)
+    reg = _load(_doc(lambda row, doc: row.update(validation=LOG), rid), tmp_path, monkeypatch)
+    assert reg.get(rid).validation["level"] == "strong" and training_verified(rid)
+
+
+def test_a_log_alone_never_gives_credit(tmp_path, monkeypatch):
+    """The open part of a verified rule stays unpaid, however good the log of the rule is."""
+    rid = "blade_vortex_herald_of_chayula_decay"
+    reg = _load(_doc(lambda row, doc: row.update(validation=LOG, parts=dict(row["parts"], pause=dict(
+        row["parts"]["frequency"], state="unresolved", next="Find a film."))), rid), tmp_path, monkeypatch)
+    assert reg.get(rid).is_verified and not training_verified(rid)
+
+
+def test_parked_rules_say_what_brings_them_back():
+    parked = {"effect": "0.4 points", "measured_on": "three best builds", "returns_when": "a patch changes it"}
+    hyp = "blink_roll_availability"
+    def errors(record, priority=3):
+        return rv.validate(_doc(lambda row, doc: row["coverage"].update(parked=record, priority=priority), hyp)).errors
+    assert errors(parked) == []
+    assert any("can be parked" in e for e in errors(parked, 1))
+    assert any("coverage.parked needs" in e for e in errors({"effect": "small"}))
