@@ -38,7 +38,7 @@ def test_original_registry_is_clean_and_every_verified_rule_can_be_enforced():
     found = rv.validate(RAW, root=ROOT)
     assert found.errors == [] and found.credit_blockers == {}
     reg = mp.load_verified_interactions()
-    assert len(reg.verified()) == 24 and reg.credit_blocked() == []
+    assert len(reg.verified()) == 26 and reg.credit_blocked() == []
     assert all(r.evidence.get("patch") == reg.game_patch for r in reg.verified())
 
 
@@ -174,7 +174,7 @@ def test_migration_report_runs_and_lists_each_verified_rule(tmp_path):
     assert done.returncode == 0, done.stderr
     report = json.loads(out.read_text(encoding="utf-8"))
     assert report["client_index_checked"] is False and report["errors"] == []
-    assert len(report["verified_rules"]) == 24 and all(r["safe_to_enforce"] for r in report["verified_rules"])
+    assert len(report["verified_rules"]) == 26 and all(r["safe_to_enforce"] for r in report["verified_rules"])
     undeclared = [r["id"] for r in report["verified_rules"] if not r["parts"]]
     assert undeclared == [], "every verified rule names its parts"
 

@@ -3209,14 +3209,14 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "Every Blood Mage was paid up to 9.9% of maximum Life per second on bosses without a source until v3.28. It pays nothing while this rule is open. Once verified it pays the client amount.",
+            "note": "Pays 21% of the possible Remnants on bosses, about 29 Life per second. Maps have a rule of their own.",
             "test": "tests/test_combat_mechanics.py::test_a_blood_mage_gets_no_life_from_remnants_without_a_verified_rule",
             "patch": "poe2_1.0"
           }
         },
-        "next": "Count a boss fight of 20 s or more by a player who is not in the list, under the text in this rule."
+        "next": "Two more ranged players in fights over 20 s."
       },
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
         "name": "Life Remnants"
@@ -3225,7 +3225,7 @@
         "kind": "resource",
         "name": "Life"
       },
-      "summary": "Sanguimancy grants Life Remnants. A hit leaves one at most every three seconds, a kill 25% of the time. One restores 410 Life at level 20, up to 1.5 times maximum Life. Two auditors counted 32 of 50 and 17 of 23 possible ones on bosses in fights of about 20 s and more, under different texts, so the share stays open.",
+      "summary": "Sanguimancy grants Life Remnants. A hit leaves one at most every three seconds, a kill 25% of the time. One restores 410 Life at level 20, up to 1.5 times maximum Life. Five players picked up 17% to 80% of the possible ones on a lone boss. The engine pays 21%, the low end.",
       "pricing_constraints": {
         "interaction_mode": "remnant_pickup"
       },
@@ -3239,8 +3239,7 @@
         ]
       },
       "verification_questions": [
-        "What share does another player pick up in a boss fight over 20 seconds, best in melee?",
-        "Do builds that hit less often than every three seconds get fewer?"
+        "Do ranged players pick up less than a fifth in fights over 20 seconds? One of the five has 4 of 23."
       ],
       "parts": {
         "supply": {
@@ -3261,8 +3260,8 @@
         },
         "boss_collection": {
           "kind": "frequency",
-          "state": "unresolved",
-          "scope": "The share picked up on a lone boss. A try is every full 3 s from the first hit to the kill, without 3 s or longer in which the boss is gone. A success is one step of Life of at least 70% of a Remnant between two samples of 0.25 s. Fights under 20 s are reported apart.",
+          "state": "supported",
+          "scope": "The share picked up on a lone boss. A try is every full 3 s from the first hit to the kill, also while the boss is on screen and immune, without 3 s or longer in which it is gone. A success is one step of Life of at least 70% of a Remnant between two samples of 0.25 s. Fights under 20 s are reported apart.",
           "evidence": [
             {
               "kind": "observed",
@@ -3293,13 +3292,24 @@
               "namespace": "observation",
               "source": "https://www.bilibili.com/video/BV1o1UkzHE6W/",
               "conditions": "0.2 to 18.7 s, close range and dodging: 2 of 5 below the limit, the fight had begun before the film. Life number read every 0.2 to 0.5 s, possible is one every 3 s. Second count, 19.4 s: 2 of 6"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=g_HHvelg2y0",
+              "conditions": "108 s, Exsanguinate: 9 of 36, and 9 of 12 in the time in which the boss can be hit"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=9gNmmSuwcEA",
+              "conditions": "70.5 s, Spark from range: 4 of 23"
             }
-          ],
-          "next": "Count a boss fight of 20 s or more by a player who is not in the list, under the text in this rule."
+          ]
         }
       },
       "validation": {
-        "level": "weak",
+        "level": "good",
         "checked": "2026-12-24",
         "patch": "poe2_1.0",
         "sources": [
@@ -3309,12 +3319,126 @@
           "https://www.bilibili.com/video/BV13pU5zeErT/",
           "https://www.bilibili.com/video/BV1p8UkzYEU7/",
           "https://www.bilibili.com/video/BV1D7C1z6EUG/",
-          "https://www.bilibili.com/video/BV1o1UkzHE6W/"
+          "https://www.bilibili.com/video/BV1o1UkzHE6W/",
+          "https://www.youtube.com/watch?v=g_HHvelg2y0",
+          "https://www.youtube.com/watch?v=9gNmmSuwcEA"
         ],
-        "checked_by": "two auditors, the second counted before reading the first result",
-        "refutation": "The second auditor could not refute the pickup and proposes 0.29 of the possible Remnants, about 40 Life per second. Two texts gave two readings (0.14 to 0.31 for the weakest player), and the two new players, one in melee with 5 of 5, only fight under 20 s. The audit process then asks for one more player.",
-        "score_effect": "157 Blood Mage builds without the old payment: middle 0.0, five lose more than 2, the largest 16.6 (39.0 to 22.4, Elemental Weakness). None stands in a top 20.",
-        "overturned_by": "A new player in a fight of 20 s or more, counted under the text of this rule."
+        "checked_by": "three auditors, the third under one fixed text with two new players",
+        "refutation": "The second auditor proposed 0.29 from three players. Two more players lower it. Counting only the time in which the boss can be hit gives 0.35. One ranged player has 0.17, below the rate, so such a build can be paid slightly too much.",
+        "score_effect": "60 Blood Mage builds: median 0.0, mean +0.04, largest +1.8.",
+        "overturned_by": "Two more ranged players in fights over 20 s with less than a fifth.",
+        "rate": {
+          "value": 0.21,
+          "unit": "share of the possible Remnants, one every 3 s",
+          "basis": "low end of the 90% interval over five players"
+        }
+      }
+    },
+    {
+      "id": "life_remnants_in_maps",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Life Remnants"
+      },
+      "consumer": {
+        "kind": "resource",
+        "name": "Life in maps"
+      },
+      "summary": "A Blood Mage picks up Life Remnants while clearing. Five players on film got 15 to 28 full steps of Life a minute in maps of level 79 to 81 and stood above maximum Life most of the time. The engine pays 7.7 a minute. Until rules v3.31 maps paid none.",
+      "pricing_constraints": {
+        "interaction_mode": "remnant_pickup"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, GrantedEffects 9056 and GrantedEffectStatSets 8938",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "life_remnants_gain_per_globe",
+          "life_remnants_chance_to_spawn_orb_on_killing_enemy_%"
+        ]
+      },
+      "verification_questions": [
+        "Do map modifiers that lower recovery also lower Remnants?",
+        "Does a build with little area damage pick up as many?"
+      ],
+      "parts": {
+        "map_collection": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "Full Remnants for each second of clearing and walking, never more than one for four kills. Steps that the limit of 1.5 times maximum Life cuts are left out.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=Pw9Zjlr-624",
+              "conditions": "107.5 s: 30 full steps, 20 cut"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=0SWaii7fbiI",
+              "conditions": "108.8 s: 51 full steps, 2 cut"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=fFMQ1w1KqRU",
+              "conditions": "101.5 s: 25 full steps, 12 cut"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=i_rAtOEB9oQ",
+              "conditions": "88 s, Spark from range, level 79: 34 full steps"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=DY6XmoLwKAU",
+              "conditions": "116 s, Exsanguinate, level 80: 30 full steps, 31 cut"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=J2k6n5cBCyY",
+              "conditions": "103.5 s, Hexblast, level 80, the player of the second film: 34 full steps"
+            }
+          ]
+        }
+      },
+      "coverage": {
+        "priority": 2,
+        "next": "Count an ordinary map without Delirium.",
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "Both map loops pay it, at most one for four kills and less on maps with less recovery.",
+            "test": "tests/test_combat_mechanics.py::test_life_remnants_heal_in_maps_only_with_a_proven_rate",
+            "patch": "poe2_1.0"
+          }
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "https://www.youtube.com/watch?v=Pw9Zjlr-624",
+          "https://www.youtube.com/watch?v=0SWaii7fbiI",
+          "https://www.youtube.com/watch?v=fFMQ1w1KqRU",
+          "https://www.youtube.com/watch?v=i_rAtOEB9oQ",
+          "https://www.youtube.com/watch?v=DY6XmoLwKAU",
+          "https://www.youtube.com/watch?v=J2k6n5cBCyY"
+        ],
+        "checked_by": "two auditors, the second counted two new players and one again under the same text",
+        "refutation": "The second auditor recounted 30 s of one film: the same Life values, but one Remnant there is about 562 Life, so its 51 steps are 35. All five players give a low end of 0.24. The lower rate stays, because two of the films are Delirium maps and none is a map without added monsters.",
+        "score_effect": "60 Blood Mage builds: median 0.0, mean +0.6, largest +4.7, none loses more than 0.2.",
+        "overturned_by": "A player who clears an ordinary map with fewer than 0.128 full steps a second.",
+        "rate": {
+          "value": 0.128,
+          "unit": "Remnants per second of a map",
+          "basis": "low end of the 90% interval over the first three players"
+        }
       }
     },
     {
@@ -4856,7 +4980,7 @@
         "kind": "state",
         "name": "curse aura coverage"
       },
-      "summary": "Socketed curses reserve Spirit and apply in an aura. Sustained curse coverage depends on target movement and curse limits.",
+      "summary": "Blasphemy puts its curses on enemies within 4.1 metres of the player at gem level 20, more with area supports, at 41% less effect. The curse ends when the enemy leaves. Five ranged players, most with a wider aura, had it on the boss for 81% to 100% of the time. The engine pays the whole fight.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -4871,10 +4995,11 @@
         "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
       },
       "verification_questions": [
-        "Measure onset and expiry while crossing the aura edge with one or two curses. Does a manual curse supersede the aura at the limit? Include an immune control."
+        "What share do melee players reach? One had 22 of 22 seconds, one 3 of 16.",
+        "What share does an aura without area supports reach for a ranged player?"
       ],
       "coverage": {
-        "priority": 1,
+        "priority": 3,
         "systems": {
           "trainer": {
             "state": "partial",
@@ -4902,7 +5027,34 @@
             "note": "Melee aura display is limited to Elemental Weakness and does not identify all active curse links."
           }
         },
-        "next": "Measure curse entry, exit and priority at the curse limit. Confirm imported weapon swaps after bundling."
+        "next": "Count two more melee players and a second time the ranged ones.",
+        "parked": {
+          "effect": "Estimated 0.3 points too much at a share of 0.84, 0.8 at 0.62 and 1.5 in the worst case. The comfort bonus for a curse without a button is a choice of the score and stays.",
+          "measured_on": "Nine of the 240 leading builds use Blasphemy, 24 December 2026.",
+          "returns_when": "More builds in a top 20 use it, now that a curse cast by hand counts for less"
+        }
+      },
+      "parts": {
+        "ranged_uptime": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of the time in which the boss can be damaged, for an aura of 5 metres or more. Low end 0.84 over five players: 15 of 15, 13 of 13, 64 of 74, 19 of 19 and 21 of 26 seconds.",
+          "evidence": [],
+          "next": "A second auditor, and players without area supports."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293",
+          "https://poe2db.tw/us/Blasphemy"
+        ],
+        "checked_by": "one auditor",
+        "refutation": "Not tried yet.",
+        "score_effect": "Estimated, 0.3 to 0.8 points.",
+        "overturned_by": "Ranged players whose curse is on for clearly less than 0.84."
       }
     },
     {
@@ -14894,7 +15046,8 @@
       "evidence": {
         "source": "Films of patch 1.0, one frame every half second",
         "patch": "poe2_1.0",
-        "url": "https://www.youtube.com/watch?v=FacRUnQ_XSM"
+        "url": "https://www.youtube.com/watch?v=FacRUnQ_XSM",
+        "validation": "Two auditors counted the curse icon on the boss bar of six players every half second under one text. Shares 0.45 to 0.98."
       },
       "verification_questions": [
         "Do a curse zone (Doedre's Undoing) and an ordinary timed curse give the same share?"
@@ -15048,6 +15201,62 @@
         "refutation": "Not tried yet.",
         "score_effect": "Not measured. By arithmetic up to 43% more damage in a fight of 50 s for a build that only hits, 9% in one of 10 s.",
         "overturned_by": "A boss that shows the icon while its store does not grow by 2% per second."
+      }
+    },
+    {
+      "id": "pin_and_pacify",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "item",
+        "name": "Screamcatcher"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Pinned and Pacified enemies"
+      },
+      "summary": "An enemy that the wearer of Screamcatcher Pins deals no damage for 3 seconds. The staff does not Pin by itself, that takes Bushwhack boots, a support or Touch of the Grave.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client build 27491293: Pin lasts 3 s for every rarity, afterwards the threshold is 6 times as high for 13 s",
+        "url": "https://poe2db.tw/us/Pin",
+        "patch": "poe2_1.0",
+        "stat_ids": []
+      },
+      "verification_questions": [
+        "Does a Pinned enemy of a player without the staff still attack?"
+      ],
+      "parts": {
+        "rare_uptime": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of the attacks of a rare monster that fall away after the first hit. One auditor proposes 0.20 from two players, and nothing for normal and magic monsters.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=Pw9Zjlr-624",
+              "conditions": "Normal 13 of 27, magic 10 of 17 and rare 4 of 6 named monsters were Pinned before they died"
+            }
+          ],
+          "next": "A second auditor."
+        }
+      },
+      "coverage": {
+        "priority": 3,
+        "next": "A second auditor.",
+        "systems": {
+          "engine": {
+            "state": "missing",
+            "note": "Not simulated. Life Remnants in maps matter more for the same players."
+          }
+        },
+        "parked": {
+          "effect": "None on the saved builds, because none has the staff and a source of Pin.",
+          "measured_on": "368 leading and popular builds, 24 December 2026.",
+          "returns_when": "A build with Screamcatcher and a source of Pin enters a list"
+        }
       }
     }
   ]

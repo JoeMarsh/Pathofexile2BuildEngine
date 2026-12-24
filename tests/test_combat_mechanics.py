@@ -90,11 +90,36 @@ def test_a_blood_mage_gets_no_life_from_remnants_without_a_verified_rule(monkeyp
                     hit_chance=100, effective_dps=300_000, mana=1000, mana_unreserved=1000, mana_regen=200,
                     life_cost=60, recovery_flasks={}, **hits)  # pays 180 Life a second and has no flask
     fight = lambda mage: simulate_boss_encounter(stats, "ladder_xesht", runs=20, seed=5, has_life_remnants=mage)
-    plain = fight(False)
-    assert fight(True) == plain
     real = combat_mechanics.training_verified
-    monkeypatch.setattr(combat_mechanics, "training_verified", lambda rule: rule == "life_remnants_collection" or real(rule))
-    assert fight(True) != plain, "a verified rule reaches the fight"
+    monkeypatch.setattr(combat_mechanics, "training_verified", lambda rule: rule != "life_remnants_collection" and real(rule))
+    assert fight(True) == fight(False)
+    monkeypatch.setattr(combat_mechanics, "training_verified", real)
+    assert fight(True) != fight(False), "a verified rule reaches the fight"
+
+
+def test_life_remnants_heal_in_maps_only_with_a_proven_rate(monkeypatch):
+    from dataclasses import replace
+
+    from poe2_engine import official_credit, sim
+    from poe2_engine.pob_runtime import BuildStats
+    mage = replace(BuildStats.from_dict({}), allocated_asc_notables=["Sanguimancy"])
+    monkeypatch.setattr(official_credit, "allowed", lambda *_: False)
+    assert sim._life_remnants_picked_up(mage) == 0
+    monkeypatch.setattr(official_credit, "allowed", lambda *_: True)
+    monkeypatch.setattr(official_credit, "cautious_rate", lambda rule: 0.1)
+    assert sim._life_remnants_picked_up(mage) == 0.1
+    assert sim._life_remnants_picked_up(replace(mage, chaos_immune=True)) == sim._life_remnants_picked_up(BuildStats.from_dict({})) == 0
+    heal = lambda life, seconds, kills: sim._with_life_remnants(life, 2000, 0.1, seconds, kills, 1.0)
+    assert heal(1000, 10, 100) == 1410 and heal(1000, 10, 2) == 1205, "one Remnant for four kills at most"
+    assert heal(2900, 10, 100) == 3000 and heal(3100, 10, 100) == 3100, "limit of 1.5 times maximum Life"
+    assert sim._with_life_remnants(1000, 2000, 0.1, 10, 100, 0.5) == 1205, "a map with less recovery"
+
+
+def test_life_above_the_maximum_does_not_replace_the_stop_for_the_shield():
+    from poe2_engine.sim import _pools_run_low
+    assert _pools_run_low(0, 5400, 2600, 2600)
+    assert _pools_run_low(0, 5400, 3900, 2600), "banked Life kept the player running without a shield"
+    assert not _pools_run_low(3000, 5400, 2600, 2600)
 
 
 def test_mana_remnants_need_prior_ailment_and_critical_hit():

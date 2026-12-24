@@ -26,8 +26,8 @@ from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.30"
-ENCOUNTER_RULES_VERSION = "v3.30"
+SIM_VERSION = "v3.31"
+ENCOUNTER_RULES_VERSION = "v3.31"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -58,6 +58,38 @@ def _recover_life(stats, life, maximum, net_gain, leech=0.):
         return min(1.5 * maximum, ordinary + extra)
     extra = min(leech, target - ordinary)
     return min(1.5 * maximum, ordinary + extra * stats.life_leech_full_factor)
+
+
+LIFE_REMNANT = 410.0  # Life of one Remnant at skill level 20. A hit leaves one at most every 3 seconds, a kill 25% of the time.
+LIFE_REMNANT_ON_KILL = 0.25
+
+
+def _life_remnants_picked_up(stats) -> float:
+    """Remnants that a Blood Mage picks up for each second of a map, or 0 while no film count is proven."""
+    from .official_credit import allowed, cautious_rate
+
+    rule = "life_remnants_in_maps"
+    if (getattr(stats, "chaos_immune", False) or "Sanguimancy" not in (stats.allocated_asc_notables or ())
+            or not allowed(rule, "map_collection")):
+        return 0.0
+    return cautious_rate(rule)
+
+
+def _with_life_remnants(life: float, maximum: float, rate: float, seconds: float, kills: float, recovery: float) -> float:
+    """Remnants heal up to 1.5 times maximum Life, and there are never more of them than kills leave behind.
+
+    `recovery` is the map's own factor. No film shows whether it lowers a Remnant, so it does here.
+    """
+    return min(max(1.5 * maximum, life), life + LIFE_REMNANT * recovery * min(rate * seconds, LIFE_REMNANT_ON_KILL * kills))
+
+
+def _pools_run_low(es: float, max_es: float, life: float, max_life: float) -> bool:
+    """Shield and Life together are under 45% of full.
+
+    Life above the maximum does not count: with it a player who banks Life never stopped for the shield, ran on without
+    one and died more often than without the recovery.
+    """
+    return es + min(max_life, max(0.0, life)) < 0.45 * (max_es + max_life)
 
 
 LEECH_DAMAGE_LIMIT = 40_000.0  # "Hits that deal more than 40,000 total damage are treated as though they only dealt 40,000 damage"
@@ -2152,9 +2184,8 @@ def simulate_boss_encounter(
     use_rng = random.Random(f"uses-{seed}") if uses else None
     life_remnant_gain = 0.0
     if has_life_remnants and not chaos_immune and stats.hit_chance > 0 and training_verified("life_remnants_collection"):
-        # Client values at level 20: a hit leaves one at most every 3 seconds, worth 410 Life. The rule holds the share that
-        # players pick up, dodges included.
-        life_remnant_gain = 410.0 / 3.0 * cautious_rate("life_remnants_collection") * dt
+        # The rule holds the share of the possible ones, one every 3 seconds, that players pick up, dodges included.
+        life_remnant_gain = LIFE_REMNANT / 3.0 * cautious_rate("life_remnants_collection") * dt
 
     kills = 0
     first_attempt_kills = 0
@@ -3421,6 +3452,7 @@ def _simulate_interleaved_waystone_route(
     armour_ele_pct = max(0.0, float(getattr(stats, "armour_applies_to_ele_pct", 0.0) or 0.0))
     min_ele_res = min(stats.fire_res, stats.cold_res, stats.lightning_res)
     chaos_immune = bool(getattr(stats, "chaos_immune", False))
+    remnants_ps = _life_remnants_picked_up(stats)
     eternal_life = bool(getattr(stats, "eternal_life", False))
     eternal_youth = bool(
         getattr(stats, "eternal_youth", False)
@@ -3864,6 +3896,8 @@ def _simulate_interleaved_waystone_route(
                     if pack_payment:
                         life_gain = max(1.0 - life, life_gain - max(0.0, life_need - pack_payment.life))
                     life = _recover_life(stats, life, max_life, life_gain, stats.life_leech_rate * duration * player_rec_mult)
+                    if remnants_ps:
+                        life = _with_life_remnants(life, max_life, remnants_ps, duration, enemy_count, player_rec_mult)
                     if not stats.no_life_flask_recovery:
                         charge_gain = sum(int(g["count"]) * FLASK_CHARGES.get(g["rarity"], 0.5) for g in groups)
                         life_flask_charges = min(lf.capacity, life_flask_charges + lf.gain * charge_gain + lf.regen * duration)
@@ -4738,6 +4772,7 @@ def simulate_map_run(
     armour_ele_pct = max(0.0, float(getattr(stats, "armour_applies_to_ele_pct", 0.0) or 0.0))
     min_ele_res = min(stats.fire_res, stats.cold_res, stats.lightning_res)
     chaos_immune = bool(getattr(stats, "chaos_immune", False))
+    remnants_ps = _life_remnants_picked_up(stats)
     eternal_life = bool(getattr(stats, "eternal_life", False))
     eternal_youth = bool(
         getattr(stats, "eternal_youth", False)
@@ -5088,7 +5123,7 @@ def simulate_map_run(
         def _needs_rest() -> bool:
             """Wait for the shield only when shield and life together run low. Filmed players run on with an empty shield."""
             return (es_recharge_map_ps > 0.0 and es < max_es and max_es >= max_life * 0.8
-                    and es + (life if life > 0.0 else 0.0) < 0.45 * (max_es + max_life))
+                    and _pools_run_low(es, max_es, life, max_life))
 
         def _give_up() -> float:
             """A build that needs longer for one pack or rare than it has for the boss fails the map there."""
@@ -5330,6 +5365,8 @@ def simulate_map_run(
                     + life_recharge_map_ps * rech_win_step
                 ) * sc_rec
                 life = max(1., _recover_life(stats, life, max_life, life_gain - extra_spend, life_leech * sc_rec))
+                if remnants_ps:
+                    life = _with_life_remnants(life, max_life, remnants_ps, dt_step, mobs, sc_rec)
                 if not stats.no_life_flask_recovery:
                     if life_flask_charges < lf.capacity or life_charge_loss:
                         life_flask_charges = min(lf.capacity, life_flask_charges + lf.gain * mobs * flask_gain + lf.regen * dt_step)
