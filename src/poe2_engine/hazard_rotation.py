@@ -14,6 +14,7 @@ THROWS = 0.9  # Throws per second of all trap skills together, from the slowest 
 # While it is unknown, the extra traps earn nothing on a lone boss.
 SPACING: float | None = None
 DETECTION = 1.6  # Metres at which an enemy sets off a trap, client constant TrapBaseDetectionRadius.
+BURN = 4.0  # Seconds an Ignite or a Poison lasts when the calculator does not say, the shorter base duration.
 BOSS_BODY = 0.0  # Metres from the middle of a boss to its edge. Not in our client data, so it gives nothing.
 
 
@@ -41,12 +42,51 @@ def _events(w, throws, pack, room=None):
     return throws * (1 + repeats)
 
 
-def pack_hazard_stats(st, main, pack=True):
+def boss_share(gd, w):
+    """Share of the throws that hit a lone boss. Traps miss it when it walks on, other hazards are not counted."""
+    from .official_credit import cautious_rate
+
+    skill = gd.gems_by_name.get(w.gem_name)
+    return cautious_rate(IN_TURN) if skill and {"trap", "hazard"} <= set(skill.tags) else 1.0
+
+
+def missed_burns(gd, main, witnesses, effective_dps):
+    """Damage per second that a lone boss is spared because half the throws miss it, apart from the main trap's hits.
+
+    A burn or poison goes on until it ends, so it pauses only when every throw of that time has missed. Traps inside
+    a wrapper in the listed damage miss like the main one.
+    """
+    def paused(w, share):
+        lasts = max(w.ignite_duration if w.ignite_dps else 0, w.poison_duration if w.poison_dps else 0) or BURN
+        return (1 - share) ** max(1.0, _rate(w) * lasts)
+
+    def hits(w):
+        return w.average_damage * _events(w, _listed(w), False)
+
+    lost, share = 0.0, boss_share(gd, main)
+    if share < 1:
+        lost += max(0.0, main.own_dps - hits(main)) * paused(main, share)
+    rest = effective_dps - sum(w.own_dps for w in witnesses if w.included_in_full_dps)
+    for w in witnesses:
+        if w.index == main.index or not w.included_in_full_dps or (share := boss_share(gd, w)) >= 1:
+            continue
+        # The calculator lists a wrapper without damage of its own, so what nothing else explains is that of its traps.
+        traps = w.nested_hazards if w.is_meta else [w]
+        listed = max(0.0, rest) if w.is_meta else w.own_dps
+        if not traps or listed <= 0:
+            continue
+        rest = 0.0 if w.is_meta else rest
+        direct = min(listed, sum(map(hits, traps)))
+        lost += direct * (1 - share) + (listed - direct) * max(paused(n, share) for n in traps)
+    return lost
+
+
+def pack_hazard_stats(st, main, pack=True, share=1.0):
     """Remove primary hits that come too late for a pack or exceed the trap limit, preserving DoTs and other groups.
 
-    Of the traps of one throw, which land far apart, only those count that hit the same enemy.
+    Of the traps of one throw, which land far apart, only those count that hit the same enemy. `share` of them hit.
     """
-    return _without(st, main, _events(main, _listed(main), False) - traps_on_boss(main) * _events(
+    return _without(st, main, _events(main, _listed(main), False) - share * traps_on_boss(main) * _events(
         main, _rate(main), pack, _room(main)))
 
 
@@ -154,7 +194,7 @@ def traps_in_turn(gd, main, ev, one_button):
     kept = min(1.0, max(0.0, room / waiting)) if main.trap_limit and waiting > 0 else 1.0
     repeats = _events(main, _rate(main), False) - _rate(main)
     share = cautious_rate(IN_TURN)
-    hits = traps_on_boss(main) * (_rate(main) + repeats * kept)
+    hits = share * traps_on_boss(main) * (_rate(main) + repeats * kept)
     return (_without(st, main, _events(main, _listed(main), False) - hits), plan,
             [(main, hits), *((w, n * share * traps_on_boss(w)) for w, n in plan)])
 
@@ -168,7 +208,7 @@ def paid_in_turn(gd, main, ev, one_button):
         return None
     st, plan, events = turn
     dps = st.effective_dps + sum(w.average_damage * n for w, n in events[1:])
-    if dps <= pack_hazard_stats(ev.stats, main, False).effective_dps:
+    if dps <= pack_hazard_stats(ev.stats, main, False, boss_share(gd, main)).effective_dps:
         return None
     return _with_costs(st, dps, plan), "in turn " + ", ".join(f"{w.gem_name} {n:.3f}/s" for w, n in plan)
 
@@ -204,13 +244,14 @@ def paid_hazards(gd, main, grant, ev, evaluate, one_button, *, pack=False):
 
     # Throwing a second trap is the claim of several_traps_in_turn, on a lone boss. Without that rule, and on a pack,
     # only the main trap is thrown: the others deal no damage, fire no darts and leave no Impales.
+    share = 1.0 if pack else boss_share(gd, main)
     st, actions, events = (None if pack else traps_in_turn(gd, main, ev, one_button)) or (
-        pack_hazard_stats(ev.stats, main, pack), [],
-        [(main, traps_on_boss(main) * _events(main, _rate(main), pack, _room(main)))])
+        pack_hazard_stats(ev.stats, main, pack, share), [],
+        [(main, share * traps_on_boss(main) * _events(main, _rate(main), pack, _room(main)))])
     # Whether a rearmed hazard fires the triggered skill again is a claim of its own.
     rearmed = allowed("dart_traps_on_hazards", "rearm", actor=grant.gem_name, action=main.gem_name,
                       source="hazard_rotation")
-    rate = sum(n for _, n in events) if rearmed else _rate(main) + sum(n for _, n in events[1:])
+    rate = sum(n for _, n in events) if rearmed else share * _rate(main) + sum(n for _, n in events[1:])
     observed = evaluate({"hazardTriggersPerSecond": rate}, None)
     darts = _compatible(observed, grant.gem_name)
     if not observed.ok or len(darts) != 1 or not 0 < darts[0].trigger_rate <= rate + 1e-6:

@@ -31,7 +31,7 @@ def trap(name, **kw):
                                   average_damage=1000, mana_cost=20, weapon_set=1, hit_chance=100), **kw})
 
 
-MAIN = trap("Freezing Trap", index=1, included_in_full_dps=True)
+MAIN = trap("Freezing Trap", index=1, own_dps=250, included_in_full_dps=True)
 FIRE = trap("Fire Trap", average_damage=2000)
 
 
@@ -47,20 +47,20 @@ def price(gd, ev, **kw):
 
 def test_second_trap_earns_its_hits_and_costs(gd, rule):
     paid, note = price(gd, case(MAIN, FIRE))
-    assert paid.effective_dps == pytest.approx(250 + 0.25 * 0.5 * 2000)
+    assert paid.effective_dps == pytest.approx(0.25 * 0.5 * (1000 + 2000)), "half the throws of both hit the boss"
     assert paid.effective_mana_drain_per_sec() == pytest.approx((0.25 + 0.25) * 20)
     assert "Fire Trap" in note
 
 
-def test_closed_rule_changes_nothing(gd, monkeypatch):
+def test_closed_rule_pays_the_main_trap_alone(gd, monkeypatch):
     ev = case(MAIN, FIRE)
     monkeypatch.setattr("poe2_engine.official_credit.allowed", lambda name, *_, **__: name != RULE)
-    assert price(gd, ev) == (ev.stats, "")
+    assert price(gd, ev) == (replace(ev.stats, effective_dps=125), "")
 
 
 def test_the_registry_opens_it_at_half_a_hit_per_throw(gd):
     paid, note = price(gd, case(MAIN, FIRE))
-    assert paid.effective_dps == pytest.approx(250 + 0.25 * 0.5 * 2000) and "Fire Trap" in note
+    assert paid.effective_dps == pytest.approx(0.25 * 0.5 * (1000 + 2000)) and "Fire Trap" in note
 
 
 @pytest.mark.parametrize("groups,stats,kw", [
@@ -75,7 +75,7 @@ def test_the_registry_opens_it_at_half_a_hit_per_throw(gd):
 ])
 def test_missing_prerequisite_earns_nothing(gd, rule, groups, stats, kw):
     ev = case(*groups, **stats)
-    assert price(gd, ev, **kw) == (ev.stats, "")
+    assert price(gd, ev, **kw) == (ev.stats if "pack" in kw else replace(ev.stats, effective_dps=125), "")
 
 
 def test_no_trap_is_paid_twice(gd, rule):
@@ -86,7 +86,7 @@ def test_no_trap_is_paid_twice(gd, rule):
     weaver = trap("Weaver's Trap", is_meta=True, average_damage=0, nested_hazards=[FIRE])
     for groups in ([counted], [counted, FIRE], [counted, weaver], [replace(weaver, included_in_full_dps=True), FIRE]):
         ev = case(MAIN, *groups)
-        assert price(gd, ev) == (ev.stats, "")
+        assert price(gd, ev) == (replace(ev.stats, effective_dps=125), "")
     assert price(gd, case(MAIN, weaver, FIRE))[0].effective_dps == single
 
 
@@ -126,10 +126,10 @@ def test_the_trap_limit_is_shared(gd, rule, limit):
     ev = case(main, other, speed=0.5, effectiveDPS=1000, totalDPS=1000)
     st, plan, events = traps_in_turn(gd, main, ev, False)
     kept = (limit - WAIT * 0.75) / (0.75 * 12)
-    assert st.effective_dps == pytest.approx(1000 - 1000 * 0.5 * (1 - kept)), "the second trap pushes out traps of the first"
-    assert [n for _, n in events] == [pytest.approx(0.5 * (1 + kept)), pytest.approx(0.25 * 0.5)], "one hit for each second trap"
+    assert st.effective_dps == pytest.approx(1000 * 0.5 * 0.5 * (1 + kept)), "the second trap pushes out traps of the first"
+    assert [n for _, n in events] == [pytest.approx(0.5 * 0.5 * (1 + kept)), pytest.approx(0.25 * 0.5)], "one hit for each second trap"
     free, _, _ = traps_in_turn(gd, replace(main, trap_limit=12), ev, False)
-    assert free.effective_dps == 1000
+    assert free.effective_dps == 500
 
 
 def test_one_trap_of_a_throw_counts_and_all_take_a_place(gd, rule):
@@ -139,7 +139,7 @@ def test_one_trap_of_a_throw_counts_and_all_take_a_place(gd, rule):
     three = replace(FIRE, trap_batch=3, speed=0.75, hazard_rearm_chance=100, hazard_rearm_time=8)
     many, plan3, events3 = traps_in_turn(gd, main, ev(three), False)
     assert [n for _, n in plan3] == [n for _, n in plan] and events3[1][1] == events[1][1]
-    assert many.effective_dps < one.effective_dps == 1000
+    assert many.effective_dps < one.effective_dps == 1000 - 0.5 * 2 * 0.25 * 1000
 
 
 def test_traps_of_one_throw_count_by_radius_and_spacing(gd, rule, monkeypatch):
@@ -154,8 +154,29 @@ def test_traps_of_one_throw_count_by_radius_and_spacing(gd, rule, monkeypatch):
     assert events[1][1] == pytest.approx(plan[0][1] * 0.5 * 3), "three hits for one throw and one cost"
 
 
+def test_a_burn_goes_on_when_the_next_throw_misses(gd, rule):
+    burning = replace(MAIN, own_dps=1250, ignite_dps=1000, ignite_duration=8)
+    paid, _ = price(gd, case(burning, effectiveDPS=1250))
+    assert paid.effective_dps == pytest.approx(125 + 1000 * (1 - 0.5 ** 2)), "two throws in the eight seconds"
+    # A burn that ends before the next throw is due pays like a hit.
+    paid, _ = price(gd, case(replace(burning, ignite_duration=2), effectiveDPS=1250))
+    assert paid.effective_dps == pytest.approx(1250 / 2)
+    assert price(gd, case(burning, effectiveDPS=1250), pack=True)[0].effective_dps == 1250, "a pack stands in the trap"
+
+
+def test_traps_in_the_listed_damage_miss_as_well(gd, rule):
+    other = 0.25 * 2000 + 300  # hits of the Fire Trap and its Ignite, for which the wrapper names no duration
+    weaver = trap("Weaver's Trap", is_meta=True, average_damage=0, nested_hazards=[FIRE], included_in_full_dps=True)
+    own = replace(FIRE, own_dps=other, included_in_full_dps=True)
+    for group in (weaver, own):
+        paid, _ = price(gd, case(MAIN, group, effectiveDPS=250 + other))
+        assert paid.effective_dps == pytest.approx((250 + other) / 2)
+    minion = trap("Raging Spirits", own_dps=other, included_in_full_dps=True)
+    assert price(gd, case(MAIN, minion, effectiveDPS=250 + other))[0].effective_dps == pytest.approx(125 + other)
+
+
 def test_dart_traps_use_the_same_throws(gd, rule):
-    dart = GroupWitness(3, "", "Dart Traps", own_dps=40, trigger_rate=0.375, hit_chance=100)
+    dart = GroupWitness(3, "", "Dart Traps", own_dps=40, trigger_rate=0.25, hit_chance=100)
     asked = []
 
     def probe(config, _):
@@ -163,8 +184,8 @@ def test_dart_traps_use_the_same_throws(gd, rule):
         return case(MAIN, FIRE, dart)
     ev = case(MAIN, FIRE, dart)
     paid, note = triggered_stats(gd, gd.gems_by_name["Freezing Trap"], ev, probe)
-    assert asked == [pytest.approx(0.25 + 0.25 * 0.5)], "only a trap that is set off fires darts"
-    assert paid.effective_dps == pytest.approx(250 + 250 + 40), "the second trap is paid once"
+    assert asked == [pytest.approx((0.25 + 0.25) * 0.5)], "only a trap that is set off fires darts"
+    assert paid.effective_dps == pytest.approx(125 + 250 + 40), "the second trap is paid once"
 
 
 @pytest.mark.parametrize("groups,stats,pack,is_open", [
@@ -183,14 +204,14 @@ def test_dart_traps_do_not_open_a_way_around_the_rule(gd, rule, monkeypatch, gro
     if not is_open:
         monkeypatch.setattr("poe2_engine.official_credit.allowed", lambda name, *_, **__: name != RULE)
     asked = []
-    dart = GroupWitness(3, "", "Dart Traps", own_dps=40, trigger_rate=0.2, hit_chance=100,
+    dart = GroupWitness(3, "", "Dart Traps", own_dps=40, trigger_rate=0.1, hit_chance=100,
                         spectral_hit_multiplier=1, average_damage=1, impale_extractions_per_hit=1)
     groups = [replace(g, stored_impale_damage=500, impale_source_weight=1, impale_applications_per_hit=1) for g in groups]
     ev = case(MAIN, *groups, dart, **stats)
     paid, note = triggered_stats(
         gd, gd.gems_by_name["Freezing Trap"], ev, lambda config, _: asked.append(config) or ev, pack=pack)
-    assert asked == [{"hazardTriggersPerSecond": 0.25}]
-    assert paid.effective_dps == pytest.approx(250 + 40)
+    assert asked == [{"hazardTriggersPerSecond": 0.25 if pack else 0.125}]
+    assert paid.effective_dps == pytest.approx((250 if pack else 125) + 40)
     assert paid.effective_mana_drain_per_sec() == pytest.approx(0.25 * 20)
     assert "Fire Trap" not in note
 

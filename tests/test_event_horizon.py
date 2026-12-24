@@ -12,12 +12,12 @@ def lost():
     worker, data = PoBWorker(), load_game_data(auto_extract=False)
     witch = next(k for k, c in data.classes.items() if c.name == "Witch")
 
-    def price(skill, anointed=True):
+    def price(skill, anointed=True, links=()):
         result = worker.evaluate_spec(dict(
             classId=witch, ascendancyId=0, level=90, nodes=[], mainSocketGroup=1, config={},
             items=[dict(slot="Amulet", raw=AMULET)] if anointed else [],
             customMods="", skills=[dict(enabled=True, includeInFullDPS=True,
-                                        gems=[dict(name=skill, level=20, quality=0, count=1)])]))
+                                        gems=[dict(name=n, level=20, quality=0, count=1) for n in (skill, *links)])]))
         assert result.ok, result.error
         return result.stats
 
@@ -37,3 +37,9 @@ def test_every_use_of_a_chaos_skill_costs_life_and_energy_shield(lost):
                                        ("Dark Effigy", "the Totem attacks, not the player")])
 def test_other_skills_lose_nothing(lost, skill, why):
     assert lost(skill).es_lost_pct_on_use == 0, why
+
+
+@pytest.mark.parametrize("curse,share", [("Despair", 3), ("Elemental Weakness", 0)])
+def test_a_curse_with_toads_costs_what_the_curse_costs(lost, curse, share):
+    """The player uses the Curse. The Chaos explosion of a toad is triggered."""
+    assert lost(curse, links=["Doedre's Undoing"]).es_lost_pct_on_use == share

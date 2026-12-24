@@ -11151,7 +11151,7 @@
         "kind": "state",
         "name": "One player throwing them in turn"
       },
-      "summary": "Every trap skill has its own cooldown and stored uses, so a player can throw several of them in turn at a lone boss. The throws share the player's time, mana and one trap limit, which the calculator supplies. The engine keeps the throws of the main trap and fits other traps of the build in between, at most 0.9 throws a second together, and counts half a hit for each throw. Extra traps of one throw, the second hit of a second trap that rearms and second traps against packs earn nothing.",
+      "summary": "Every trap skill has its own cooldown and stored uses, so a player can throw several of them in turn at a lone boss. The throws share the player's time, mana and one trap limit, which the calculator supplies. The engine keeps the throws of the main trap and fits other traps of the build in between, at most 0.9 throws a second together. Half of all throws hit, those of the main trap too. An Ignite or Poison goes on through a miss. Extra traps of one throw, the second hit of a second trap that rearms and second traps against packs earn nothing.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -11215,7 +11215,7 @@
         "boss_hits": {
           "kind": "frequency",
           "state": "supported",
-          "scope": "Traps thrown at a lone boss that hit it once, rearmed ones not counted, half of them.",
+          "scope": "Traps thrown at a lone boss that hit it, main trap and others, half of them.",
           "evidence": [
             {
               "namespace": "observation",
@@ -11244,9 +11244,30 @@
               "patch": "poe2_1.0",
               "source": "https://www.youtube.com/watch?v=N0u30qGxu-g",
               "conditions": "Second auditor, this film and https://www.youtube.com/watch?v=cll27uP15aM together, only throws without other damage around them: 12 of 20 hit within 0.8 s, 16 of 20 within 1.3 s"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=OlPTnWOs61w",
+              "conditions": "Shrapnel Trap as main skill, Arbiter of Divinity: 26 of 40 throws raise the Impale number by the step of the trap within 2 s"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=N0u30qGxu-g",
+              "conditions": "The same count, three bosses: 19 of 30. Random moments reach 0.47"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=nnCVVi0Ka4A",
+              "conditions": "The same count, Arbiter of Divinity: 9 of 18. Random moments reach 0.30"
             }
           ],
-          "control": "tests/test_traps_in_turn.py::test_second_trap_earns_its_hits_and_costs",
+          "control": "tests/test_traps_in_turn.py::test_a_burn_goes_on_when_the_next_throw_misses",
           "next": "Thirty throws on a 1.0.1 film, counted by the Impale number."
         },
         "traps_of_one_throw": {
@@ -11276,23 +11297,24 @@
       },
       "validation": {
         "level": "good",
-        "checked": "2026-12-23",
+        "checked": "2026-12-24",
         "patch": "poe2_1.0",
         "sources": [
           "Client build 27491293, cooldown and stored uses of the trap skills",
           "https://www.youtube.com/watch?v=nnCVVi0Ka4A 0:35.90 to 0:39.10",
           "https://www.youtube.com/watch?v=cll27uP15aM 48:16.40 to 48:39.50",
           "https://www.youtube.com/watch?v=N0u30qGxu-g 0:26.40 to 0:33.80 and 0:39.00 to 0:45.30",
-          "https://www.youtube.com/watch?v=nHMdO_w_k7k, at least 25 throws in 22.7 s"
+          "https://www.youtube.com/watch?v=nHMdO_w_k7k, at least 25 throws in 22.7 s",
+          "https://www.youtube.com/watch?v=OlPTnWOs61w"
         ],
         "checked_by": "Two auditors, the second one with own frame counts of three players, one of them new, 23 December 2026. The second one had seen the counts of the first in the code. The integrator read both patches.",
-        "refutation": "Looked for a shared cooldown and found none. Shifted the throw times at random: a damage step follows 59 to 75% of them, against 70 to 76% of the real throws, so the count of 42 of 59 proves little and its rate of 0.6 does not stand. The count by the Impale number, 25 of 39, has no such problem but was not repeated by the second auditor. Throws in quiet stretches hit 16 of 20 times within 1.3 seconds. Found three ways past the first patch (wrong weapon, a trap inside Weaver's Trap, packs) and a way past the cap on throws, all closed.",
-        "score_effect": "11 saved Infiltrators, same seeds. Dart Traps no longer pay the other traps in full: the best Shrapnel Trap falls from 35.6 to 31.4 in endgame hardcore and from 30.7 to 29.2 in endgame. The open rule then moves a build by at most 1.4 points, measured at 0.6 hits.",
+        "refutation": "Looked for a shared cooldown and found none. Shifted the throw times at random: a damage step follows 59 to 75% of them, against 70 to 76% of the real throws, so the count of 42 of 59 proves little and its rate of 0.6 does not stand. The count by the Impale number, 25 of 39, has no such problem but was not repeated by the second auditor. Throws in quiet stretches hit 16 of 20 times within 1.3 seconds. Found three ways past the first patch (wrong weapon, a trap inside Weaver's Trap, packs) and a way past the cap on throws, all closed. A third auditor counted the main trap alone: 54 of 88 throws, low end 0.52 over throws and 0.46 over the three players. The full payment of the main trap did not hold. Only Shrapnel Trap was counted, a wider explosion may hit more often.",
+        "score_effect": "11 saved Infiltrators, same seeds. Dart Traps no longer pay the other traps in full: the best Shrapnel Trap falls from 35.6 to 31.4 in endgame hardcore and from 30.7 to 29.2 in endgame. The open rule then moves a build by at most 1.4 points, measured at 0.6 hits. Main traps at half their throws, 24 December 2026, 188 saved trap builds, same seeds: 116 fall, by 2.8 points in the middle. The best, Acolyte Null Trap in endgame hardcore, 59.2 to 51.2, the much played Infiltrator Shrapnel Trap 29.4 to 16.6. No trap build stands in a top 20.",
         "overturned_by": "A film in which two trap skills share a cooldown. At least 30 throws at bosses, counted by the Impale number or in quiet stretches, with a low end under 0.5. A second boss that moves with fewer than 4 hits in 10. Patch 1.0.1 (https://pathofexile2.com/community/post/24252) changes several traps in one throw, rearming, the bombs of Cluster Trap and the limit, so every number here is read again after it.",
         "rate": {
           "value": 0.5,
           "unit": "hits on a lone boss per thrown trap",
-          "basis": "25 of 39 throws counted by the Impale number, lower end of a 90% interval. 0.4 would fit a boss that keeps moving."
+          "basis": "25 of 39 throws counted by the Impale number, lower end of a 90% interval. The main traps of three players: 54 of 88, lower end 0.52. 0.4 would fit a boss that keeps moving."
         }
       }
     },
@@ -13069,7 +13091,7 @@
         "kind": "state",
         "name": "Life and Energy Shield of the player"
       },
-      "summary": "Event Horizon gives 53% increased Chaos Damage and takes 3% of maximum Life and Energy Shield whenever a Chaos Skill is used. The calculator pays the damage and ignores the loss. The engine charges it per use now, once for a whole channel and not at all for what a Totem fires.",
+      "summary": "Event Horizon gives 53% increased Chaos Damage and takes 3% of maximum Life and Energy Shield whenever a Chaos Skill is used. The calculator pays the damage and ignores the loss. The engine charges it per use now, once for a whole channel and not at all for what a Totem fires. With the toads of Doedre's Undoing the player uses the Curse, so Despair pays and Elemental Weakness does not.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -13080,7 +13102,7 @@
         "stat_ids": [
           "lose_%_of_life_and_energy_shield_when_you_use_a_chaos_skill"
         ],
-        "validation": "186 saved builds take the passive, most of them without a Chaos Skill as their main skill or with a Totem. Null Trap (Acolyte of Chayula, hardcore) falls from 60.8 to 59.5."
+        "validation": "186 saved builds take the passive, most of them without a Chaos Skill as their main skill or with a Totem. Null Trap (Acolyte of Chayula, hardcore) falls from 60.8 to 59.5. ActiveSkills 65, Elemental Weakness, carries the Cold, Fire and Lightning types and not Chaos. ActiveSkills 333, Despair, carries Chaos."
       },
       "verification_questions": [
         "Does a channelled Chaos Skill such as Soul Extraction lose 3% once, or again and again while the channel lasts?",
@@ -13094,7 +13116,7 @@
             "state": "tested",
             "patch": "poe2_1.0",
             "note": "Paid as a percent cost of Life and as a sacrifice of Energy Shield per use.",
-            "test": "tests/test_event_horizon.py::test_every_use_of_a_chaos_skill_costs_life_and_energy_shield"
+            "test": "tests/test_event_horizon.py::test_a_curse_with_toads_costs_what_the_curse_costs"
           },
           "pob2": {
             "state": "missing",

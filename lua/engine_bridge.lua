@@ -2189,6 +2189,7 @@ local function toadCurse(skill, out)
 	end
 	return {
 		curse = name, areaLimit = safeNum(limit), otherCurses = others,
+		usesChaos = not cached or cached.ActiveSkill.skillTypes[SkillType.Chaos] or false,
 		areas = safeNum(out.Speed) * interval, castRate = safeNum(cached and cached.Speed),
 		duration = safeNum(curse.Duration), delay = safeNum(curse.CurseDelay),
 		manaCost = safeNum(curse.ManaCost), lifeCost = safeNum(curse.LifeCost), esCost = safeNum(curse.ESCost),
@@ -2620,10 +2621,12 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	end
 
 	-- Event Horizon: "Lose 3% of maximum Life and Energy Shield when you use a Chaos Skill". What a Totem does is no use,
-	-- and a channel is one use, however many hits it deals.
+	-- and a channel is one use, however many hits it deals. With toads the player uses the curse, not their explosion.
 	local lostOnUse = 0
+	local usesChaos = mainSkill and mainSkill.skillTypes and mainSkill.skillTypes[SkillType.Chaos]
+	if toads then usesChaos = toads.usesChaos end
 	local useFlags = mainSkill and mainSkill.skillFlags or {}
-	if mainSkill and mainSkill.skillTypes and mainSkill.skillTypes[SkillType.Chaos] and not useFlags.totem
+	if usesChaos and not useFlags.totem
 			and not mainSkill.skillTypes[SkillType.UsedByTotem] and not mainSkill.skillTypes[SkillType.SummonsTotem] and not (mainSkill.skillTypes[SkillType.Channel] and not useFlags.channelRelease) then
 		local env, seen = build.calcsTab and build.calcsTab.mainEnv, {}
 		for id, node in pairs(build.spec and build.spec.allocNodes or {}) do seen[id] = node end

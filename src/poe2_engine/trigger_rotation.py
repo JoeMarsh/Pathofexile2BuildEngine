@@ -39,6 +39,18 @@ def _compatible(ev, name):
 
 def triggered_stats(gd, gem, ev, evaluate, *, one_button=False, pack=False, payoff_probes=()):
     """Return adjusted stats and a diagnostic on a single, witnessed main skill."""
+    st, note = _triggered(gd, gem, ev, evaluate, one_button, pack, payoff_probes)
+    main = _compatible(ev, gem.name) if ev.ok and not pack else []
+    if len(main) == 1 and _rate(main[0]) > 0 and st.effective_dps > 0:
+        from .hazard_rotation import missed_burns
+
+        lost = missed_burns(gd, main[0], ev.group_witnesses, ev.stats.effective_dps)
+        if lost > 0:
+            st = replace(st, effective_dps=max(0.0, st.effective_dps - lost))
+    return st, note
+
+
+def _triggered(gd, gem, ev, evaluate, one_button, pack, payoff_probes):
     from .official_credit import allowed
 
     st = ev.stats
@@ -74,12 +86,13 @@ def triggered_stats(gd, gem, ev, evaluate, *, one_button=False, pack=False, payo
             updated = pack_copies(st, grant, gem)
             if updated is not st:
                 return updated, f"{grant.gem_name} pack copies"
-    from .hazard_rotation import pack_hazard_stats, paid_in_turn
+    from .hazard_rotation import boss_share, pack_hazard_stats, paid_in_turn
     paid = None if pack else paid_in_turn(gd, main, ev, one_button)
     if paid:
         return paid
-    if main.hazard_rearm_time > 0:
-        return pack_hazard_stats(st, main, pack), ""
+    share = 1.0 if pack else boss_share(gd, main)
+    if share < 1 or main.hazard_rearm_time > 0 or main.trap_batch > 1:
+        return pack_hazard_stats(st, main, pack, share), ""
     return st, ""
 
 

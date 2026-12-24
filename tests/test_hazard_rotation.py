@@ -191,6 +191,6 @@ def test_rearmed_hazards_need_their_own_part_to_feed_the_triggered_skill(monkeyp
     for supported in ({"rearm"}, set()):
         monkeypatch.setattr("poe2_engine.official_credit.allowed",
                             lambda rule, part, supported=supported, **_: part in supported)
-        stats, _ = paid_hazards(None, main, proc, ev, observe, True)
+        stats, _ = paid_hazards(SimpleNamespace(gems_by_name={}), main, proc, ev, observe, True)
         assert stats.effective_dps == pytest.approx(215)
     assert seen == [2, 1]

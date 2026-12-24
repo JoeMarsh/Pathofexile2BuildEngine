@@ -57,7 +57,7 @@ def test_hazard_darts_and_extractions_are_paid_at_the_low_rate_of_their_rules(gd
     dart = GroupWitness(3, "", "Dart Traps", trigger_rate=1.5, own_dps=40, hit_chance=100, average_damage=10,
                         spectral_hit_multiplier=0.75, spectral_area_multiplier=0.25, impale_extractions_per_hit=1)
     ev = case(main, dart)
-    rates = {"dart_traps_on_hazards": 0.5, "spectral_impale_extraction": 0.2}
+    rates = {"several_traps_in_turn": 1.0, "dart_traps_on_hazards": 0.5, "spectral_impale_extraction": 0.2}
     monkeypatch.setattr("poe2_engine.official_credit.cautious_rate", rates.get)
     paid, note = paid_hazards(gd, main, dart, ev, lambda *_: ev, True)
     assert paid.effective_dps == pytest.approx(100 + 40 * 0.5 + 1.5 * 0.2 * 50) and "50% hit" in note

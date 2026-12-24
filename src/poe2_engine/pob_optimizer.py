@@ -1810,7 +1810,7 @@ def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspect
     stats, note = triggered_stats(gd, gem, ev, evaluate, pack=pack,
                                   payoff_probes=alternate_payoffs(gd, gem, ev, spec, evaluate))
     worker.evaluate_xml(xml_text)
-    if not note:
+    if not note and stats.effective_dps == ev.stats.effective_dps:
         return priced
     factor = stats.effective_dps / ev.stats.effective_dps
     stats = replace(stats, skill_flags=dict(stats.skill_flags, granted_rotation=True))
