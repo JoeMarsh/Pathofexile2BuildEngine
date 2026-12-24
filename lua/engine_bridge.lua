@@ -970,6 +970,9 @@ function ENGINE_INIT()
 		return dkjson.encode({ ok = false, error = tostring(__mainObject__.promptMsg) })
 	end
 	compoundIgnites()
+	-- As a developer copy, Path of Building saves the open build before it opens another one. That save fails for a build
+	-- that was never priced. The next build then stays unopened without an error, and the numbers are those of the old one.
+	main.disableDevAutoSave = true
 	newBuild()
 	-- Runtime shim for upstream PoB2 unmapped Cold Exposure Support stat (`support_apply_exposure_for_X_ms_on_freeze`)
 	pcall(function()
@@ -5367,8 +5370,7 @@ local function openBuildXML(xmlText, name)
 		-- Its message starts with "Error:" and ends with its version and the keys that close the window.
 		local reason = StripEscapes(tostring(__mainObject__.promptMsg or "no reason given"))
 		reason = reason:gsub("^Error:%s*", ""):gsub("%s*\nv[%d%.]+%s*\n.*$", "")
-		-- What is half loaded would break the next build, and so would saving it on the way out.
-		build.abortSave = true
+		-- What is half loaded would break the next build.
 		newBuildWithDefaults()
 		__mainObject__.promptMsg = nil
 		error("Path of Building could not open the build: " .. reason, 0)

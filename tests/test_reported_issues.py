@@ -24,6 +24,25 @@ def test_a_build_code_that_does_not_open_is_an_error():
         worker.close()
 
 
+def test_a_build_opens_after_one_that_was_never_priced(tmp_path):
+    """Path of Building tried to save the unpriced build first, failed, and left the next one unopened."""
+    worker = PoBWorker()
+    try:
+        def code(skill):
+            return worker.evaluate_spec({"classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "includeExports": True,
+                                         "skills": [{"gems": [{"name": skill, "level": 15}]}]}).pob_xml
+
+        fireball, spark = code("Fireball"), code("Spark")
+        assert worker.evaluate_xml(fireball).main_skill_name == "Fireball"
+        unpriced = tmp_path / "unpriced.lua"
+        unpriced.write_text("newBuild(); build.calcsTab.calcsOutput = nil; build.unsaved = true", encoding="utf-8")
+        assert worker._dll.luaL_loadfile(worker._L, str(unpriced).encode()) == 0
+        assert worker._dll.lua_pcall(worker._L, 0, 0, 0) == 0
+        assert worker.evaluate_xml(spark).main_skill_name == "Spark"
+    finally:
+        worker.close()
+
+
 @pytest.mark.skipif(not hasattr(os, "add_dll_directory"), reason="Windows only")
 def test_each_folder_joins_the_dll_search_path_once(monkeypatch):
     """Issue 16: every start added the folder again until Windows refused."""
