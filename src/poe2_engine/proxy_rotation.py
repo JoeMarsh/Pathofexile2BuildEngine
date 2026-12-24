@@ -422,6 +422,9 @@ def price_proxy_rotation(
                 s_eff_s = float(s_eff_fn(move_speed_mod) or 0.0)
             if s_eff_s > 0:
                 spawner_action_s = max(spawner_action_s, s_eff_s)
+    # The rate of a skill with a long cooldown is that of its cooldown. Placing it takes only the cast.
+    if spawner.cooldown_s > 0 and obj.cast_time_s and spawner_action_s >= 0.95 * spawner.cooldown_s:
+        spawner_action_s = min(spawner_action_s, obj.cast_time_s)
 
     consumer_cd_s = max(
         float(consumer.cooldown_s or 0.0),
@@ -527,11 +530,14 @@ def price_proxy_rotation(
     if mode == "shatter_burst":
         t_spawn = spawner_action_s + expand_delay_s
         t_break = hits_to_break * consumer_action_s
-        cycle_s = max(0.20, spawner_cd_s, t_spawn + t_break + swap_s)
-        total_dmg = (k_overlap * spawner_hit) + (consumer_hit * hits_to_break * consumer.hit_prob)
+        busy_s = t_spawn + t_break + swap_s
+        cycle_s = max(0.20, spawner_cd_s, busy_s)
+        # The player goes on with the breaking skill until the next object can be placed.
+        uses = hits_to_break + max(0.0, cycle_s - busy_s) * consumer_rate
+        total_dmg = (k_overlap * spawner_hit) + (consumer_hit * uses * consumer.hit_prob)
         raw_dps = total_dmg / cycle_s
-        cycle_mana = spawner_mana + hits_to_break * consumer.mana_cost
-        cycle_life = spawner_life + hits_to_break * consumer.life_cost
+        cycle_mana = spawner_mana + uses * consumer.mana_cost
+        cycle_life = spawner_life + uses * consumer.life_cost
         note = (
             f"shatter_burst: k={k_overlap}/{n_spawned} overlap (R={eff_blast_r_m:.2f}m), "
             f"{hits_to_break} hit(s) to break, cycle={cycle_s:.2f}s"

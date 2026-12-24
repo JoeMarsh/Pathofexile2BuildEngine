@@ -37,7 +37,7 @@ def test_shared_resource_budget_is_global_and_multi_role_source_counted_once():
 
 
 @pytest.mark.parametrize("claim", [
-    "shield_wall_multi_segment_shotgun", "frost_wall_multi_segment_overlap", "absent_rule",
+    "shield_wall_multi_segment_shotgun", "frost_wall_explicit_crystal_destroyer", "absent_rule",
 ])
 def test_rejected_claim_never_becomes_a_training_candidate(claim):
     row = _row("test", "offense", ("primary_damage",), (claim,))

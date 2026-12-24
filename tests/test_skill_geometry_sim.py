@@ -306,14 +306,26 @@ def test_geometry_driven_coverage_scales_by_archetype_and_aoe():
     assert 3.0 <= cov_sw <= 9.0
     assert cov_stampede > cov_strike + 2.0
 
-    # Secondary projectile count ("count" key, e.g. Ice Shot shard cone) adds real pack coverage
-    ice_shot = gd.find_gem("Ice Shot")
-    geo_ice_shot = resolve_skill_geometry("Ice Shot", eval_stats=st_base)
-    assert geo_ice_shot is not None and isinstance(geo_ice_shot.secondary, dict) and geo_ice_shot.secondary.get("count", 0) > 0
-    geo_ice_shot_no_sec = replace(geo_ice_shot, secondary=None)
-    cov_is_with = _skill_coverage_factor(ice_shot, aoe_mod=1.0, stats=st_base, geometry=geo_ice_shot)
-    cov_is_without = _skill_coverage_factor(ice_shot, aoe_mod=1.0, stats=st_base, geometry=geo_ice_shot_no_sec)
-    assert cov_is_with > cov_is_without + 0.8
+
+def test_ice_shot_reaches_what_its_shards_hit_and_no_more_is_paid_for_links():
+    """Counted on simulated packs of eight: an arrow stops at the first monster and sprays seven shards from there. That a
+    forked or chained arrow sprays again is not shown, so a link adds only the hits of the arrow itself."""
+    from poe2_engine.sim import _ice_shot_reach, _skill_coverage_factor
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    geo = resolve_skill_geometry("Ice Shot")
+    assert (geo.secondary["kind"], geo.secondary["count"], geo.secondary["radiusM"]) == ("shard_cone", 7, 4.5)
+    reach = lambda **stats: _skill_coverage_factor(None, 1.0, _base_stats(**stats), geo)
+    plain = [reach(projectile_count=float(n)) for n in (1, 2, 3, 5)]
+    assert plain == sorted(plain) and 2.3 < plain[0] < 2.9 and 3.8 < plain[2] < 4.5 and 4.6 < plain[3] < 5.4
+    assert reach(projectile_count=9.0) == plain[3], "more than five arrows are not counted"
+
+    assert plain[2] < reach(projectile_count=3.0, fork_count=1.0) < plain[2] + 0.1
+    assert plain[2] < reach(projectile_count=3.0, chain_count=1.0) < reach(projectile_count=3.0, chain_count=2.0) < 5.3
+    assert reach(projectile_count=3.0, chain_count=1.0, chained_damage=0.4) < reach(projectile_count=3.0, chain_count=1.0)
+    for links in (dict(chain=1, fork=False, pierce=0), dict(chain=0, fork=True, pierce=0), dict(chain=0, fork=False, pierce=1)):
+        assert _ice_shot_reach(3, **links, spray="each") > _ice_shot_reach(3, **links) + 1.3, "what the open question is worth"
+    assert _ice_shot_reach(5, 3, True, 3, spray="each") < 8.0
 
 
 def test_storm_wave_reach_follows_its_width_not_its_length():

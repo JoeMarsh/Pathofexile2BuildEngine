@@ -2179,38 +2179,38 @@
     {
       "id": "frost_wall_multi_segment_overlap",
       "coverage": {
-        "priority": 1,
+        "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Geometric bounds respect rule caps. Segment spacing and overlapping hits remain estimates.",
-            "test": "tests/test_mechanic_primitives.py::test_spatial_overlap_scales_with_blast_radius_and_respects_rule_cap"
+            "state": "tested",
+            "note": "One crystal of the uninfused wall for each cooldown. Ice Nova goes on between two walls, both pay their Mana.",
+            "test": "tests/test_mechanic_primitives.py::test_ice_nova_breaks_a_frost_wall_for_one_crystal",
+            "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "partial",
-            "note": "The explicit crystal destroyer rule limits overlapping credit to one. Multi-segment hit counts remain unverified."
+            "note": "Counts for a build that links both skills, and is never worth its time there."
           }
         },
-        "next": "Count the crystals of a level 20 wall on a clear 1.0 clip, then ask the project owner about a cautious number. Three for a wall the player breaks is what the film supports."
+        "next": "Nothing until a wall deals more than a nova, for example with an infusion or a unique. Then count uninfused walls of three more players."
       },
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
-        "name": "Frost Wall|Glacial Bolt|Grim Pillars",
+        "name": "Frost Wall",
         "primitive": "spawns_destructible_object"
       },
       "consumer": {
-        "kind": "tag",
-        "name": "attack|spell|area",
-        "primitive": "destroy_object_trigger"
+        "kind": "skill",
+        "name": "Ice Nova"
       },
-      "summary": "Several Ice Crystals of one Frost Wall can each damage the same enemy, both when one Hit breaks them together and when they break one after another. How many of them reach a boss is open. The engine pays one. Glacial Bolt and Grim Pillars were not seen on film.",
+      "summary": "A Frost Wall that stands at an enemy and is broken by the player's own Ice Nova damages that enemy with the explosions of its Ice Crystals. Paid is one crystal for each wall, without a Lightning Infusion. Films show two to four for most walls, nearly all of them infused.",
       "pricing_constraints": {
         "interaction_mode": "shatter_burst",
         "friendly_hit_allowed": true,
         "shatter_all_at_once": false,
         "destroy_on_single_hit": false,
-        "max_overlapping_explosions_per_target": 5,
+        "max_overlapping_explosions_per_target": 1,
         "counts_as_killing_blow": false,
         "can_receive_debuff": false,
         "requires_enemy_kill": false,
@@ -2219,7 +2219,7 @@
       },
       "evidence": {
         "source": "PoE2 1.0 game.sqlite FrostWallPlayer / GlacialBoltPlayer / GrimPillarsPlayer (segment spacing & overlap cap server-unconfirmed)",
-        "url": "https://www.youtube.com/watch?v=zK7fVJTzh6M",
+        "url": "https://www.youtube.com/watch?v=82oYB5JZKo8",
         "stat_ids": [
           "frost_wall_maximum_life",
           "wall_maximum_length",
@@ -2231,8 +2231,8 @@
         "validation": "Film of 1.0, life counter of a lone boss read frame by frame. At 1:48.2 one Ice Nova breaks the wall around the boss and the counter rises in five consecutive server ticks (2,406, 1,037, 5,638, 2,322, 6,926). One can be the nova and one a background effect, so about three carry crystals. At 1:37.2 to 1:38.0 the boss breaks a new wall and takes nine separate steps while no other skill is seen to land. Four single Hits without a wall give one step each. The official 0.3.0 and 1.0.0 notes name no limit for each enemy, only Shield Wall has one. Crystals broken in the first 0.5 seconds by anything but the player deal 80% less. Calculated from client values at level 20 with one wall every 3 seconds: Ice Nova with one crystal 1.10 to 1.21 times its damage, with three 1.6 to 2.2 times."
       },
       "verification_questions": [
-        "How many crystals does a level 20 wall have, and how far apart are they?",
-        "How many of them reach a boss when the wall stands across him?"
+        "How many crystals of a wall without a Lightning Infusion hit a boss, on films of three more players?",
+        "How many walls of a whole uncut boss fight miss the boss?"
       ],
       "parts": {
         "several_crystals": {
@@ -2245,24 +2245,83 @@
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=zK7fVJTzh6M",
               "conditions": "1:48.2, five consecutive ticks from one Ice Nova into the wall; 1:37.2 to 1:38.0, nine steps from one wall broken by the boss; controls without a wall give one step"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=82oYB5JZKo8",
+              "conditions": "Two auditors, seven and eight walls broken by the player's Ice Nova at a lone boss, 13.6 to 66 s: two to four crystals each"
             }
           ],
           "next": "None."
         },
         "crystals_on_boss": {
           "kind": "frequency",
-          "state": "unresolved",
-          "scope": "Crystals of one wall that reach a lone boss.",
+          "state": "supported",
+          "scope": "One crystal for each wall that stands at a lone boss and is broken by the player's own Ice Nova.",
           "evidence": [
             {
               "kind": "observed",
               "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=82oYB5JZKo8",
+              "conditions": "Eight walls, 3.0 crystals on average, two of the walls without an infusion gave three each"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=voWAYHeEiBk",
+              "conditions": "Seven walls between 767 and 1217 s, 1.4 crystals on average, the lowest player. Snap is in use as well"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=fh05QsbK-lo",
+              "conditions": "Five walls between 5 and 31 s, three to four crystals. A nova without a wall gives one step"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=zK7fVJTzh6M",
-              "conditions": "1:48.2, about three ticks can only come from crystals"
+              "conditions": "48.7 and 108.2 s, two and three crystals"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=oo476ied6g0",
+              "conditions": "1.2, 20.1 and 30.5 s, two, one and three crystals"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=jpkoqq_CtxU",
+              "conditions": "117.5 and 145.5 s, four and two crystals. At 132.8 s the nova did not break the wall and nothing counted"
             }
-          ],
-          "next": "Count the crystals in a clear 1.0 clip of a wall that unfolds without a boss."
+          ]
         }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, ActiveSkills 59, GrantedEffectStatSets 48 and 49",
+          "https://www.youtube.com/watch?v=82oYB5JZKo8",
+          "https://www.youtube.com/watch?v=voWAYHeEiBk",
+          "https://www.youtube.com/watch?v=fh05QsbK-lo",
+          "https://www.youtube.com/watch?v=zK7fVJTzh6M",
+          "https://www.youtube.com/watch?v=oo476ied6g0",
+          "https://www.youtube.com/watch?v=jpkoqq_CtxU",
+          "https://pathofexile2.com/community/post/24252"
+        ],
+        "checked_by": "Two auditors on 24 December 2026, the second one with a counting text of their own and before reading the counts of the first.",
+        "refutation": "The second auditor lowered the first one's 2.0: with a player whom the first had left out, six players give 2.4 and a low end of 1.8, all but a few walls with a Lightning Infusion. They would pay 1.5 with and 1.0 without it. Every wall that broke hit at least once. No text or client row limits the crystals for each enemy, and 1.0.1 does not name the skill.",
+        "rate": {
+          "value": 1.0,
+          "unit": "crystals for each wall",
+          "basis": "Lowest count of a broken wall. The low end of the mean is 1.8 crystals for infused walls."
+        },
+        "score_effect": "None. Four Ice Nova builds with a well linked wall: a crystal deals 0.29 to 0.42 of the Hit of a nova and the wall takes the time of one to two novas, so the pair deals 0.73 to 0.76 of the damage of Ice Nova alone, and 0.85 to 0.99 with four crystals. The search therefore does not offer the wall for damage.",
+        "overturned_by": "Broken walls at a boss that do not damage it, or a patch that limits the crystals for each enemy."
       }
     },
     {
@@ -7904,7 +7963,7 @@
         "kind": "state",
         "name": "Virulent Burst"
       },
-      "summary": "Viper Strike triggers Virulent Burst when it dashes to a further target, and on the first Hits of the next Melee Attacks after an Ambush from Stealth. Beside a boss only the Ambush can do it.",
+      "summary": "Viper Strike triggers Virulent Burst when it dashes to a target further away, a boss included, and on the first Hits of the next Melee Attacks after an Ambush from Stealth. A player who already stands beside the target gets it only from the Ambush.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -7915,11 +7974,11 @@
         "validation": "Preview pays the burst on every stab. Without it the saved leaders keep 0.94 and 0.98 of their damage. One burst is worth 0.18 to 0.30 of the Hit of the stab and 0.24 to 0.41 of its Poison. An offline count on 150 packs of the engine gives about one dash for each pack, with an assumed distance. With it one saved Pathfinder would gain 2 to 10 points and five other builds 1 or less. None of the priced builds has a source of Stealth, though nearly all players of the skill use Shroud. The burst earns nothing."
       },
       "verification_questions": [
-        "From which distance does the stab become a dash?",
-        "How many bursts for each pack does a 1.0 map film without Herald of Plague show?"
+        "How many first strikes on a new pack burst, in a 1.0 map film without Herald of Plague?",
+        "From which distance does the stab become a dash?"
       ],
       "coverage": {
-        "priority": 1,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "tested",
@@ -7932,7 +7991,26 @@
             "note": "Preview has no condition for the trigger."
           }
         },
-        "next": "Find the dash distance and a map film without Herald of Plague, then pay one burst on the opening dash behind this rule. Shroud takes about 0.6 seconds and its bursts save at most 0.2 seconds a pack, so the search does not look for it."
+        "next": "Find the dash distance and a map film without Herald of Plague, then pay one burst on the opening dash behind this rule. Shroud takes about 0.6 seconds and its bursts save at most 0.2 seconds a pack, so the search does not look for it.",
+        "parked": {
+          "effect": "Popular Assassin at most 1.6 points, the leading one-button Gemling 1.1 to 2.3. Outside the top 20 an Amazon 6 to 10 and a Pathfinder up to 24.",
+          "measured_on": "Ten saved builds under rules v3.24, 24 December 2026, burst at the top of the measured range",
+          "returns_when": "A 1.0 map film of Viper Strike without Herald of Plague turns up, or a build that dashes from pack to pack enters a top 20."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, ActiveSkills 61 and 62, GrantedEffectStatSets 290 to 292",
+          "https://poe2db.tw/us/Viper_Strike",
+          "https://www.youtube.com/watch?v=3OLZtc6Dd38"
+        ],
+        "checked_by": "One auditor on 24 December 2026. A second one waits for a usable film.",
+        "refutation": "The film shows a dash to a distant lone boss that ends in the burst, 25.1 to 25.3 s, one sample of one player. That overturned the older line that only an Ambush can do it beside a boss. No map pack is counted: Herald of Plague looks alike and most films have it.",
+        "score_effect": "The burst earns nothing. One opening burst for each pack would add at most 1.6 points to the popular Assassin and 1.1 to 2.3 to the leading one-button Gemling.",
+        "overturned_by": "Films of several players without Herald of Plague in which first strikes on a new pack burst."
       }
     },
     {
@@ -8553,6 +8631,127 @@
           ],
           "next": "Count the monsters that one ball hits at the same moment on 1.0 footage, then price the path instead of a radius."
         }
+      }
+    },
+    {
+      "id": "ice_shot_spray_at_every_hit",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Ice Shot"
+      },
+      "consumer": {
+        "kind": "support",
+        "name": "Fork|Chain I|Chain II|Chain III|Pierce I|Pierce II|Pierce III|Dominus' Grasp"
+      },
+      "summary": "An arrow of Ice Shot sprays seven ice shards at the enemy it hits. After Fork, Chain or Pierce it hits further enemies, and there it may spray again. Paid is one spray for each arrow, at its first hit.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills 116, GrantedEffectStatSets 8972 and 8973, Projectiles 1848 and 1849.",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_number_of_projectiles",
+          "projectile_spread_radius",
+          "total_projectile_spread_angle_override",
+          "number_of_projectiles_cannot_be_modified"
+        ],
+        "url": "https://poe2db.tw/us/Ice_Shot"
+      },
+      "verification_questions": [
+        "Does the film of a second player, with the links on screen, show a split arrow that sprays at a further enemy?",
+        "Do the shards themselves fork, chain or pierce with the supports of the skill?"
+      ],
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "Maps count one spray for each arrow: 2.6, 3.4, 4.2 and 5.2 of eight monsters with 1, 2, 3 and 5 arrows. A link adds the hits of the arrow alone.",
+            "test": "tests/test_skill_geometry_sim.py::test_ice_shot_reaches_what_its_shards_hit_and_no_more_is_paid_for_links",
+            "patch": "poe2_1.0"
+          },
+          "website": {
+            "state": "missing",
+            "note": "The inspector draws no shards."
+          }
+        },
+        "next": "Find a second player's film with the Fork link shown. Six of six further hits sprayed for the first player, three uses."
+      },
+      "parts": {
+        "shard_cone": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Seven shards forward from the hit, about 135 degrees wide and about 4.2 m far.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "row": "GrantedEffectStatSets 8973",
+              "stat_id": "base_number_of_projectiles",
+              "value": 7
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=ufDimZjQeCo",
+              "conditions": "383.8, 388.07, 390.2 and 434.05 s: the outermost shard flies 50 to 57 degrees off the arrow, none flies back. Tips at 4.05 to 4.65 m in one shot"
+            }
+          ]
+        },
+        "further_spray": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Sprays of the same arrow at the enemies it hits after the first.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=dmYk8Y1OpiY",
+              "conditions": "419.87, 420.57 and 420.8 s: the hit from which an arrow forks sprays. 419.94 s: a second burst 1.5 to 2 m further on, perhaps of another arrow, not counted"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=qSJedoaEn-E",
+              "conditions": "258.57 to 258.87 s: a split arrow flies about 8 m alone, its enemy loses Life and a full cone sprays at 258.80. Another flies back up and sprays at 258.78. 259.82 s: one more by count only"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=jvnODJcJ298",
+              "conditions": "2559.80 to 2559.99 s, the same player: six cones from three arrows, two of them at the ends of split arrows"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=qSJedoaEn-E",
+              "conditions": "454.05 and 454.18 s, against it: two bolts out of a Blazing Vortex reach a lone enemy without a cone. They may be copies or shards, not counted"
+            }
+          ],
+          "next": "Count split arrows of a second and a third player, away from a Blazing Vortex and with the Fork link shown."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, ActiveSkills 116 and GrantedEffectStatSets 8972 and 8973",
+          "https://poe2db.tw/us/Ice_Shot",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=ufDimZjQeCo",
+          "https://www.youtube.com/watch?v=dmYk8Y1OpiY",
+          "https://www.youtube.com/watch?v=qSJedoaEn-E",
+          "https://www.youtube.com/watch?v=jvnODJcJ298"
+        ],
+        "checked_by": "Two auditors on 24 December 2026, the second one with a counting text written before the films.",
+        "refutation": "The second auditor saw six further hits and six sprays, all of one player in three uses, two of them by count only. The gem window of that player was not read, so the split may come from another source. Two bolts without a cone stay unexplained. One player is too little for a rate, so nothing is paid.",
+        "score_effect": "Sprays at every hit would add 2 points to a Deadeye that clears with Ice Shot itself and nothing to builds that clear with Lightning Arrow, after a tuning pass, 24 December 2026.",
+        "overturned_by": "Up: forked arrows that spray at a second enemy. Down: such hits without a spray."
       }
     },
     {

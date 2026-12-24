@@ -422,6 +422,39 @@ def test_tier1_shield_wall_shatter_strictly_capped_at_one_overlap_and_mana_throt
     assert starved.realized_dps < res.realized_dps * 0.5
 
 
+def test_ice_nova_breaks_a_frost_wall_for_one_crystal():
+    reg, wall = load_verified_interactions(), _make_frost_wall_obj()
+    spawner = ProxyActor(name="Frost Wall", average_hit=100_000.0, speed=1.25, cooldown_s=3.0, mana_cost=79.0, aoe_mod=2.5)
+    nova = lambda name, hit=50_000.0: ProxyActor(name=name, average_hit=hit, own_dps=2 * hit, speed=2.0, mana_cost=40.0,
+                                                 tags=("spell", "area", "cold"))
+    paid = price_proxy_rotation(wall, spawner, nova("Ice Nova"), registry=reg)
+    assert (paid.rule_id, paid.active, paid.k_overlap) == ("frost_wall_multi_segment_overlap", True, 1), "never the whole wall"
+    # Three seconds hold one wall (0.8 s and 0.15 s to unfold) and novas for the rest, of which the first breaks it.
+    assert paid.realized_dps == pytest.approx((100_000.0 + 50_000.0 * (3.0 - 0.95) * 2.0) / 3.0, rel=1e-3)
+    assert price_proxy_rotation(wall, replace(spawner, speed=1 / 3), nova("Ice Nova"), registry=reg).realized_dps == (
+        paid.realized_dps), "its rate per second is that of the cooldown, the cast is as short as before"
+    weak = price_proxy_rotation(wall, spawner, nova("Ice Nova", 5_000.0), registry=reg)
+    assert weak.hits_to_break == 3, "a crystal has 12,714 Life"
+    # Seen on film with Ice Nova only.
+    for other in ("Comet", "Snap", "Firestorm"):
+        assert price_proxy_rotation(wall, spawner, nova(other), registry=reg).bonus_dps == 0.0, other
+
+
+def test_the_player_goes_on_attacking_until_the_next_object_can_be_placed():
+    reg, sw = load_verified_interactions(), _make_shield_wall_obj()
+    consumer = ProxyActor(name="Sunder", average_hit=90_000.0, own_dps=90_000.0, speed=1.0, mana_cost=55.0, tags=("slam",))
+    wall = lambda cooldown: ProxyActor(name="Shield Wall", average_hit=200_000.0, speed=1.2, mana_cost=92.0, aoe_mod=2.5,
+                                       cooldown_s=cooldown)
+    price = lambda cooldown, **pool: price_proxy_rotation(sw, wall(cooldown), consumer, registry=reg, **pool)
+    free, waits = price(0.0), price(5.0)
+    assert waits.cycle_seconds == pytest.approx(5.0) and free.cycle_seconds == pytest.approx(1.8733, rel=1e-3)
+    slams = 1 + 5.0 - free.cycle_seconds
+    assert waits.realized_dps == pytest.approx((200_000.0 + slams * 90_000.0) / 5.0, rel=1e-3)
+    assert consumer.own_dps < waits.realized_dps < free.realized_dps, "a longer cooldown never helps"
+    # The slams in between cost their Mana as well.
+    assert price(5.0, mana_pool=300.0, mana_regen=15.0).mana_throttle_mult < 0.6
+
+
 def test_tier1_tempest_bell_respects_300ms_cd_hit_limit_and_akos_answer():
     reg = load_verified_interactions()
     bell = _make_tempest_bell_obj()

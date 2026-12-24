@@ -26,8 +26,8 @@ from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.24"
-ENCOUNTER_RULES_VERSION = "v3.24"
+SIM_VERSION = "v3.25"
+ENCOUNTER_RULES_VERSION = "v3.25"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -1198,6 +1198,38 @@ _AROUND_REACH = ((1.2, 1.86), (1.6, 1.93), (2.0, 2.06), (2.5, 2.24), (3.2, 2.55)
                  (7.0, 5.95), (8.0, 6.97), (9.0, 7.65), (10.0, 8.0))
 
 
+# Monsters one Ice Shot takes with 1, 2, 3 and 5 arrows, counted like the bursts above. An arrow stops at the first monster
+# and sprays seven shards from there, 135 degrees wide and 4.5 m far, each of which stops at the next monster. Every
+# monster counts once. "first": an arrow that chains, forks or pierces sprays at its first hit only, all that is proven.
+# "each": it sprays at every hit (registry rule ice_shot_spray_at_every_hit). Keys are chains, forks and pierced monsters.
+_ICE_SHOT_ARROWS = (1, 2, 3, 5)
+_ICE_SHOT_PLAIN = (2.61, 3.43, 4.21, 5.16)
+_ICE_SHOT_REACH = {
+    "first": {("chain", 1): (2.82, 3.56, 4.29, 5.27), ("chain", 2): (3.48, 4.03, 5.27, 6.15), ("chain", 3): (4.0, 4.75, 6.15, 6.76),
+              ("fork", 1): (2.67, 3.5, 4.25, 5.22), ("pierce", 1): _ICE_SHOT_PLAIN, ("pierce", 2): (2.84, 3.72, 4.95, 6.4),
+              ("pierce", 3): (3.2, 4.0, 5.93, 7.5)},
+    "each": {("chain", 1): (3.87, 4.8, 6.4, 7.16), ("chain", 2): (4.21, 5.93, 7.16, 7.38), ("chain", 3): (4.71, 6.76, 7.38, 7.38),
+             ("fork", 1): (3.72, 5.27, 6.49, 7.06), ("pierce", 1): (3.2, 4.17, 5.65, 6.96), ("pierce", 2): (3.45, 4.8, 6.58, 7.62),
+             ("pierce", 3): (3.81, 5.0, 6.76, 7.87)},
+}
+
+
+def _ice_shot_reach(arrows: float, chain: int, fork: bool, pierce: int, chained: float = 1.0, forked: float = 1.0,
+                    spray: str = "first") -> float:
+    """Monsters one Ice Shot takes of a pack of eight. Several links share what is left of the pack."""
+    def at(row: tuple[float, ...]) -> float:
+        for (low, a), (high, b) in zip(zip(_ICE_SHOT_ARROWS, row), list(zip(_ICE_SHOT_ARROWS, row))[1:]):
+            if arrows <= high:
+                return a + (b - a) * max(0.0, arrows - low) / (high - low)
+        return row[-1]
+    plain = at(_ICE_SHOT_PLAIN)
+    left = 1.0
+    for link, count, share in (("chain", chain, chained), ("fork", int(fork), forked), ("pierce", pierce, 1.0)):
+        if count > 0:
+            left *= 1.0 - share * (at(_ICE_SHOT_REACH[spray][link, min(3, count)]) - plain) / (8.0 - plain)
+    return 8.0 - (8.0 - plain) * left
+
+
 def _around_reach(radius_m: float) -> float:
     """Monsters one burst around the player takes: 8 over the uses until the pack is dead, like every other burst. Counted
     on the monsters of 58 filmed 1.0 fights. The first burst takes more than that, the last ones find one or two."""
@@ -1412,6 +1444,8 @@ def _skill_coverage_factor(
             eff_r = max(1.4, rad or 2.0)
             disc_frac = min(1.0, (math.pi * eff_r * eff_r) / a_pack)
             base = 2.0 + 4.6 * (disc_frac ** 0.80)
+        elif effect == "IceShotPlayer":
+            base = _ice_shot_reach(proj, chain, fork, pierce, chained, forked)
         elif arch == "straight_projectile":
             # A bolt hits one monster. Only its explosion, more bolts, chains or a line of monsters add others.
             kind = secondary.get("kind") if isinstance(secondary, dict) else None
