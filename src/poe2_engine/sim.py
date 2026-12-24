@@ -26,8 +26,8 @@ from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.31"
-ENCOUNTER_RULES_VERSION = "v3.31"
+SIM_VERSION = "v3.32"
+ENCOUNTER_RULES_VERSION = "v3.32"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -1680,8 +1680,6 @@ def _single_skill_dodge_profile(
     stats: BuildStats,
     main_gem: GemInfo | None,
     *,
-    boss_curse_up: float = 0.0,
-    has_temp_chains: bool = False,
     execution_profile: str = "competent",
     geometry: Any | None = None,
     charge_apart: bool = False,
@@ -1775,8 +1773,7 @@ def _single_skill_dodge_profile(
         # Mobile strafing while acting only helps non-offensive-travel skills
         if not is_passive_dmg and not is_off_travel and geo_move_mult >= 0.50 and travel != "lunge":
             commit_pen = max(0.0, commit_pen - min(0.03, (geo_move_mult - 0.40) * 0.05))
-        tc_adj = (0.03 * boss_curse_up) if has_temp_chains else 0.0
-        dodge_p = max(0.50, min(0.96, base_p + ms_adj + travel_adj + tc_adj - commit_pen))
+        dodge_p = max(0.50, min(0.96, base_p + ms_adj + travel_adj - commit_pen))
         return dodge_p, dodge_pause_s
 
     is_passive_dmg = (
@@ -1824,9 +1821,8 @@ def _single_skill_dodge_profile(
         commit_pen += 0.05
     if is_pure_melee:
         commit_pen += 0.03
-    tc_adj = (0.03 * boss_curse_up) if has_temp_chains else 0.0
 
-    dodge_p = max(0.50, min(0.96, base_p + ms_adj + travel_adj + tc_adj - commit_pen))
+    dodge_p = max(0.50, min(0.96, base_p + ms_adj + travel_adj - commit_pen))
     return dodge_p, dodge_pause_s
 
 
@@ -1834,8 +1830,6 @@ def _build_telegraph_dodge_profile(
     stats: BuildStats,
     main_gem: GemInfo | None,
     *,
-    boss_curse_up: float = 0.0,
-    has_temp_chains: bool = False,
     execution_profile: str = "competent",
     geometry: Any | None = None,
     partner_geometry: Any | None = None,
@@ -1845,13 +1839,13 @@ def _build_telegraph_dodge_profile(
     for Softcore and Hardcore, modified strictly by the build's real mobility & action commitment.
     With `charge_apart` the pause holds the way only, and the caller counts the charge that a dodge interrupts."""
     main_p, main_pause = _single_skill_dodge_profile(
-        stats, main_gem, boss_curse_up=boss_curse_up, has_temp_chains=has_temp_chains,
+        stats, main_gem,
         execution_profile=execution_profile, geometry=geometry, charge_apart=charge_apart,
     )
     if partner_geometry is None or not str(getattr(partner_geometry, "archetype", "") or ""):
         return main_p, main_pause
     part_p, part_pause = _single_skill_dodge_profile(
-        stats, None, boss_curse_up=boss_curse_up, has_temp_chains=has_temp_chains,
+        stats, None,
         execution_profile=execution_profile, geometry=partner_geometry,
     )
     if stats.cannot_dodge_roll or execution_profile == "forced_mistake":
@@ -1997,7 +1991,8 @@ def simulate_boss_encounter(
         if getattr(stats, "cannot_apply_curses", False)
         else (1.0 if "blasphemy" in buffs_low else (0.88 if "hand of chayula" in buffs_low else 0.72))
     )
-    has_temp_chains_boss = boss_curse_up > 0.0 and "temporal chains" in buffs_low
+    has_temp_chains_boss = boss_curse_up > 0.0 and "temporal chains" in buffs_low and allowed(
+        "temporal_chains_slow", "share_by_hand_boss")
     has_enfeeble_boss = boss_curse_up > 0.0 and "enfeeble" in buffs_low
     boss_interval_mult = ((1.0 + 0.15 * boss_curse_up) if has_temp_chains_boss else 1.0) / mspd_m
     enfeeble_boss_dmg_mult = ((1.0 - 0.11 * boss_curse_up) if has_enfeeble_boss else 1.0) * dmg_m
@@ -2033,7 +2028,7 @@ def simulate_boss_encounter(
     # Same competent player execution across SC & HC, adjusted by build mobility & attack commitment
     has_blink = "blink" in {str(b).lower() for b in (stats.active_buffs or ())}
     slam_dodge_p, dodge_pause_s = _build_telegraph_dodge_profile(
-        working, main_gem, boss_curse_up=boss_curse_up, has_temp_chains=has_temp_chains_boss,
+        working, main_gem,
         execution_profile=execution_profile, geometry=main_geometry, partner_geometry=partner_geometry,
         charge_apart=charged,
     )
@@ -4836,9 +4831,11 @@ def simulate_map_run(
     map_curse_up = 0.0 if getattr(stats, "cannot_apply_curses", False) else (1.0 if has_blasphemy_map else (0.75 if has_hoc_map else 0.30))
     if device:
         map_curse_up *= 1 - device["curseLoss"]
+    from .official_credit import allowed
+
     pack_inc_dmg_mult = 1.0
     rare_inc_dmg_mult = 1.0
-    if "temporal chains" in buffs_low and map_curse_up > 0.0:
+    if "temporal chains" in buffs_low and map_curse_up > 0.0 and allowed("temporal_chains_slow", "share_packs"):
         pack_inc_dmg_mult *= (1.0 - 0.22 * map_curse_up)
         rare_inc_dmg_mult *= (1.0 - 0.16 * map_curse_up)
     if "enfeeble" in buffs_low and map_curse_up > 0.0:
@@ -4898,8 +4895,7 @@ def simulate_map_run(
     # Model repositioning only on the rare's follow-up heavy telegraphs.
     # No roll against the opener, fast swings, or ground damage.
     rare_dodge, rare_pause = _build_telegraph_dodge_profile(
-        rare_source, rare_gem, boss_curse_up=map_curse_up, has_temp_chains="temporal chains" in buffs_low,
-        geometry=rare_geometry,
+        rare_source, rare_gem, geometry=rare_geometry,
     )
     eff_num_packs = max(10, int(round(mp.num_packs * sc_density)))
     pack_upfront, pack_life_drain = _life_payment(stats, every_use=True)

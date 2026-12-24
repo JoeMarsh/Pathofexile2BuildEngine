@@ -420,7 +420,7 @@ def score_evaluation(
         eff_ele_max_hit *= ci_mom_strip
         eff_total_ehp *= ci_mom_strip
 
-    # Defensive Curses (Enfeeble & Temporal Chains): verified 0.0% native PoB2 credit in TotalEHP / MaxHitTaken!
+    # Enfeeble: PoB2 gives it nothing in TotalEHP or MaxHitTaken. Temporal Chains does not change the size of a hit.
     # Credit honestly scaled by delivery reliability (100% Blasphemy aura, 75% Hand of Chayula dash, 45% manual delayed cast).
     buffs_low_sc = delivery_buffs(s)
     if not getattr(s, "cannot_apply_curses", False):
@@ -434,8 +434,6 @@ def score_evaluation(
             eff_phys_max_hit *= enf_mh_mult
             eff_ele_max_hit *= enf_mh_mult
             eff_total_ehp *= (1.0 + 0.16 * def_curse_up)
-        if "temporal chains" in buffs_low_sc:
-            eff_total_ehp *= (1.0 + 0.18 * def_curse_up)
 
     if not campaign_mode:
         # Guardrail Max Hit floors: let combat sim evaluate Evasion/Block/Deflect/Freeze/Range honestly

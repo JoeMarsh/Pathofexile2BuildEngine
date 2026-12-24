@@ -115,6 +115,23 @@ def test_life_remnants_heal_in_maps_only_with_a_proven_rate(monkeypatch):
     assert sim._with_life_remnants(1000, 2000, 0.1, 10, 100, 0.5) == 1205, "a map with less recovery"
 
 
+def test_temporal_chains_earns_nothing_without_a_rule(monkeypatch):
+    from dataclasses import replace
+
+    from poe2_engine import official_credit
+    from poe2_engine.pob_runtime import BuildStats
+    from poe2_engine.sim import simulate_boss_encounter, simulate_map_run
+    plain = replace(BuildStats.from_dict({}), life=3000, life_unreserved=3000, total_ehp=20_000, speed=1, phys_max_hit=3500,
+                    fire_max_hit=3500, cold_max_hit=3500, lightning_max_hit=3500, chaos_max_hit=3500, hit_chance=100,
+                    effective_dps=300_000, mana=1000, mana_unreserved=1000, mana_regen=200, life_regen=100)
+    cursed = replace(plain, active_buffs=["Temporal Chains"])
+    fights = (lambda s: simulate_boss_encounter(s, "ladder_xesht", runs=20, seed=5), lambda s: simulate_map_run(s, seed=5))
+    assert all(fight(cursed) == fight(plain) for fight in fights)
+    real = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *a, **k: rule == "temporal_chains_slow" or real(rule, *a, **k))
+    assert all(fight(cursed) != fight(plain) for fight in fights), "the rule opens both"
+
+
 def test_life_above_the_maximum_does_not_replace_the_stop_for_the_shield():
     from poe2_engine.sim import _pools_run_low
     assert _pools_run_low(0, 5400, 2600, 2600)

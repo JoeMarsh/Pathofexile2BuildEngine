@@ -15258,6 +15258,82 @@
           "returns_when": "A build with Screamcatcher and a source of Pin enters a list"
         }
       }
+    },
+    {
+      "id": "temporal_chains_slow",
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Temporal Chains"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "Slowed enemies"
+      },
+      "summary": "Temporal Chains slows everything an enemy does, 59% at gem level 20 on normal monsters. The client cuts curses and slows by 15%, 30% and 50% on magic, rare and unique enemies. The slow does not change the size of a hit. Until its share of a fight is counted the engine pays nothing for it.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client build 27491293: GrantedEffectStatSets 51, GrantedEffectStatSetsPerLevel 1947 to 1986, Mods MonsterMagic12, MonsterMagic13, MonsterRare13, MonsterRare15, MonsterUnique11 and MonsterUnique13, KeywordPopups 97.",
+        "url": "https://poe2db.tw/us/Temporal_Chains",
+        "patch": "poe2_1.0",
+        "stat_ids": [],
+        "validation": "One auditor. No film was timed."
+      },
+      "verification_questions": [
+        "Do the cut for curses and the cut for slows both apply to Temporal Chains?",
+        "What share of a boss fight and of a pack is a defensive curse on?"
+      ],
+      "coverage": {
+        "priority": 3,
+        "next": "Time a slowed boss or rare monster on film.",
+        "systems": {
+          "engine": {
+            "state": "partial",
+            "note": "Fewer boss actions and less damage from packs are behind the gate. More effective Life and a better chance to dodge had no evidence and are gone.",
+            "test": "tests/test_combat_mechanics.py::test_temporal_chains_earns_nothing_without_a_rule"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Offered only to Toads with Despair as main skill or as a second curse with Whispers of Doom, though players use it often."
+          }
+        },
+        "parked": {
+          "effect": "Below 2 points. The removed bonus on effective Life was worth at most 1.0 raw points by hand and 2.2 with Blasphemy.",
+          "measured_on": "1 of 33 weak popular builds and none of 6,042 saved builds, 24 December 2026.",
+          "returns_when": "A leading or popular build uses it"
+        }
+      },
+      "parts": {
+        "share_by_hand_boss": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of a boss fight in which the curse is on. The 49% of manual_curse_boss_uptime are counted for damage curses only.",
+          "evidence": [],
+          "next": "Time a slowed boss."
+        },
+        "share_packs": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of the monsters in maps that are slowed before they hit.",
+          "evidence": [],
+          "next": "Settle manual_curse_pack_delivery and blasphemy_aura_exit first."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293",
+          "https://poe2db.tw/us/Temporal_Chains"
+        ],
+        "checked_by": "one auditor",
+        "refutation": "Not tried yet.",
+        "score_effect": "Not recalculated, one known build.",
+        "overturned_by": "A timed boss or rare attack that is slowed by clearly more or less than both cuts give."
+      }
     }
   ]
 }
