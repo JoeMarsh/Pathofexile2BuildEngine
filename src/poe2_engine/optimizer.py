@@ -2780,9 +2780,9 @@ def infer_earned_config(
         )
     )
     if "trinity" in equipped_names and is_ele_build and not main_has_brutality:
-        from .combat_mechanics import trinity_affinity
-        rolls = getattr(eval_stats, "element_rolls", None)
-        cfg["configResonanceCount"] = trinity_affinity(rolls) if rolls else 100
+        from .combat_mechanics import paid_affinity
+        # Without numbers yet the search assumes what most builds may count. The final price asks again.
+        cfg["configResonanceCount"] = 90 if eval_stats is None else paid_affinity(eval_stats)
 
     if mname == "twister" and not one_button and "whirling slash" in equipped_names and not main_has_brutality:
         weapon_text = ""

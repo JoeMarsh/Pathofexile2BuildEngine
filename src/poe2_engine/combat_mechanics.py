@@ -94,6 +94,20 @@ def trinity_affinity(rolls):
     return int(total)
 
 
+def paid_affinity(stats, uses_per_second=None) -> int:
+    """Affinity that Trinity may count on a boss: 90, three full steps, from one elemental hit a second.
+
+    Whatever the mix of elements, the client values keep the total at 100 or more. How much more is open.
+    """
+    from .official_credit import allowed
+
+    total = trinity_affinity(stats.element_rolls)
+    hits = (stats.speed if uses_per_second is None else uses_per_second) * stats.hit_chance / 100
+    if not total or hits < 1 or not allowed("trinity_affinity_balance", "one_element_full"):
+        return 0
+    return total if allowed("trinity_affinity_balance", "above_one_element") else min(90, total)
+
+
 FREEZE_SECONDS, FREEZE_PENALTY, FREEZE_PENALTY_SECONDS = 4.0, 5.0, 14.0
 
 

@@ -111,3 +111,23 @@ def test_rescreen_diversifies_candidates_and_keeps_each_slot_rank(setup, monkeyp
     assert result[1].witnessed_effective_dps==130
     assert log[-1]["reason"]=="selected" and log[-1]["replacing"]=="two"
     assert log[1]["reason"]=="outscored"
+
+
+@pytest.mark.parametrize("share,locked,expected", [(0.64, (), ["Hard", "Cheap"]), (0.64, ("Weak",), ["Cheap", "Weak"]), (0.97, (), None)])
+def test_late_links_are_swapped_when_mana_cannot_pay_them(monkeypatch, share, locked, expected):
+    """A late support check ranks full damage. A Tactician kept links with mana for 64% of the casts and lost 8 points."""
+    cheap = NS(id="cheap", name="Efficiency II", unlock_level=1)
+    gd = NS(support_gems_by_name={"Efficiency II": cheap}, can_support_gem=lambda *_: True)
+    report = lambda dps, mana: NS(valid=True, witnessed_effective_dps=dps, freeze_duty_cycle=NS(mana_throttle_mult=mana))
+    paid = {("Hard", "Efficiency II"): 120, ("Efficiency II", "Weak"): 110}
+    monkeypatch.setattr(sr, "verify_build_spec", lambda worker, gd, spec, gem, **_: report(
+        paid[tuple(g["name"] for g in spec["skills"][0]["gems"][1:])], 1.0))
+    spec = {"skills": [{"gems": [{"name": "Main"}, {"name": "Hard"}, {"name": "Weak"}]}]}
+    log = []
+    found = sr.repair_mana(None, gd, spec, NS(name="Main"), NS(character_level=92), report(100, share), log, locked=locked)
+    if expected is None:
+        assert found is None and not log
+        return
+    assert [g["name"] for g in found[0]["skills"][0]["gems"][1:]] == [n.replace("Cheap", "Efficiency II") for n in expected]
+    assert [g["name"] for g in spec["skills"][0]["gems"][1:]] == ["Hard", "Weak"], "the original stays as it is"
+    assert sr.repair_mana(None, gd, spec, NS(name="Main"), NS(character_level=92), report(118, share), [], locked=locked) is None

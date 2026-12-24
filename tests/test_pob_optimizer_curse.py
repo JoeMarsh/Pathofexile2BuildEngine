@@ -87,7 +87,7 @@ def test_xml_optimizer_uses_uncursed_partner_and_combo_for_both_scores(worker, g
         pack = kwargs["map_evaluation"]
         assert curse in boss.stats.active_buffs
         assert pack is not None and curse not in pack.stats.active_buffs
-        assert boss.stats.effective_dps > pack.stats.effective_dps
+        assert boss.stats.curse_by_hand and not pack.stats.curse_by_hand, "a boss is cursed for a share of the fight"
         options = kwargs["pack_clear_options"]
         assert all(curse not in option.stats.active_buffs for option in options)
         observed.append({o.mode for o in options})

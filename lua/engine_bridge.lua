@@ -539,6 +539,26 @@ local function exactAilments()
 	end
 end
 
+-- Preview keeps a curse on the boss for the whole fight. Cast by hand it is there for a share of the time (registry rule
+-- manual_curse_boss_uptime, set by ENGINE_CURSE_BY_HAND). Lower Resistances raise the damage in a straight line, so the
+-- curse at this share of its size gives the mean damage. A curse that is the attack itself stays whole.
+local DAMAGE_CURSES = { Despair = true, Vulnerability = true, ["Elemental Weakness"] = true, Flammability = true,
+	Conductivity = true, Hypothermia = true }
+local curseShare = 1
+local function isCastByHand(env, activeSkill)
+	local types = activeSkill.skillTypes
+	if curseShare >= 1 or not DAMAGE_CURSES[activeSkill.activeEffect.grantedEffect.name or ""] or types[SkillType.Aura]
+		or types[SkillType.Triggered] or (env.configInput or {}).enemyIsBoss == "None" then return false end
+	-- A curse of the other weapon set is the main skill of its own calculation, so ask for the group of the build.
+	local main = build.skillsTab.socketGroupList[tonumber(build.mainSocketGroup) or 1]
+	return not (main and activeSkill.socketGroup == main)
+end
+
+function ENGINE_CURSE_BY_HAND(share)
+	curseShare = tonumber(share) or 1
+	return '{"ok":true}'
+end
+
 -- Preview assumes that the strongest of all overlapping Ignites burns. A compounding Ignite replaces the last one even
 -- when it is weaker, so its average hit counts. A critical Ignite is priced as an ordinary one: the game text allows
 -- critical Ignites here, but 82 filmed ones show none (registry rule incinerate_ground_and_compounding).
@@ -561,7 +581,11 @@ local function compoundIgnites()
 		function calcs.buildActiveSkillModList(env, activeSkill)
 			local name = activeSkill.activeEffect.grantedEffect.name or ""
 			if not (name:match("^Spectre") or name:match("^Companion")) then
-				return buildMods(env, activeSkill)
+				buildMods(env, activeSkill)
+				if isCastByHand(env, activeSkill) then
+					activeSkill.skillModList:NewMod("CurseEffect", "MORE", (curseShare - 1) * 100, "Cast by hand")
+				end
+				return
 			end
 			local tables = env.data
 			local monster = tables.monsterDamageTable
@@ -2353,6 +2377,11 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	-- The simulator consumes linked gems as well as defensive reservations.
 	-- Groups restricted to another weapon set cannot grant either on this set.
 	local activeBuffs, blasphemyCurses = {}, {}
+	local curseByHand = false -- does the boss damage hold a curse at the share of the time it lasts?
+	local mainEnv = build.calcsTab.mainEnv
+	for _, skill in ipairs(mainEnv and mainEnv.player and mainEnv.player.activeSkillList or {}) do
+		curseByHand = curseByHand or isCastByHand(mainEnv, skill)
+	end
 	local seenBuffs = {}
 	if build.skillsTab and build.skillsTab.socketGroupList then
 		for _, grp in ipairs(build.skillsTab.socketGroupList) do
@@ -2881,6 +2910,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			forkCount = safeNum(out.ForkCountMax),
 			activeBuffs = activeBuffs,
 			blasphemyCurses = blasphemyCurses,
+			curseByHand = curseByHand,
 			elementRolls = elementRolls,
 			shockChance = safeNum(out.ShockChance),
 			igniteChance = (out.IgniteChancePerHit ~= nil) and safeNum(out.IgniteChancePerHit) or safeNum(out.IgniteChance),

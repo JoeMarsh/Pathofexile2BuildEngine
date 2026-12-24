@@ -153,6 +153,14 @@ def test_trinity_only_gains_affinity_for_the_highest_type():
     assert trinity_affinity({}) == trinity_affinity({"Fire": (0, 0)}) == 0
 
 
+def test_trinity_pays_three_steps_from_one_hit_a_second():
+    from poe2_engine.combat_mechanics import paid_affinity
+    even = {t: (1, 3) for t in ("Fire", "Cold", "Lightning")}
+    pays = lambda speed, rolls=even, hit=100.0: paid_affinity(replace(stats(), speed=speed, hit_chance=hit, element_rolls=rolls))
+    assert pays(1.0) == pays(5.0) == pays(2.0, {"Cold": (10, 20)}) == 90
+    assert pays(0.9) == pays(1.0, hit=80.0) == pays(5.0, {}) == 0
+
+
 def test_a_boss_is_not_frozen_all_the_time():
     # Preview's own Cast on Freeze formula gives about a third for a strong build.
     assert 0 == freeze_uptime(0) < freeze_uptime(10) < freeze_uptime(100) < .5
@@ -1025,7 +1033,7 @@ def test_the_price_uses_the_affinity_of_the_final_build(worker, gd, monkeypatch)
     from poe2_engine import combat_mechanics
     from poe2_engine.verifier import verify_build_spec
     counts = iter([187, 101])
-    monkeypatch.setattr(combat_mechanics, "trinity_affinity", lambda rolls: next(counts, 101))
+    monkeypatch.setattr(combat_mechanics, "paid_affinity", lambda *_: next(counts, 101))
     spec = dict(classId=2, ascendancyId=0, level=90, nodes=[], items=[STAFF], mainSocketGroup=1, activeWeaponSet=1,
                 config={"enemyIsBoss": "Pinnacle"}, skills=[group("Falling Thunder"), group("Trinity", label="Spirit (Trinity)")])
     report = verify_build_spec(worker, gd, spec, gd.find_gem("Falling Thunder"))
