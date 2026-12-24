@@ -229,6 +229,8 @@ None has a PR yet. All three are fixed with a test in the merged branch.
 | Charged Staff adds no Lightning damage. Its map in `act_int.txt` still names `ModFlag.Staff`, quarterstaves have a flag of their own since #2844 | `LightningMaxBase` of Tempest Flurry falls by 15% | `d107af711` |
 | Thunderstorm hits once in 500 seconds. The shared map of `lightning_storm_hit_prevention_duration_ms` from [#3010](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3010) has no `div = 1000` | `HitTime` 500 instead of 0.5 | `d107af711` |
 
+Patch 1.0.1 renamed the damage stat of Multitrap to `support_multithrow_damage_+%_final`. Our mapping named the old one, so the 20% less damage was lost until it was renamed too. No other mapped stat of a skill was cut off like this.
+
 ### In the bridge
 
 | Change | Why |

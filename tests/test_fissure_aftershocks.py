@@ -2,15 +2,11 @@
 
 Patch 1.0.0 gave these Aftershocks 70% less damage, patch 1.0.1 made that 40% less.
 """
-import re
-
 import pytest
 
-from poe2_engine.config import POB_SRC
+from game_patch import since_1_0_1
 from poe2_engine.pob_runtime import PoBWorker
 
-# The number in the skill data tells the patch. Any third number has to be looked up first.
-PATCHES = {("-70",): .30, ("-40",): .60}
 CHANCE = "50% Surpassing chance for Slam Skills to cause an Aftershock"
 
 
@@ -38,6 +34,5 @@ def damage(worker, skill, mods):
 def test_an_aftershock_of_a_molten_fissure_deals_70_percent_less(worker, skill, share):
     """70% less in patch 1.0.0, 40% less since patch 1.0.1."""
     if share is None:
-        data = (POB_SRC / "Data" / "Skills" / "act_str.lua").read_text(encoding="utf-8")
-        share = PATCHES[tuple(set(re.findall(r'"active_skill_aftershock_damage_\+%_final", (-?\d+)', data)))]
+        share = .60 if since_1_0_1() else .30
     assert damage(worker, skill, CHANCE) / damage(worker, skill, "") == pytest.approx(1 + .5 * share, rel=.002)

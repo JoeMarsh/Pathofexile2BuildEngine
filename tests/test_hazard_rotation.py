@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from game_patch import since_1_0_1
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.hazard_rotation import hazard_actions, pack_hazard_stats, paid_hazards, spectral_damage
 from poe2_engine.pob_runtime import BuildStats, GroupWitness, PoBWorker
@@ -124,9 +125,11 @@ def test_the_limit_removes_the_oldest_trap_of_the_main_skill(monkeypatch):
 
 
 def test_preview_knows_the_trap_limit():
+    """Five traps in patch 1.0.0, seven since patch 1.0.1."""
+    base = 7 if since_1_0_1() else 5
     weapon = lambda *lines: {"slot": "Weapon 1", "raw": "\n".join(("Rarity: Normal\nHeavy Trap", f"Implicits: {len(lines)}", *lines))}
     with closing(PoBWorker()) as worker:
-        for lines, limit in (((), 5), (("+1 to Trap Limit",), 6)):
+        for lines, limit in (((), base), (("+1 to Trap Limit",), base + 1)):
             ev = worker.evaluate_spec(dict(
                 classId=2, ascendancyId=0, level=90, nodes=[], items=[weapon(*lines)], config={}, mainSocketGroup=1,
                 skills=[{"gems": [{"name": "Freezing Trap", "level": 20}], "includeInFullDPS": True}], includeGroupWitness=True))
