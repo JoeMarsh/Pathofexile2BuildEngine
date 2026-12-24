@@ -16,7 +16,7 @@ from typing import Any
 
 import networkx as nx
 
-from . import mark_search, sim, trainer
+from . import coins, mark_search, sim, trainer
 from .archive_reprice import Rejected, reprice_entry, restore_priced_build
 from .boss_states import boss_in_presence
 from .dependency_search import alternatives, variant_trials
@@ -32,7 +32,7 @@ TILTS = (2.0, 9.0)  # Points per e-fold of survival when ranking ideas, against 
 DAMAGE = 7.0
 SCREEN_RUNS = {"boss_runs": 400, "map_runs": 280}
 SCREEN_SEED = 73_000  # Not the seed that decides, so an edit cannot win by fitting the deciding fights.
-PER_KIND = {"affix": 10, "anoint": 6, "tree": 14, "support": 8, "pack": 4}
+PER_KIND = {"affix": 10, "anoint": 6, "coin": 6, "tree": 14, "support": 8, "pack": 4}
 ANOINT = re.compile(r"Allocates ([^\n]+)")
 NUMBER = re.compile(r"\d+(?:\.\d+)?")
 FULL_PRICE = 14.0  # Seconds to keep for the last complete pricing.
@@ -205,6 +205,21 @@ def _affix_edits(worker, gd, spec, tier):
                         else:
                             trial = dict(spec, items=[dict(i, raw=changed) if i["slot"] == slot else i for i in spec["items"]])
                         yield value[new] - value.get(known[_family(old)], 0.0), "affix", f"{slot}: {old} > {new}", trial, 0.0
+
+
+def _coin_edits(worker, spec, tier):
+    """Another line on one of the two coins of an Assassin. Training puts the same few lines on every build."""
+    trials = list(coins.variants(spec["items"], 0.8 if tier.rare_tier.startswith("endgame") else 0.5))
+    if not trials:
+        return
+    lines = sorted({part for _, old, new, _ in trials for text in (old, new) for part in text.split("\n")})
+    raw = worker.score_candidate_mods(lines).get("scores") or {}
+    for tilt in TILTS:
+        value = lambda text: sum(_worth(raw[p], tilt) for p in text.split("\n") if isinstance(raw.get(p), list) and len(raw[p]) >= 6)
+        for slot, old, new, changed in trials:
+            if value(new) > 0:
+                trial = dict(spec, items=[dict(i, raw=changed) if i["slot"] == slot else i for i in spec["items"]])
+                yield value(new) - value(old), "coin", f"{slot}: {old} > {new}", trial, 0.0
 
 
 def _reach(b, stats, row):
@@ -415,7 +430,8 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
             if passes > 1:
                 worker.evaluate_spec(dict(spec, includeExports=False))  # The calls below score the loaded build.
             if family == "numbers":
-                edits = [*_affix_edits(worker, gd, spec, b.tier), *_anoint_edits(worker, gd, spec, b.tier), *_tree_edits(worker, gd, spec)]
+                edits = [*_affix_edits(worker, gd, spec, b.tier), *_anoint_edits(worker, gd, spec, b.tier),
+                         *_coin_edits(worker, spec, b.tier), *_tree_edits(worker, gd, spec)]
             else:
                 edits = [*_support_edits(worker, gd, b, spec, ev, economy, ceiling - spent, locks)]
             queue, seen = [], set()

@@ -177,7 +177,7 @@ def _fake_tuner(monkeypatch, gd, **fakes):
     for name, fake in {**dict(
             restore_priced_build=lambda *a: b, reprice_entry=lambda *a, **k: (done, None), scored_evaluation=lambda ev, *a: (ev, 1.),
             shifted=lambda *a: fight, _entry_with=lambda *a: entry(TRAP), _wither_aura=lambda *a: None, _choice_edits=lambda *a: [],
-            _affix_edits=lambda *a: [], _anoint_edits=lambda *a: [], _tree_edits=lambda *a: [], _support_edits=lambda *a: [],
+            _affix_edits=lambda *a: [], _anoint_edits=lambda *a: [], _coin_edits=lambda *a: [], _tree_edits=lambda *a: [], _support_edits=lambda *a: [],
             _spare_skills=lambda *a: []), **fakes}.items():
         monkeypatch.setattr(tune_search, name, fake)
     return tune_search.tune_entry(NS(evaluate_spec=lambda s: ev), gd, None, entry(TRAP).to_dict(), seed=1, boss_runs=1, map_runs=1)[1]["rounds"]
@@ -208,7 +208,7 @@ def test_a_build_that_misses_a_target_can_be_tuned(gd, monkeypatch, violation, t
 
 
 def test_a_tuning_try_returns_an_exact_and_never_worse_build(gd, econ, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(tune_search, "PER_KIND", {"affix": 3, "anoint": 1, "tree": 2, "support": 1})
+    monkeypatch.setattr(tune_search, "PER_KIND", {"affix": 3, "anoint": 1, "coin": 1, "tree": 2, "support": 1})
     monkeypatch.setattr(trainer, "FINALS_PROMOTION_TRIALS", {"boss": 40, "map": 28})
     monkeypatch.setattr(trainer, "TUNE_SECONDS", 32.0)
     with closing(PoBWorker()) as w:

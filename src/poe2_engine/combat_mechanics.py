@@ -365,6 +365,41 @@ def infusion_encounter(stats, cycle, multiplier, witnessed):
     return stats, multiplier, witnessed
 
 
+INFUSION_RULE, FROST_BOMB_PART = "frost_bomb_cold_pickup", "cold_infusion"
+FROST_BOMB_FUSE = 4.0  # seconds until it goes off, client
+# With these at work nobody counted what one bomb adds: they use Cold Infusions themselves, or leave them in a way that
+# was not looked at. Snap and Siphon Elements only add more. A full store means that the next cast has one to use.
+COLD_INFUSION_RIVALS = {"Powered by Verisium", "Ice Nova", "Spark", "Frost Darts", "Firestorm", "Shard of Winter",
+                        "Arohongui's Bloodmoon"}
+
+
+def frost_bomb_infusions(main_gem, supports, groups, stats):
+    """A Frost Bomb that infuses casts of the main skill on one boss: (bomb, seconds between two bombs, damage factor).
+
+    Every filmed bomb left one Cold Infusion, taken up without a step. One bomb may stand, so the next waits until it
+    went off. An echo or a passive may add more, which nobody counted. Skills that take Fire or Lightning get nothing,
+    and with Elemental Equilibrium the bomb leaves Fire instead. An Inhibitor support keeps the main skill from taking it.
+    """
+    from .official_credit import allowed, cautious_rate
+
+    main = next((g for g in groups or () if g.index == 1), None)
+    if main is None or stats.speed <= 0 or not 0 < main.own_dps < main.infused_dps or (
+            "Elemental Equilibrium" in stats.allocated_keystones) or any(
+            getattr(s, "name", s) in ("Cold Inhibitor", "Infusion Inhibitor") for s in supports or ()):
+        return None
+    if any(g.index != 1 and g.gem_name in COLD_INFUSION_RIVALS and not str(g.label or "").strip().lower().startswith(
+            ("clear", "set-2 clear")) for g in groups):
+        return None
+    bomb = next((g for g in groups if g.index != 1 and g.gem_name == "Frost Bomb" and not g.trigger_rate
+                 and min(g.cooldown, g.action_rate) > 0 and g.mana_cost <= stats.mana), None)
+    if bomb is None or not allowed(INFUSION_RULE, FROST_BOMB_PART, actor=bomb.gem_name, action=main_gem.name,
+                                   amount=1.0, unit="infusions_per_use", source="combat_mechanics"):
+        return None
+    period = 1 / bomb.action_rate + max(bomb.cooldown, FROST_BOMB_FUSE)  # as the boss cycle spaces a partner's casts
+    share = min(1.0, cautious_rate(INFUSION_RULE) / (period * stats.speed))
+    return bomb, period, 1.0 + share * (main.infused_dps / main.own_dps - 1.0)
+
+
 def seed_cycle_seconds(*, hit, threshold, threshold_pct, duration, delay, rate, action_rate, cooldown):
     """Diagnostic single seed, mean direct hits, wait for impact before replanting.
 

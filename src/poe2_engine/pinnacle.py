@@ -25,6 +25,8 @@ class Move:
     cold: int = 0
     lightning: int = 0
     chaos: int = 0
+    blood: float = 0.  # share of the damage dealt that stays as Corrupted Blood
+    sure: bool = False  # cannot be rolled, evaded or blocked
 
     @property
     def ele(self):
@@ -194,16 +196,16 @@ def _attack(level, multiplier):
     return {79: 324.19, 80: 333.78, 82: 353.67}[level] * multiplier * RARITY_DAMAGE
 
 
-def _hit(name, attack, pct, windup, *, heavy=False, convert=0., ele="fire"):
+def _hit(name, attack, pct, windup, *, heavy=False, convert=0., ele="fire", blood=0., sure=False):
     """An attack at `pct` of base damage. Converted damage gets the level's +300% like the Chasm slam."""
     raw = attack * pct / 100
-    return Move(name, "", 1, windup, 0., 2.5, phys=round(raw * (1 - convert)), heavy=heavy,
+    return Move(name, "", 1, windup, 0., 2.5, phys=round(raw * (1 - convert)), heavy=heavy, blood=blood, sure=sure,
                 **{ele: round(raw * convert * 4)})
 
 
-def _cast(name, mean, windup, ele, *, heavy=True):
+def _cast(name, mean, windup, ele, *, heavy=True, blood=0.):
     """A spell, given by the client's mean base damage at the fight's level."""
-    return Move(name, "", 1, windup, 0., 2.5, heavy=heavy, **{ele: round(mean * RARITY_DAMAGE)})
+    return Move(name, "", 1, windup, 0., 2.5, heavy=heavy, blood=blood, **{ele: round(mean * RARITY_DAMAGE)})
 
 
 # The Arbiter of Ash. Cooldowns, shared cooldowns and animation lengths are client records.
@@ -231,7 +233,7 @@ _ASH_2 = (
 
 # The other rungs. Life, damage, damage types, cooldowns, animation lengths and most contact times are client records, and
 # the life was matched against damage counters on 1.0 footage. Sevira's timing and Hask's (through Azarian) were checked too.
-_H, _S, _X, _D = _attack(79, 3.), _attack(80, 4.), _attack(79, 3.), _attack(82, 3.2)
+_H, _S, _X, _D = _attack(79, 3.), _attack(80, 3.), _attack(79, 3.), _attack(82, 3.2)
 HASK = Script("Hask, the Fallen Son (Lv 79 map boss)", 79, 1_801_770, (
     Action(2.4, 0., (_hit("Swing", _H, 100, 1.15),)),
     Action(3.6, 6., (_hit("Rubble", _H, 70, 2.04),)),
@@ -239,17 +241,20 @@ HASK = Script("Hask, the Fallen Son (Lv 79 map boss)", 79, 1_801_770, (
     Action(3.1, 10., (_hit("Double slam", _H, 225, 1.67, heavy=True),)),
     Action(2.9, 15., (_hit("Lacerate", _H, 150, 1.5), _hit("Lacerate", _H, 150, 1.5))),
 ), revives=1)
-SEVIRA = Script("Sevira, Sovereign of Silas (Lv 80)", 80, 3_603_540, (*(_sevira := (
+# Sevira as patch 1.0.1 changed her (client 27615557). Three of her attacks hurt more in the centre, by 50, 33 and 30%.
+# Where a player stands is not known, so half of that is added.
+SEVIRA = Script("Sevira, Sovereign of Silas (Lv 80)", 80, 5_405_310, (*(_sevira := (
     Action(1.6, 0., (_hit("Swing", _S, 130, .52),)),
-    Action(1.8, 12., (_hit("Delayed bite", _S, 280, 1.1, heavy=True),)),
-    Action(1.43, 12., (_hit("Two-part cleave", _S, 162, .35), _hit("Two-part cleave", _S, 162, .85))),
-    Action(3., 15., (_hit("Bat slam", _S, 162, 1.5, heavy=True),)),
+    Action(1.8, 12., (_hit("Delayed bite", _S, 280 * 1.25, 1.1, heavy=True, sure=True),)),
+    Action(1.43, 12., (_hit("Two-part cleave", _S, 162, .35), _hit("Two-part cleave", _S, 100, .85, blood=1.5))),
+    Action(3., 15., (_hit("Bat slam", _S, 162 * 1.165, 1.5, heavy=True),)),
     Action(5.7, 20., (_hit("Triple cleave", _S, 162, 2.56), _hit("Triple cleave", _S, 162, 3.18),
-                      _hit("Triple cleave, last hit", _S, 280, 4.21, heavy=True))),
-    Action(4., 30., (_cast("Drain beam", 2723, 1.5, "phys"),)),
+                      _hit("Triple cleave, last hit", _S, 200 * 1.15, 4.21, heavy=True, blood=.5))),
+    Action(4., 30., (_cast("Drain beam", 2723, 1.5, "phys", blood=.31),)),  # its weakest hit leaves half of itself
 )),
-    Action(3., 25.),  # bleeding ground, whose lingering damage is missing
-    Action(3.9, 45., (_hit("Wave dash", _S, 280, 2.2, heavy=True), _hit("Wave dash, second", _S, 280, 3.5, heavy=True))),
+    # The time of the burst is assumed. The lingering damage of the ground is missing.
+    Action(3., 25., (_cast("Bleeding ground burst", 2042 * 1.165, 1.5, "phys"),)),
+    Action(3.9, 45., (_hit("Wave dash", _S, 175, 2.2, heavy=True, blood=.75), _hit("Wave dash, second", _S, 175, 3.5, heavy=True))),
 ), _sevira, threshold=.15, downtime=21., revives=2)
 XESHT = Script("Xesht, We That Are One (Lv 79, quest version)", 79, 10_378_195, (
     Action(3.1, 8., (_cast("Fireball", 3175, 1.2, "fire"),)),

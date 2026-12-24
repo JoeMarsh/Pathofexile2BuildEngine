@@ -37,7 +37,7 @@ def _certify(monkeypatch, suite, playstyle="softcore", tier="endgame"):
 
 def test_rungs_carry_client_life_and_the_unique_damage_cut():
     scripts = [pinnacle.script(sim.BOSS_PROFILES[k].script) for k in KEYS]
-    assert [round(s.damage_to_kill() / 1e6, 1) for s in scripts] == [1.8, 6.7, 10.4, 18.0, 15.3]
+    assert [round(s.damage_to_kill() / 1e6, 1) for s in scripts] == [1.8, 10.0, 10.4, 18.0, 15.3]
     slam = pinnacle.HASK.opening[3].hits[0]
     assert slam.phys == round(324.19 * 3 * 2.25 * pinnacle.RARITY_DAMAGE)
     for s in scripts:
@@ -80,6 +80,32 @@ def test_sevira_attacks_as_often_as_on_footage():
     assert mean(len) == pytest.approx(22, abs=1.5)
     assert mean(lambda r: sum(len(a.hits) for a in r)) == pytest.approx(30, abs=2.5)
     assert mean(lambda r: sum(a.cooldown == 0 for a in r)) == pytest.approx(6, abs=4), "one fight has few swings"
+
+
+def test_corrupted_blood_takes_a_loss_of_life_once_more():
+    blood = sim._corrupted_blood
+    assert blood(1000., 2000., 300., 0., 450.) == (1000., 450.), "a hit that inflicts it does not feed on itself"
+    assert blood(1000., 2000., 300., 450., 0.) == (700., 150.)
+    assert blood(1000., 2000., 0., 450., 0.) == (1000., 450.), "Energy Shield losses do not count"
+    assert blood(1000., 2000., 0., 900., 900.)[1] == 1000., "at most half the maximum Life"
+    moves = [m for a in pinnacle.SEVIRA.opening for m in a.hits]
+    assert sorted(m.blood for m in moves if m.blood) == [.31, .5, .75, 1.5] and [m.name for m in moves if m.sure] == ["Delayed bite"]
+    assert not any(m.blood or m.sure for k in KEYS if "sevira" not in k
+                   for a in pinnacle.script(sim.BOSS_PROFILES[k].script).opening for m in a.hits)
+
+
+def test_corrupted_blood_and_the_bite_make_sevira_harder(monkeypatch):
+    stats = _make_stats(life=2600, energy_shield=0, phys_max_hit=3000, min_ele_max_hit=9000, effective_dps=150_000)
+
+    def rate():
+        return sim.simulate_boss_encounter(stats, "ladder_sevira", runs=300, seed=4, extra_portals_override=0).first_attempt_rate
+    now = rate()
+    for a in pinnacle.SEVIRA.opening + pinnacle.SEVIRA.later:
+        for m in a.hits:
+            for field, off in (("blood", 0.), ("sure", False)):
+                if getattr(m, field):
+                    monkeypatch.setitem(m.__dict__, field, off)
+    assert rate() > now + .05
 
 
 def test_a_script_reads_the_defence_of_its_own_element():

@@ -55,8 +55,10 @@ def test_damage_counts_for_the_time_the_totems_stand(rule):
 
 
 def test_every_slam_costs_mana(rule):
-    assert price(stats(1)).mana_cost == pytest.approx(100 * RATE)
-    assert price(stats(10)).mana_cost == pytest.approx(1000 * RATE)
+    """Also the slams that miss, which the share of the damage leaves out."""
+    assert price(stats(1)).mana_cost == pytest.approx(100)
+    assert price(stats(10)).mana_cost == pytest.approx(1000)
+    assert price(stats(10, placement=1.6)).mana_cost == pytest.approx(500), "only half of them stand"
 
 
 def test_an_unproven_reservation_earns_nothing(rule, gd):
@@ -145,5 +147,5 @@ def test_preview_builds(rule, gd):
     assert free.totem_reservation == dict(name=gem.name, count=4, reserved=300, duration=8, placement=pytest.approx(0.6))
     assert free.speed == hand.speed  # Preview leaves the pause out. Once it counts it, PAUSE has to go.
     assert paid.effective_dps == pytest.approx(free.effective_dps * RATE * PACE)
-    assert paid.mana_cost == pytest.approx(free.mana_cost * 4 * RATE)
+    assert paid.mana_cost == pytest.approx(free.mana_cost * 4)
     assert paid.placement_share == pytest.approx(4 * 0.6 / 8)

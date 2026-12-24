@@ -2,8 +2,8 @@
 
 Placing one costs three Endurance Charges. The keystone Ancestral Bond waives them and reserves Spirit for every
 standing totem. Only that payment is proven. Preview lists the damage of all totems for the whole fight, without the
-pause that a totem makes after every slam, and the Mana of one. The engine pays the share of a boss fight in which filmed
-totems stood, counts the pause and charges the Mana of every totem. A closed part funds no totem at all, see
+pause that a totem makes after every slam, and the Mana of one. The engine pays the share of their full damage that
+filmed totems dealt to bosses, counts the pause and charges the Mana of every slam of every totem, also of the misses. A closed part funds no totem at all, see
 `rotation_optimizer.charge_totem_capacity`. Spell Totem has its own part, because nobody has filmed it.
 """
 
@@ -42,10 +42,11 @@ def price(stats: BuildStats, placed: dict[str, Any]) -> BuildStats:
     count, duration, placement = int(placed["count"]), float(placed["duration"]), float(placed["placement"])
     # Every totem is placed again once in its duration. Without the time for that, fewer of them stand.
     busy = count * placement / duration if duration > 0 else float("inf")
-    share = min(cautious_rate(RULE), 1 / busy) if busy > 0 else 0.0
+    standing = min(1.0, 1 / busy) if busy > 0 else 0.0
+    share = min(cautious_rate(RULE), standing)
     slower = 1 / (1 + PAUSE)
     return replace(
         stats, **{k: getattr(stats, k) * share * slower for k in DAMAGE}, speed=stats.speed * slower,
-        **{k: getattr(stats, k) * count * share for k in COSTS},  # `speed` counts the slams of one standing totem
+        **{k: getattr(stats, k) * count * standing for k in COSTS},  # `speed` counts the slams of one standing totem
         running_leech={k: (leech * share * slower, seconds) for k, (leech, seconds) in stats.running_leech.items()},
         placement_share=min(1.0, busy))

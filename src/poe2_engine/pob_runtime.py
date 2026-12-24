@@ -808,6 +808,7 @@ class GroupWitness:
     infusion_element: str = ""
     infusion_base_dps: float = 0.0
     infusion_base_ignite: float = 0.0
+    infused_dps: float = 0.0  # the main skill if every cast had a Cold Infusion, only next to a Frost Bomb
     siphon_fire: float = 0.0
     mana_fuel: float = 0.0
     flammability: float = 0.0
@@ -826,6 +827,7 @@ class GroupWitness:
             infusion_element=str(d.get("infusionElement") or ""),
             infusion_base_dps=max(0.0, float(d.get("infusionBaseDps") or 0)),
             infusion_base_ignite=max(0.0, float(d.get("infusionBaseIgnite") or 0)),
+            infused_dps=max(0.0, float(d.get("infusedDps") or 0)),
             siphon_fire=max(0.0, float(d.get("siphonFire") or 0)),
             mana_fuel=max(0.0, float(d.get("manaFuel") or 0)),
             flammability=max(0.0, float(d.get("flammability") or 0)),

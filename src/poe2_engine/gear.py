@@ -4473,7 +4473,7 @@ def synthesize_gear_plan(
         elif is_cd_or_trap:
             c2_suf = f"{_clamp_int(19 * sc, 15, 20)}% increased Cooldown Recovery Rate"
         else:
-            c2_suf = f"{_clamp_int(19 * sc, 15, 20)}% of Evasion Rating also grants Elemental Damage reduction"
+            c2_suf = f"{_clamp_int(29 * sc, 25, 30)}% of Evasion Rating also grants Elemental Damage reduction"  # 1.0.1
 
         items.append({
             "slot": "Prospero's Coin 1",

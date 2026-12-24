@@ -26,8 +26,8 @@ from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.23"
-ENCOUNTER_RULES_VERSION = "v3.23"
+SIM_VERSION = "v3.24"
+ENCOUNTER_RULES_VERSION = "v3.24"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -956,6 +956,16 @@ def _apply_hit_damage(
         cur_life -= rem
         return cur_es, cur_mana, cur_life, rem
     return cur_es, cur_mana, cur_life, 0.0
+
+
+def _corrupted_blood(life: float, max_life: float, lost: float, debuff: float, inflicted: float) -> tuple[float, float]:
+    """Client keyword: a loss of Life takes the same amount once more and uses that much of the debuff up.
+
+    The debuff holds at most half the maximum Life. Damage over time and recovery above the maximum also remove it, which
+    is left out.
+    """
+    extra = min(debuff, max(0.0, lost))
+    return life - extra, min(max_life / 2, debuff - extra + inflicted)
 
 
 @lru_cache(maxsize=1024)
@@ -2024,7 +2034,8 @@ def simulate_boss_encounter(
         mob_up = max(mob_up, 0.96)
     is_passive_tick = ("totem" in mg_tags) or (
         working.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and stats.burn is None)
-    eff_cast_spd = min(0.45, max(0.2, stats.speed)) if is_passive_tick else max(0.2, stats.speed)
+    # Totems paid by reserved Spirit list the slams of one and the cost of all, see totem_placement.price.
+    eff_cast_spd = min(0.45, max(0.2, stats.speed)) if is_passive_tick and not stats.placement_share else max(0.2, stats.speed)
     casts_this_tick = eff_cast_spd * dt
     es_sacrifice_ps = stats.es_sacrifice_per_sec(eff_cast_spd)
     raw_skill_cost = stats.effective_mana_drain_per_sec(eff_cast_spd) * dt
@@ -2147,6 +2158,7 @@ def simulate_boss_encounter(
         infernal_idle_timer = 0.0
         life_flask_timer = 0.0
         mana_flask_timer = 0.0
+        corrupted = 0.0  # Corrupted Blood: life lost to a hit is lost once more while it lasts
         delayed_hits: list[tuple[float, float]] = []
         stagger_dots: list[tuple[float, float]] = []
 
@@ -2238,7 +2250,7 @@ def simulate_boss_encounter(
             nonlocal portals_left, t, life, es, mana, infernal_flame, infernal_idle_timer
             nonlocal life_flask_charges, mana_flask_charges, life_flask_timer, mana_flask_timer
             nonlocal es_recharge_delay, ghost_regen_timer, dodge_pause_timer, dead
-            nonlocal conv_cast, conv_uninterruptible, es_rest
+            nonlocal conv_cast, conv_uninterruptible, es_rest, corrupted
             nonlocal boss_hp, phase_breaks, phase_stall, pending_post_phase_scripted
             nonlocal boss_cc_timer, cc_buildup, cc_procs, cc_threshold, attempt_from, best_attempt, met_at
             if portals_left > 0:
@@ -2272,6 +2284,7 @@ def simulate_boss_encounter(
                 ghost_regen_timer = 0.0
                 conv_cast = conv_uninterruptible = es_rest = 0.0
                 dodge_pause_timer = 0.0
+                corrupted = 0.0
                 delayed_hits.clear()
                 stagger_dots.clear()
             else:
@@ -2667,6 +2680,8 @@ def simulate_boss_encounter(
                                 is_chaos=is_chaos_hit, chaos_immune=chaos_immune,
                                 chaos_not_double_es_damage=normal_chaos_es, eternal_life=eternal_life,
                             )
+                            if script:
+                                life, corrupted = _corrupted_blood(life, max_life, life_loss, corrupted, move.blood * hit_dmg)
                             if life > 0 and stagger_echo_ratio > 0.0:
                                 if stagger_is_dot and life_loss > 0.0:
                                     stagger_dots.append((t + stagger_delay_s, (life_loss * stagger_echo_ratio) / stagger_delay_s))
@@ -2692,7 +2707,7 @@ def simulate_boss_encounter(
                 if arena_due:
                     arena_hit_at = math.inf
                     move = barrage
-                if not arena_due and active_t >= dodge_ready and rng.random() < slam_dodge_p:
+                if not arena_due and active_t >= dodge_ready and rng.random() < slam_dodge_p and not (script and move.sure):
                     if has_blink:
                         dodge_ready = active_t + (stats.blink_cooldown or BLINK_COOLDOWN)
                     # Successful mechanical dodge — pays honest repositioning uptime cost
@@ -2735,6 +2750,9 @@ def simulate_boss_encounter(
                             is_chaos=is_chaos_slam, chaos_immune=chaos_immune,
                             chaos_not_double_es_damage=normal_chaos_es, eternal_life=eternal_life,
                         )
+                        if script:
+                            life, corrupted = _corrupted_blood(
+                                life, max_life, slam_life_loss, corrupted, getattr(move, "blood", 0.0) * slam_dmg)
                         if life > 0 and stagger_echo_ratio > 0.0:
                             if stagger_is_dot and slam_life_loss > 0.0:
                                 stagger_dots.append((t + stagger_delay_s, (slam_life_loss * stagger_echo_ratio) / stagger_delay_s))

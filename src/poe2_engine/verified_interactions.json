@@ -4674,7 +4674,7 @@
     },
     {
       "id": "conditional_totem_placement_budget",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
         "name": "Spell Totem|Ancestral Warrior Totem"
@@ -4683,7 +4683,7 @@
         "kind": "state",
         "name": "sustained charge or Spirit funded totem placements"
       },
-      "summary": "An Ancestral Warrior Totem costs three Endurance Charges and no Mana to place. With the keystone Ancestral Bond it costs no charge, and every standing totem reserves 75 Spirit. Once this is verified, the engine pays the totems for a careful share of the time in which filmed totems stood and reached the boss, counts the pause of half an attack time after every slam, charges Mana for the slams of every totem, and takes the placement time from what the player does otherwise. At most ten stand. Placement by charges earns nothing, because no supply of Endurance Charges is proven. Spell Totem has not been filmed.",
+      "summary": "An Ancestral Warrior Totem costs three Endurance Charges and no Mana to place. With the keystone Ancestral Bond it costs no charge, and every standing totem reserves 75 Spirit. The engine pays the totems 0.30 of their full damage, the share that filmed totems dealt to bosses, counts the pause of half an attack time after every slam, charges Mana for every slam of every totem, also for the misses, and takes the placement time from what the player does otherwise. At most ten stand. Placement by charges earns nothing, because no supply of Endurance Charges is proven. Spell Totem has not been filmed and earns nothing.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -4698,24 +4698,24 @@
           "non_modifiable_totem_limit",
           "ancestral_warrior_totem_total_use_time_%_as_idle_after_animation"
         ],
-        "validation": "Client data and three films of patch 1.0 by a Shaman and a Warbringer who pay with Spirit. Free Spirit falls by the same amount with every totem and comes back when it ends: 75 without reservation efficiency, 60 and 52 with it. The official 1.0.0 notes say that the player pays the cost of every skill that a totem uses. Preview reserves 75 for each totem as well, but lists every totem for the whole fight, leaves out the pause and shows the Mana of one totem."
+        "validation": "Client data and films of patch 1.0 by three players who pay with Spirit. Free Spirit falls by the same amount with every totem and comes back when it ends: 75 without reservation efficiency, 52 to 68 with it. The official 1.0.0 notes say that the player pays the cost of every skill that a totem uses. Life lost by the boss in windows of 1.5 seconds, as a share of the mean of the best quarter of the windows: 0.36, 0.47 and 0.54 for the three players, low end of a 90% interval 0.31, with the shield of the boss counted 0.30. A fourth player without a visible payment has 0.38. The method was written down before the count. Preview reserves 75 for each totem as well, but lists every totem for the whole fight, leaves out the pause and shows the Mana of one totem."
       },
       "verification_questions": [
-        "In which share of slam periods does a standing totem lower the life of the boss, for a third player of patch 1.0 or later?",
-        "How many slams a second does one totem make at a known attack time?"
+        "How many slams a second does one totem make at a known attack time?",
+        "Which share of its slams reaches a boss that moves, counted by slam and not by life lost?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Count slams that reach the boss for a third player, one window for each slam period. Prove a supply of Endurance Charges.",
+        "next": "Count single slams on a 1.0.1 film. Prove a supply of Endurance Charges.",
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "While the part is supported by a verified rule, the search takes Ancestral Bond for an Ancestral Warrior Totem and asks for as many totems as the Spirit pays, ten at most. Until then it proposes one to three and finds the keystone by chance only.",
+            "note": "The search takes Ancestral Bond for an Ancestral Warrior Totem and asks for as many totems as the Spirit pays, ten at most.",
             "test": "tests/test_totem_placement.py::test_the_search_asks_for_as_many_as_the_spirit_pays"
           },
           "engine": {
             "state": "partial",
-            "note": "The paid boss cycle and the verifier refuse a totem without reserved Spirit. With the rule open the price counts the standing share, the pause, the Mana of every totem and the placement time. With the rule closed neither totem earns anything, so a build that rests on one is refused.",
+            "note": "The paid boss cycle and the verifier refuse a totem without reserved Spirit. The price counts the filmed share, the pause, the Mana of every slam and the placement time. Spell Totem earns nothing, so a build that rests on it is refused.",
             "test": "tests/test_totem_placement.py::test_preview_builds"
           },
           "pob2": {
@@ -4732,8 +4732,8 @@
       "parts": {
         "reserved_spirit": {
           "kind": "frequency",
-          "state": "unresolved",
-          "scope": "Ancestral Warrior Totem with Ancestral Bond: 75 Spirit for each standing totem before reservation efficiency, no charge and no Mana for the placement, at most ten. Share of the wanted totems that stand: five boss fights 0.93, 0.99, 0.61, 0.95 and 0.90, low end of a 90% interval 0.72. Two map runs 0.79 and 0.59, low end over all seven 0.69. Standing totems do not always reach a boss that moves: half seconds in or next to which its life fell were 9 of 10 (Arbiter), 9 of 16 (Ravenlord) and 69 of 70 (The Beast). Standing times reach 0.85, 0.56 and 0.92, low end of a 90% interval 0.46, divided by the 0.90 that the boss fight already takes off. Counting only the half second itself gives 7 of 10, 5 of 16 and 56 of 70 and a share of 0.21 instead of 0.51. The count decides, so nothing is paid.",
+          "state": "supported",
+          "scope": "Ancestral Warrior Totem with Ancestral Bond: 75 Spirit for each standing totem before reservation efficiency, no charge and no Mana for the placement, at most ten. Paid 0.30 of the damage of all totems. The best quarter of the windows stands for all totems hitting, which no film proves. If some of them missed there as well, the true share is lower.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -4779,9 +4779,31 @@
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=NfFtKElxC9s",
               "conditions": "The Shaman of the first film in two maps, 0:50 to 2:15 and 2:21 to 3:48, 174 samples, nine totems at 60 Spirit"
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=6AAs8w2RAuY",
+              "conditions": "Titan, 68 Spirit for each totem, four totems. Three map bosses and the Vessel of Kulemak, 50 windows: shares 0.46, 0.62, 0.65 and 0.45."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=7QNOLjFwyEs",
+              "conditions": "Shaman, Arbiter of Divinity and Ravenlord, 16 windows of 1.5 s: shares 0.37 and 0.36."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=1dfkTZMZTN8",
+              "conditions": "Warbringer, The Beast, 39 windows of 1.5 s: share 0.47."
             }
           ],
-          "next": "Count the share of slam periods in which a standing totem lowers the boss's life, with a third player. The length of a window is fixed before the count."
+          "next": "Count single slams of one totem on a boss of a 1.0.1 film.",
+          "control": "tests/test_totem_placement.py::test_damage_counts_for_the_time_the_totems_stand"
         },
         "endurance_charges": {
           "kind": "frequency",
@@ -4816,6 +4838,28 @@
             }
           ],
           "next": "Count a boss fight with Spell Totem."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, stat set 150 and keystone_ancestral_bond",
+          "https://pathofexile2.com/community/post/683",
+          "https://www.youtube.com/watch?v=6AAs8w2RAuY",
+          "https://www.youtube.com/watch?v=7QNOLjFwyEs",
+          "https://www.youtube.com/watch?v=1dfkTZMZTN8",
+          "https://www.youtube.com/watch?v=-PvQzew1yJM"
+        ],
+        "checked_by": "Three auditors: payment, refutation of the share, and a count with a third and fourth player",
+        "refutation": "The first shares, 0.65 for standing totems and 0.51 for totems that reach the boss, were refuted. Counting windows with any loss of life was dropped as well, because one of four totems is enough for it.",
+        "score_effect": "Rules v3.24 against the closed rule: Stormweaver league start 0 and 40.7 points, Titan league start 0 and 6.2. The unproven full payment of rules v3.20 gave them 68.9 and 46.6.",
+        "overturned_by": "A count of single slams on a boss below 0.30, or a film of Ancestral Bond without the reservation.",
+        "rate": {
+          "value": 0.3,
+          "unit": "share of the full damage of all totems",
+          "basis": "life lost by the boss for each window against its best quarter, low end of a 90% interval over three players, shield counted"
         }
       }
     },
@@ -5792,7 +5836,7 @@
         "kind": "state",
         "name": "infused cast share"
       },
-      "summary": "Fixed remnant supply rates per second (Orb of Storms 0.35, Snap 0.32, Frost Bomb 0.28, Siphon Elements 0.08 to 0.32) were assigned by gem name and raised the share of casts priced on the infused stat set. No creation or pickup count was measured.",
+      "summary": "Fixed remnant supply rates per second (Orb of Storms 0.35, Snap 0.32, Frost Bomb 0.28, Siphon Elements 0.08 to 0.32) were assigned by gem name and raised the share of casts priced on the infused stat set. No creation or pickup count was measured. Two auditors counted Frost Bomb alone, see frost_bomb_cold_pickup. A bomb cannot reach 0.28 a second, and Orb of Storms and a shocking Siphon Elements leave Lightning, which none of these skills uses.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -5836,6 +5880,130 @@
           }
         },
         "next": "On one boss, how many infusion remnants per second does each supplier create and how many are collected, with and without the main spell being cast?"
+      }
+    },
+    {
+      "id": "frost_bomb_cold_pickup",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Frost Bomb"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Ice Nova|Spark"
+      },
+      "summary": "A Frost Bomb leaves one Cold Infusion when it goes off, and its caster takes it up at any distance. The next Ice Nova or Spark uses it and is priced as its Cold-Infused part. Paid at 0.69 Infusions for each bomb, one bomb at a time, with the cast time and Mana of the bomb.",
+      "pricing_constraints": {
+        "interaction_mode": "remnant_pickup"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Frost Bomb: one at a time, goes off after 4 seconds, cooldown 6 seconds, cast time 0.8 seconds. The values are the same in the 1.0.1 client.",
+        "url": "https://pathofexile2.com/community/post/683",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "infusions_have_infinite_pickup_range"
+        ],
+        "validation": "Two auditors read the buff bar of five players in 1.0 films. 36 of 36 bombs with room in the store were followed by a Cold Infusion, low end of a 90% interval 0.92. The first count alone, 8 of 8 by one player, gives the 0.69 that is paid. It stays at 0.69 because bombs of one player are not independent and players cast one about every 10 seconds, not on cooldown. Two more bombs went off with a full store and added nothing."
+      },
+      "parts": {
+        "cold_infusion": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "Cold Infusions of one Frost Bomb on one boss, for Ice Nova or Spark as the main skill. Not on packs, not with Elemental Equilibrium or an Inhibitor support, and not next to another skill that uses Cold Infusions. Snap and Siphon Elements may stand beside it: they only add Infusions, and those earn nothing.",
+          "evidence": [
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=zK7fVJTzh6M",
+              "conditions": "784 to 847 s, last boss of the film: 8 bombs, 8 Cold Infusions. The second auditor read 5 of them again."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=xsrthdRBoKU",
+              "conditions": "Second auditor, 9.8 to 232 s, last boss of Act 6, Spark: 23 bombs, 23 Cold Infusions. Three were used within 0.45 s."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=82oYB5JZKo8",
+              "conditions": "Second auditor, 7 to 72 s, last boss of Act 5, Ice Nova: 3 of 3 with room in the store, 2 more at a full store gave nothing."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=WGa4k_r8eQ4",
+              "conditions": "Second auditor, 47 to 55 s, Arbiter of Divinity: 1 bomb, 1 Cold Infusion."
+            },
+            {
+              "namespace": "observation",
+              "kind": "observed",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=82oYB5JZKo8",
+              "conditions": "Second auditor, 10 to 68 s: every Ice Nova with a Cold Infusion in store came out infused, 17 of 17, six of them read by the look of the wave. Fire, Cold and Lightning Infusions stand side by side."
+            }
+          ],
+          "control": "tests/test_audited_prices.py::test_a_frost_bomb_infuses_one_cast_of_a_cold_spender",
+          "next": "Twenty bombs on an endgame boss of a 1.0.1 film."
+        },
+        "infused_wave": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Whether the infused Ice Nova hits with the plain wave as well. It is priced as a replacement, the lower reading.",
+          "evidence": [],
+          "next": "One infused Ice Nova on a target with damage numbers: one Hit or two?"
+        }
+      },
+      "verification_questions": [
+        "One infused Ice Nova on a target with damage numbers: one Hit or two?"
+      ],
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-23",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293 and 27615557, Frost Bomb, Ice Nova and Spark",
+          "https://www.youtube.com/watch?v=zK7fVJTzh6M 784 to 847 s",
+          "https://www.youtube.com/watch?v=xsrthdRBoKU 9.8 to 232 s",
+          "https://www.youtube.com/watch?v=82oYB5JZKo8 7 to 72 s",
+          "https://www.youtube.com/watch?v=WGa4k_r8eQ4 47 to 55 s"
+        ],
+        "checked_by": "Two auditors, the second one with the task to refute it",
+        "refutation": "Tried with three more players and frame steps. Three bombs that looked like misses had been used within half a second. The limits of a full store and of other users of Cold Infusions were added. A second try asked whether another supplier can make the credit too high. Each element has a store of its own, nothing removes a Cold Infusion, and 24 of 24 casts with one in store used it, 7 of them read by look only. So a full store never costs an infused cast, and Snap and Siphon Elements no longer close the rule.",
+        "score_effect": "1.9 to 5.5 points for six Ice Nova builds that already carry the bomb, before its Mana was charged to every partner.",
+        "overturned_by": "One bomb, read frame by frame, that goes off with room in the store and brings no Cold Infusion.",
+        "rate": {
+          "value": 0.69,
+          "unit": "Cold Infusions for each Frost Bomb",
+          "basis": "8 of 8 bombs of the first player, low end of a 90% interval"
+        }
+      },
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "The boss cycle prices the infused casts, the time and the Mana of the bomb.",
+            "test": "tests/test_audited_prices.py::test_a_frost_bomb_infuses_one_cast_of_a_cold_spender",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "tested",
+            "note": "The bridge reports the infused part of Ice Nova and Spark next to a Frost Bomb.",
+            "test": "tests/test_audited_prices.py::test_preview_prices_the_infused_part_only_next_to_a_frost_bomb",
+            "patch": "poe2_1.0"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Reaches fitness through the paid boss cycle. No replay at trainer level yet."
+          }
+        },
+        "next": "Count twenty bombs on an endgame boss of a 1.0.1 film."
       }
     },
     {
@@ -10807,7 +10975,7 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "hazard_rotation.traps_in_turn pays it behind the gate. The main trap keeps its throws.",
+            "note": "hazard_rotation.traps_in_turn pays it behind the gate. Since 1.0.1 a throw spends one use, and one trap of it counts until the distance between them is known, for the main trap as well.",
             "test": "tests/test_traps_in_turn.py::test_second_trap_earns_its_hits_and_costs"
           },
           "trainer": {

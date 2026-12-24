@@ -18,12 +18,14 @@ BOSS_BODY = 0.0  # Metres from the middle of a boss to its edge. Not in our clie
 
 
 def _rate(w: GroupWitness) -> float:
-    # Preview Speed already includes the batch. CastRate is the action rate.
-    # Each trap still consumes a use, including a partial final batch.
-    rate = w.speed
-    if w.action_rate > 0 and w.trap_batch > 0:
-        rate = min(rate, w.action_rate * w.trap_batch)
+    """Throws per second. Since patch 1.0.1 a throw spends one use, however many traps it places. Speed counts traps."""
+    rate = min(w.speed, w.action_rate) if w.action_rate > 0 else w.speed
     return min(rate, 1 / w.cooldown) if w.cooldown > 0 else rate
+
+
+def _listed(w: GroupWitness) -> float:
+    """Traps per second in the listed damage."""
+    return max(_rate(w), w.speed) if w.trap_batch > 1 else _rate(w)
 
 
 def _events(w, throws, pack, room=None):
@@ -40,9 +42,17 @@ def _events(w, throws, pack, room=None):
 
 
 def pack_hazard_stats(st, main, pack=True):
-    """Remove primary hits that come too late for a pack or exceed the trap limit, preserving DoTs and other groups."""
-    rate = _rate(main)
-    return _without(st, main, _events(main, rate, False) - _events(main, rate, pack, main.trap_limit or None))
+    """Remove primary hits that come too late for a pack or exceed the trap limit, preserving DoTs and other groups.
+
+    Of the traps of one throw, which land far apart, only those count that hit the same enemy.
+    """
+    return _without(st, main, _events(main, _listed(main), False) - traps_on_boss(main) * _events(
+        main, _rate(main), pack, _room(main)))
+
+
+def _room(main):
+    """Places under the trap limit for each trap of a throw."""
+    return main.trap_limit / max(1, main.trap_batch) or None
 
 
 def _without(st, main, lost):
@@ -53,14 +63,10 @@ def _without(st, main, lost):
 
 
 def hazard_actions(gd, main, witnesses, one_button, throws=None):
-    """Fit other direct payloads into cooldown gaps, preserving each cooldown.
-
-    `throws` caps all throws per second. The result then counts throws, however many traps one throw places.
-    """
+    """Fit throws of other payloads into cooldown gaps, preserving each cooldown. `throws` caps all throws per second."""
     if one_button or main.action_rate <= 0:
         return []
-    batch_of = lambda w: 1 if throws is not None else max(1, w.trap_batch)
-    spare = max(0, 1 - _rate(main) / (main.action_rate * batch_of(main)))
+    spare = max(0, 1 - _rate(main) / main.action_rate)
     left = float("inf") if throws is None else max(0, throws - _rate(main))
     actions = []
     used = {main.gem_name}
@@ -81,13 +87,12 @@ def hazard_actions(gd, main, witnesses, one_button, throws=None):
             if (payload.gem_name in used or payload.average_damage <= 0 or payload.cooldown <= 0
                     and not payload.impale_applications_per_hit):
                 continue
-            batch = 1 if other.is_meta else batch_of(payload)
-            uses = min(_rate(payload), spare * other.action_rate * batch, left)
+            uses = min(_rate(payload), spare * other.action_rate, left)
             if uses <= 0:
                 continue
             actions.append((payload, uses))
             used.add(payload.gem_name)
-            costs.append(uses / batch / other.action_rate)
+            costs.append(uses / other.action_rate)
         spent = max(costs, default=0)
         spare -= spent
         left -= spent * other.action_rate
@@ -143,14 +148,15 @@ def traps_in_turn(gd, main, ev, one_button):
             mana -= n * w.mana_cost
     # Above the limit the oldest trap goes, no matter which skill threw it, and it still waits to rearm. Every trap of
     # a throw takes a place, whether it can hit the boss or not.
-    lying = [(main, _rate(main)), *((w, n * max(1, w.trap_batch)) for w, n in plan)]
+    lying = [(w, n * max(1, w.trap_batch)) for w, n in ((main, _rate(main)), *plan)]
     waiting = sum((_events(w, n, False) - n) * w.hazard_rearm_time for w, n in lying)
     room = main.trap_limit - WAIT * sum(n for _, n in lying)
     kept = min(1.0, max(0.0, room / waiting)) if main.trap_limit and waiting > 0 else 1.0
     repeats = _events(main, _rate(main), False) - _rate(main)
     share = cautious_rate(IN_TURN)
-    return (_without(st, main, repeats * (1 - kept)), plan,
-            [(main, _rate(main) + repeats * kept), *((w, n * share * traps_on_boss(w)) for w, n in plan)])
+    hits = traps_on_boss(main) * (_rate(main) + repeats * kept)
+    return (_without(st, main, _events(main, _listed(main), False) - hits), plan,
+            [(main, hits), *((w, n * share * traps_on_boss(w)) for w, n in plan)])
 
 
 def paid_in_turn(gd, main, ev, one_button):
@@ -200,7 +206,7 @@ def paid_hazards(gd, main, grant, ev, evaluate, one_button, *, pack=False):
     # only the main trap is thrown: the others deal no damage, fire no darts and leave no Impales.
     st, actions, events = (None if pack else traps_in_turn(gd, main, ev, one_button)) or (
         pack_hazard_stats(ev.stats, main, pack), [],
-        [(main, _events(main, _rate(main), pack, main.trap_limit or None))])
+        [(main, traps_on_boss(main) * _events(main, _rate(main), pack, _room(main)))])
     # Whether a rearmed hazard fires the triggered skill again is a claim of its own.
     rearmed = allowed("dart_traps_on_hazards", "rearm", actor=grant.gem_name, action=main.gem_name,
                       source="hazard_rotation")

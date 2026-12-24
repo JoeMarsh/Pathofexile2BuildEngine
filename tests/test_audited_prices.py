@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from poe2_engine import official_credit
 from poe2_engine.combat_mechanics import freeze_uptime, stays_frozen, trinity_affinity
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.optimizer import _default_stat_set_for_gem, resolve_stat_set_conditions_from_groups
@@ -86,6 +87,62 @@ def test_an_uninfused_part_is_not_cut_a_second_time(gd):
     assert plain == supplied == pytest.approx(1e6)
     infused = evaluate_paid_boss_cycle(gd.find_gem("Ice Nova"), [], stats(), [replace(main, stat_set=2), orb], gd)
     assert infused.realized_paid_dps < .3e6
+
+
+def test_a_frost_bomb_infuses_one_cast_of_a_cold_spender(gd, monkeypatch):
+    bomb = GroupWitness(index=2, label="Combo (Frost Bomb)", gem_name="Frost Bomb", speed=.25, action_rate=2., cooldown=4.,
+                        mana_cost=90.)
+
+    def paid(name="Ice Nova", *groups, one_button=False, supports=(), **st):
+        main = GroupWitness(index=1, label="Main", gem_name=name, speed=2., stat_set=1, own_dps=1e6,
+                            infused_dps=0. if name == "Fireball" else 3e6)
+        return evaluate_paid_boss_cycle(gd.find_gem(name), list(supports), stats(**st), [main, *groups], gd, one_button=one_button)
+
+    fed = {name: paid(name, bomb) for name in ("Ice Nova", "Spark", "Fireball")}
+    refused = {
+        "keystone": paid("Ice Nova", bomb, allocatedKeystones=["Elemental Equilibrium"]),
+        "never cast": paid("Ice Nova", replace(bomb, mana_cost=6000.)),
+        "support": paid("Ice Nova", bomb, supports=["Infusion Inhibitor"]),
+        "a supplier nobody looked at": paid("Ice Nova", bomb, GroupWitness(index=3, label="", gem_name="Powered by Verisium", speed=1.)),
+        "another user": paid("Ice Nova", bomb, GroupWitness(index=3, label="Spell", gem_name="Shard of Winter", speed=1.)),
+        "leaves Lightning": paid("Ice Nova", replace(bomb, gem_name="Orb of Storms")),
+    }
+    siphon = paid("Ice Nova", bomb, GroupWitness(index=3, label="Siphon Elements", gem_name="Siphon Elements", is_reservation=True))
+    packs_only = paid("Ice Nova", bomb, GroupWitness(index=3, label="Clear (Spark)", gem_name="Spark", speed=1.))
+    exposure = replace(bomb, label="Exposure (Frost Bomb)")
+    other, second_set = paid("Ice Nova", exposure), paid("Ice Nova", replace(bomb, weapon_set=2))
+    one_button = paid("Ice Nova", bomb, one_button=True).realized_paid_dps
+    real = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *a, **k: rule != "frost_bomb_cold_pickup" and real(rule, *a, **k))
+    closed = {name: paid(name, bomb) for name in fed}
+    for name in ("Ice Nova", "Spark"):
+        # A bomb every 4.5 seconds is one cast in nine, and 0.69 of the bombs count.
+        assert fed[name].realized_paid_dps / closed[name].realized_paid_dps == pytest.approx(1 + .69 * 2 / 9), name
+        assert fed[name].partner_mana == closed[name].partner_mana == pytest.approx(90 / 4.5), "its Mana is paid once"
+        assert fed[name].infusion_mana_per_use == 0
+    plain = closed["Ice Nova"].realized_paid_dps
+    assert fed["Fireball"].realized_paid_dps == closed["Fireball"].realized_paid_dps, "takes Fire"
+    assert {why: c.realized_paid_dps for why, c in refused.items() if c.realized_paid_dps > plain * 1.0001} == {}
+    assert siphon.realized_paid_dps == fed["Ice Nova"].realized_paid_dps, "it only adds Infusions, which earn nothing"
+    assert packs_only.realized_paid_dps == fed["Ice Nova"].realized_paid_dps, "a skill for packs is not cast at the boss"
+    assert one_button == paid("Ice Nova", bomb, one_button=True).realized_paid_dps
+    # Under another label nothing else charges the bomb, so the infused casts carry its time and Mana.
+    assert other.infusion_mana_per_use == pytest.approx(10) and other.partner_mana == 0
+    assert other.realized_paid_dps == pytest.approx(paid("Ice Nova", exposure).realized_paid_dps * (1 + .69 * 2 / 9) * .9, rel=.02)
+    assert plain < second_set.realized_paid_dps <= fed["Ice Nova"].realized_paid_dps
+
+
+def test_preview_prices_the_infused_part_only_next_to_a_frost_bomb(worker):
+    def main(name, partner, part=1):
+        skill = {"gems": [{"name": name, "level": 20, "quality": 0, "statSet": part}], "includeInFullDPS": True}
+        found = price(worker, skill, group(partner), includeGroupWitness=True).group_witnesses
+        return next(g for g in found if g.index == 1)
+
+    for name in ("Ice Nova", "Spark"):
+        fed, infused = main(name, "Frost Bomb"), main(name, "Frost Bomb", part=2)
+        assert fed.infused_dps == pytest.approx(infused.own_dps, rel=.01) and fed.infused_dps > 1.8 * fed.own_dps, name
+        assert main(name, "Orb of Storms").infused_dps == infused.infused_dps == 0, name
+    assert main("Comet", "Frost Bomb").infused_dps == 0, "takes Fire"
 
 
 def test_trinity_only_gains_affinity_for_the_highest_type():

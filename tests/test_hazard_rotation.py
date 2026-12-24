@@ -64,12 +64,23 @@ def test_meta_throws_share_one_action_but_pay_each_payload(monkeypatch):
     assert stats.effective_mana_drain_per_sec() == 11
 
 
-def test_batches_free_actions_but_do_not_create_cooldown_charges():
+def test_a_throw_spends_one_use_and_one_action_however_many_traps_it_places():
     gd = SimpleNamespace(gems_by_name={"b": SimpleNamespace(tags={"trap", "hazard"})})
     main = hazard("a", speed=2, action_rate=2, cooldown=0.5)
     b = hazard("b", speed=4, action_rate=2, cooldown=0.8, average_damage=1, trap_batch=2)
     assert not hazard_actions(gd, main, [b], False)
-    assert hazard_actions(gd, replace(main, trap_batch=2), [b], False) == [(b, 1.25)]
+    assert not hazard_actions(gd, replace(main, speed=4, trap_batch=2), [b], False), "the main trap leaves no time"
+    assert hazard_actions(gd, replace(main, cooldown=1), [b], False) == [(b, 1.0)]
+
+
+def test_one_trap_of_the_main_throw_counts():
+    """1.0.1 spreads the traps of a throw, so a calculator that lists all of them must not raise the damage."""
+    one = hazard("main", speed=.5, action_rate=1, cooldown=2, average_damage=100, trap_batch=1)
+    three = replace(one, speed=1.5, trap_batch=3)
+    alone, listed = (BuildStats.from_dict(dict(effectiveDPS=d + 10, totalDPS=d)) for d in (50, 150))
+    for pack in (False, True):
+        assert pack_hazard_stats(alone, one, pack) is alone, "control: one trap a throw"
+        assert pack_hazard_stats(listed, three, pack).effective_dps == pytest.approx(alone.effective_dps)
 
 
 def test_short_pack_omits_late_rearms_from_hits_and_trigger_supply_only():

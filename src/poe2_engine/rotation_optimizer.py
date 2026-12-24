@@ -1235,6 +1235,7 @@ def _paid_boss_cycle(
         # When PoB2 evaluates a repeatable non-storm spell on its Infused statSet (e.g. Fire-Infused Comet),
         # each cast consumes 1 Infusion Remnant, whereas Living Bomb / Frost Bomb / Orb of Storms / Siphon Elements
         # can only spawn ~0.28-0.45 Infusion Remnants/sec on a single Pinnacle boss; excess casts revert to Uninfused damage!
+        from .combat_mechanics import frost_bomb_infusions
         infusion_mult = 1.0
         extra_mana = 0.0
         if priced_fire:
@@ -1246,6 +1247,15 @@ def _paid_boss_cycle(
                 eta_mana_solo, _ = mana_sustainability_factor(
                     stats.mana_cost + extra_mana, stats.speed, stats,
                 )
+        elif not one_button and (fed := frost_bomb_infusions(main_gem, main_supports, group_witnesses, stats)):
+            bomb, period, infusion_mult = fed
+            spent = 0.0 if bomb is paid_partner else 1.0 / bomb.action_rate
+            if bomb.weapon_set == 2:  # there and back, the Infusion stays with the character
+                spent += 2 * WEAPON_OR_SKILL_SWAP_SECONDS
+            infusion_mult *= period / (period + spent)
+            if bomb is not paid_partner:  # a combo partner has paid for its Mana above
+                extra_mana = bomb.mana_cost / (period * stats.speed)
+                eta_mana_solo, _ = mana_sustainability_factor(stats.mana_cost + extra_mana, stats.speed, stats)
         elif not selected and (
             len(main_gem.stat_sets or ()) >= 2
             and "infusion" in dlow_m
@@ -1486,7 +1496,7 @@ def _paid_boss_cycle(
             proxy_tier=proxy_tier,
             proxy_bonus_dps=round(proxy_bonus_dps, 2),
             proxy_decisions=tuple(proxy_trace),
-            priced_infusion=bool(priced_fire and not proxy_rule_id),
+            priced_infusion=bool((priced_fire or extra_mana) and not proxy_rule_id),
             infusion_mana_per_use=extra_mana if not proxy_rule_id else 0.0,
         )
 

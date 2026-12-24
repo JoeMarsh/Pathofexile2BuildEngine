@@ -3445,6 +3445,19 @@ local function collectGroupWitnesses()
 				and ge.statSets and #ge.statSets == 2 and gwSsIdx == 2 then
 				alternateSet = 1
 			end
+			-- Ice Nova and Spark take a Cold Infusion. Their infused part is only of interest next to a supplier.
+			local infusedDps
+			local takesCold = not alternateSet and gIdx == savedMainGrp and gwGe == ge and gwSsIdx == 1 and ge.statSets
+				and #ge.statSets == 2 and ge.statSets[2].label == "Cold-Infused"
+			if takesCold then
+				for _, other in ipairs(build.skillsTab.socketGroupList) do
+					for _, gem in ipairs(other.enabled ~= false and other.gemList or {}) do
+						if gem.enabled ~= false and gem.gemData and gem.gemData.grantedEffectId == "FrostBombPlayer" then
+							alternateSet = 2
+						end
+					end
+				end
+			end
 			if alternateSet then
 				local cf = ensureCalcFunc()
 				if cf then
@@ -3457,6 +3470,9 @@ local function collectGroupWitnesses()
 						local h, d, combined = resolveChannelAdjustedDps(other)
 						infusionBaseDps = math.max(combined, h + d)
 						infusionBaseIgnite = safeNum(other.IgniteChancePerHit or other.IgniteChance)
+					elseif ok and other and takesCold then
+						local h, d, combined = resolveChannelAdjustedDps(other)
+						infusedDps = math.max(combined, h + d)
 					elseif ok and other and isChargeTerminal then
 						local tHit, tDot, tComb = resolveChannelAdjustedDps(other)
 						terminalStatSet = alternateSet
@@ -3616,7 +3632,7 @@ local function collectGroupWitnesses()
 			end
 			table.insert(witnesses, {
 				infusionElement = infusionElement, infusionBaseDps = infusionBaseDps,
-				infusionBaseIgnite = infusionBaseIgnite, siphonFire = siphonFire, manaFuel = manaFuel,
+				infusionBaseIgnite = infusionBaseIgnite, infusedDps = infusedDps, siphonFire = siphonFire, manaFuel = manaFuel,
 				flammability = flammability,
 				skeletons = st1[SkillType.CreatesSkeletonMinion] and math.max(0, tonumber(g1.count) or 1) or 0,
 				revivalTime = safeNum(gOut and gOut.MinionRevivalSpeed),

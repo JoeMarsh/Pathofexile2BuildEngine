@@ -5,7 +5,7 @@ The endgame boss test is a ladder of five 1.0 fights, easiest first. It replaces
 | Rung | Boss | Level | Life and shield | Damage to kill | Phases | Tests |
 |---|---|---|---|---|---|---|
 | 1 | Hask, the Fallen Son | 79, tier 15 map boss | 1.80M | 1.80M | 1 | Basic damage |
-| 2 | Sevira, Sovereign of Silas | 80 | 3.60M | 6.67M | 2, one refill at 15% | Large physical hits |
+| 2 | Sevira, Sovereign of Silas | 80 | 5.41M | 10.0M | 2, one refill at 15% | Large physical hits |
 | 3 | Xesht, quest version | 79 | 10.38M | 10.4M | 1 | One long bar |
 | 4 | The Arbiter of Divinity, repeat | 82 | 9.46M | 18.0M | 2, one refill at 10% | Many overlapping hits, lightning |
 | 5 | The Arbiter of Ash, repeat | 82 | 9.40M | 15.3M | 2, one refill at 37% | Position checks that kill, long absences |
@@ -49,6 +49,23 @@ Hask was checked as well, on 22 December. Minions hide him in the only 1.0 kill 
 Xesht and the two Arbiters use the same model without this check. Range and the player's position are not modelled, so a ranged player faces somewhat more attacks here than in the game.
 
 Footage, read on 2026-12-21: Hask [48 second kill](https://www.youtube.com/watch?v=9ah-BfIb0v4&t=4122s), Sevira [attacks](https://www.youtube.com/watch?v=JljflOf3qU4&t=20s), [refill](https://www.youtube.com/watch?v=ZfNQ4_jUk38&t=67s) and [deaths](https://www.youtube.com/watch?v=Ea8LWd39q9Q&t=430s), Xesht [longest kill found](https://www.youtube.com/watch?v=ye3Qd-OyOAI&t=226s), Divinity [twenty minutes with deaths](https://www.youtube.com/watch?v=hnqcBhZGW5I&t=60s) and [with a damage counter](https://www.youtube.com/watch?v=9nSXzdPSqOo&t=9s). Uploaded kills are a biased sample, so no win rate was fitted to them.
+
+## Sevira since patch 1.0.1
+
+The client of 1.0.1 (build 27615557) gives her half as much life again and a damage factor of 3 instead of 4. Most of her attacks changed with it, and the script follows since rules v3.24.
+
+| Attack | Before | Since 1.0.1 |
+|---|---|---|
+| Swing | 130% | the same |
+| Delayed bite | 280% | the same, 50% more in the centre, cannot be rolled, evaded or blocked |
+| Two-part cleave | 162% and 162% | 162% and 100%. The second leaves 150% of its damage as Corrupted Blood |
+| Bat slam | 162% | the same, 33% more in the centre |
+| Triple cleave, last hit | 280% | 200%, 30% more in the centre, leaves 50% as Corrupted Blood |
+| Drain beam | 2,723 before the damage cut | the same, its weakest hit leaves 50% as Corrupted Blood |
+| Bleeding ground | a burst of 545, left out | a burst of 2,042, 33% more in the centre. The ground itself is still left out |
+| Wave dash | 280% twice | 175% twice. The first leaves 75% as Corrupted Blood |
+
+Corrupted Blood holds at most half of the maximum life. A later loss of life takes the same amount once more and uses the debuff up. The script adds half of each centre bonus, because nobody has counted where players stand. The bite always lands in the simulator, although a player may walk out of it. Attack times and cooldowns still come from footage of 1.0.0.
 
 ## Bosses left out
 
