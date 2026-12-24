@@ -621,7 +621,8 @@ def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
     sc_self = score_evaluation(_mk_ev(st_self), tier, ed_gem, estimated_divines=10.0)
     sc_blas = score_evaluation(_mk_ev(st_blas), tier, ed_gem, estimated_divines=10.0)
     assert sc_blas.qol_score > sc_self.qol_score + 6.0
-    assert sc_blas.defense_score > sc_self.defense_score
+    # The slow of Temporal Chains does not change the size of a hit, so it must not raise the defence score.
+    assert sc_blas.defense_score == sc_self.defense_score
 
     map_self = simulate_map_run(st_self, main_gem=ed_gem, runs=6, seed=77)
     map_blas = simulate_map_run(st_blas, main_gem=ed_gem, runs=6, seed=77)
