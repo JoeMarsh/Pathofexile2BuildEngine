@@ -1,6 +1,10 @@
-"""Aftershocks of the skills that leave Molten Fissures, as patch 1.0.0 pays them. Preview pays them like the first hit."""
+"""Aftershocks of the skills that leave Molten Fissures. Preview pays them like the first hit.
+
+Patch 1.0.0 gave these Aftershocks 70% less damage, patch 1.0.1 made that 40% less.
+"""
 import pytest
 
+from game_patch import since_1_0_1
 from poe2_engine.pob_runtime import PoBWorker
 
 CHANCE = "50% Surpassing chance for Slam Skills to cause an Aftershock"
@@ -24,8 +28,11 @@ def damage(worker, skill, mods):
 
 
 @pytest.mark.parametrize("skill,share", [
-    ("Volcanic Fissure", .30), ("Fury of the Mountain", .30),
+    ("Volcanic Fissure", None), ("Fury of the Mountain", None),
     ("Sunder", 1.),          # no Molten Fissures
-    ("Molten Crash", 1.)])   # the client gives the 70% less to its fissures alone, and the slam is what is priced
+    ("Molten Crash", 1.)])   # the client gives the loss to its fissures alone, and the slam is what is priced
 def test_an_aftershock_of_a_molten_fissure_deals_70_percent_less(worker, skill, share):
+    """70% less in patch 1.0.0, 40% less since patch 1.0.1."""
+    if share is None:
+        share = .60 if since_1_0_1() else .30
     assert damage(worker, skill, CHANCE) / damage(worker, skill, "") == pytest.approx(1 + .5 * share, rel=.002)

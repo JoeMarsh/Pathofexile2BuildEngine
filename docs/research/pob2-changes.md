@@ -6,7 +6,7 @@ This log tracks every calculation change we make to Path of Building for PoE2 an
 - **Official:** [`dev`](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/tree/dev). Compared at `4ca8cb203` (20 December 2026). Preview was 234 commits ahead and 60 behind.
 - **Bridge:** `lua/engine_bridge.lua` corrects Preview while it runs, without changing its files. Those corrections reach neither Preview nor official users.
 
-Last checked: 23 December 2026.
+Last checked: 24 December 2026.
 
 ## Keep this log current
 
@@ -204,6 +204,42 @@ Before `dev` goes into Preview:
 Official took these on 24 December, so the merge brings them: [#2999](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2999), [#3046](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3046), [#2995](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2995), [#3020](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3020), [#3048](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3048), [#3044](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3044), [#3019](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3019), [#3011](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3011), [#2988](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2988), [#3049](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3049), and [#3047](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3047).
 
 Still open and worth taking: [#3050](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3050), [#2572](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2572). [#2663](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2663) (Benevolence) does what the bridge already does. [#2696](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2696) moves many skills, so test it in a step of its own, together with [#2588](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2588), which replaces the closed [#3021](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3021). [#2846](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2846) (Impale) overlaps our Impale commits.
+
+## Merge with official 1.0.1, 24 December 2026
+
+Local branch `test/preview-1.0.1`, not pushed and not in use: Preview `41e35bb34` with official `dev` at `b949cfcb0` (24 December, release 0.28.0 and the 1.0.1 data). It holds every official commit up to there. Until it replaces Preview, the sections above describe Preview.
+
+What won in a conflict: official's version for data exports, uniques and every place where official merged our own PR or the same fix, our version for features that official lacks. Dropped as doubled or outdated: `AdditionalSkillLimit` (now `SkillLimit`), our Unbound Avatar block, our rule for reserved Life with Chaos Inoculation (official [#2960](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2960)), the Pact options, older copies of support and skill maps such as Mark for Death, Infernal Legion and Elemental Confluence.
+
+### Errors found in Preview
+
+| Error | State |
+|---|---|
+| The merge `3cc5e3ecb` (16 December) dropped the part of [#2825](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2825) in `CalcSetup.lua`: the base limit of one Infernal Hound, Manifold Mastery, the Smith's rule for body armour, free runes of Cadigan's Forge | Fixed in the merged branch, still open in the Preview in use |
+| The export `87e5135b3` dropped the duration of Blazing Critical | Same |
+| Our rule for "Surpassing chance for Slam Skills you use yourself to cause an Aftershock" set only a value for display, so the slams of a Titan missed 16 to 20% | Same |
+
+### Errors found in official
+
+None has a PR yet. All three are fixed with a test in the merged branch.
+
+| Error | Evidence | Commit |
+|---|---|---|
+| Magma Barrier and Fortifying Cry are switched off with any main hand weapon. [#2844](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2844) exports Buckler and Targe as their usable weapons, and `CalcActiveSkill.lua` compares the main hand with that list | A spear and a tower shield give "Main Hand weapon is not usable with this skill" | `d107af711` |
+| Charged Staff adds no Lightning damage. Its map in `act_int.txt` still names `ModFlag.Staff`, quarterstaves have a flag of their own since #2844 | `LightningMaxBase` of Tempest Flurry falls by 15% | `d107af711` |
+| Thunderstorm hits once in 500 seconds. The shared map of `lightning_storm_hit_prevention_duration_ms` from [#3010](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3010) has no `div = 1000` | `HitTime` 500 instead of 0.5 | `d107af711` |
+
+Patch 1.0.1 renamed the damage stat of Multitrap to `support_multithrow_damage_+%_final`. Our mapping named the old one, so the 20% less damage was lost until it was renamed too. No other mapped stat of a skill was cut off like this.
+
+### In the bridge
+
+| Change | Why |
+|---|---|
+| Quest rewards are passives since #2951 and #2970. The bridge translates the old options, also for files that were saved before | Both versions of PoB give the same rewards |
+| Barrage pays for the attacks it can empower: one for each cooldown of 2 seconds plus its share of the attack time (410% at level 20). Repeats for Frenzy Charges are left out, because they consume the charges | Official [#2985](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2985) adds the repeats to every attack, twice the damage for a bow. Not for PoB2 as it is, an option for the share would be |
+| Quarterstaves and the four kinds of shields keep the names Staff and Shield | The engine plans gear with these names |
+
+No correction of the bridge applies twice. These now do nothing on the merged branch and can go once it replaces Preview: Exposure of 30% ([#3057](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3057)), the condition for Poisoned, the doubling of Perforate, Haemorrhage and Charged Slash inside the dual wield penalty. The trap limit is read from the game constants and is 7 there.
 
 ## Other people's PRs that Preview took early
 

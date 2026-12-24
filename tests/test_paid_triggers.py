@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from game_patch import since_1_0_1
 from poe2_engine import sim
 from poe2_engine.combat_mechanics import (
     BURN_FULL, BURN_TICK, CompoundingBurn, compounding_burn, illusion_charges, restrict_unproven_config,
@@ -44,9 +45,9 @@ def probe(worker, base, *gems, **group):
 
 
 def test_every_crossbow_bolt_pays_the_skill_cost(worker):
-    """1.0.0: "Crossbow Ammo Skills now pay their costs on skill use (previously on reload)"."""
+    """1.0.0: "Crossbow Ammo Skills now pay their costs on skill use (previously on reload)". 1.0.1 halved the cost."""
     st = probe(worker, "Tense Crossbow", "Rapid Shot")
-    assert st.reload_time > 0 and st.mana_cost >= 10
+    assert st.reload_time > 0 and st.mana_cost == pytest.approx(5 if since_1_0_1() else 10, abs=.5)
     assert st.speed > 5, "speed counts bolts and already includes the reload"
     assert st.effective_mana_drain_per_sec() == pytest.approx(st.mana_cost * st.speed, rel=.01)
 

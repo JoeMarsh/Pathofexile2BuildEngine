@@ -481,6 +481,14 @@ local function strongestAilments(spans, low, critMult, critChance, chanceHit, ch
 	return total(whole) * (1 - rest) + (rest > 0 and total(whole + 1) * rest or 0)
 end
 
+-- Since official #2844 PoB names quarterstaves and each kind of shield as item types of their own.
+-- The engine keeps the names it has always used: Staff (subtype Warstaff) and Shield.
+function ENGINE_ITEM_TYPE(itemType)
+	if itemType == "Quarterstaff" then return "Staff" end
+	if itemType == "Buckler" or itemType == "Targe" or itemType == "Tower Shield" or itemType == "Crest Shield" then return "Shield" end
+	return itemType
+end
+
 -- Preview raises the roll and the critical chance of the strongest Poisons, Bleeds and Ignites separately, as if the best
 -- rolls were also the critical ones. Its file stays untouched: the corrected source is loaded in its place. A PoB2
 -- whose text differs keeps its own estimate.
@@ -508,6 +516,25 @@ local AFTERSHOCK_PAID = AFTERSHOCK_FULL .. [[ * skillModList:More(cfg, "Aftersho
 -- Preview reads the DPS multiplier of a skill without the hand. Extra strikes can belong to one hand (STRIKES_PER_USE).
 local HAND_DPS = [[calcLib.mod(skillModList, skillCfg, "DPS") * output.AftershockEffect]]
 local HAND_STRIKES = [[calcLib.mod(skillModList, skillCfg, "DPS") * skillModList:More(cfg, "StrikesPerUse") * output.AftershockEffect]]
+-- Barrage empowers "your next" attack to repeat. Since #2985 Path of Building repeats every attack.
+local BARRAGE_ALWAYS = [[skillModList:NewMod("DPS", "MORE", barrageRepeats * repeatDamage * 100, "Barrage Repeats")]]
+local BARRAGE_SHARED = [[skillData.barrageRepeats = barrageRepeats * repeatDamage]]
+-- "{0}% of Empowered Skill's attack time is added to this skill's cooldown, to a maximum of {1} seconds". Each cooldown pays
+-- for one repeated attack, and casting Barrage takes the time of others. A player who would lose by it leaves it out.
+local function barrageShare(env, skillData, useRate)
+	local repeats = skillData.barrageRepeats
+	if not repeats or not useRate or useRate <= 0 then return 1 end
+	for _, skill in ipairs(env.player.activeSkillList) do
+		if skill.activeEffect.grantedEffect.id == "BarragePlayer" and skill.skillData.barrageCooldown then
+			local mods, cfg, level = skill.skillModList, skill.skillCfg, skill.activeEffect.grantedEffectLevel
+			local cast = skill.activeEffect.grantedEffect.castTime / calcLib.mod(mods, cfg, "Speed")
+			local cooldown = (level.cooldown or 2) + math.min(30, skill.skillData.barrageCooldown / 100 / useRate)
+			cooldown = math.max(cooldown / calcLib.mod(mods, cfg, "CooldownRecovery"), cast + 1 / useRate)
+			return 1 + math.max(0, (repeats / useRate - cast) / cooldown)
+		end
+	end
+	return 1
+end
 local function exactAilments()
 	local name = "Modules.CalcOffence"
 	if package.preload[name] or package.loaded[name] then
@@ -529,12 +556,16 @@ local function exactAilments()
 	end
 	local ailments, aftershocks = swap(AILMENT_BASE, AILMENT_EXACT), swap(AFTERSHOCK_FULL, AFTERSHOCK_PAID)
 	local strikes = swap(HAND_DPS, HAND_STRIKES)
+	if strikes and swap(BARRAGE_ALWAYS, BARRAGE_SHARED) then
+		swap(HAND_STRIKES, HAND_STRIKES .. " * ENGINE_BARRAGE_SHARE(env, skillData, globalOutput.Speed)")
+	end
 	if not ailments and not aftershocks and not strikes then
 		return
 	end
 	local chunk = loadstring(source, "@Modules/CalcOffence.lua")
 	if chunk then
 		ENGINE_STRONGEST_AILMENTS = strongestAilments
+		ENGINE_BARRAGE_SHARE = barrageShare
 		package.preload[name] = chunk
 	end
 end
@@ -1059,6 +1090,14 @@ function ENGINE_INIT()
 		local constants = data.characterConstants
 		constants.base_number_of_traps_allowed = constants.base_number_of_traps_allowed or data.gameConstants.TrapBaseLimit
 	end)
+	-- The cooldown that barrageShare reads. The repeats for each Frenzy Charge consume charges which a build keeps for damage.
+	pcall(function()
+		local map = data.skills["BarragePlayer"].statSets[1].statMap
+		map["empower_barrage_cooldown_%_of_attack_time"] = {
+			modLib.createMod("SkillData", "LIST", { key = "barrageCooldown" }, "", 0, 0),
+		}
+		map["empower_barrage_number_of_barrage_repeats_per_frenzy_charge"] = { }
+	end)
 	-- The strike has 25% less attack speed, its explosion inherits none of it, so Preview pays more explosions than
 	-- strikes. A strike that breaks the ice cannot apply new ice (0.2.0), so one explosion needs two strikes.
 	pcall(function()
@@ -1275,7 +1314,8 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 
 	local nodesOut = {}
 	for nid, node in pairs(tree.nodes) do
-		if type(nid) == "number" and node.type ~= "OnlyImage" then
+		-- Quest rewards are settings of a build (see QUEST_PASSIVES), not passives to plan with.
+		if type(nid) == "number" and node.type ~= "OnlyImage" and not node.isQuestReward then
 			local linked = {}
 			for _, lid in ipairs(node.linkedId or {}) do
 				table.insert(linked, lid)
@@ -1418,7 +1458,9 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 			local weaponTypes = {}
 			if ge.weaponTypes then
 				for wt, _ in pairs(ge.weaponTypes) do
-					table.insert(weaponTypes, wt)
+					local known = ENGINE_ITEM_TYPE(wt)
+					-- Shields are no weapon the engine plans for: such skills list none.
+					if known ~= "Shield" then table.insert(weaponTypes, known) end
 				end
 				table.sort(weaponTypes)
 			end
@@ -1657,8 +1699,8 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 		table.insert(basesOut, {
 			id = base.id or bkey,
 			name = displayName,
-			type = base.type or "",
-			subType = base.subType or "",
+			type = ENGINE_ITEM_TYPE(base.type) or "",
+			subType = base.type == "Quarterstaff" and "Warstaff" or base.subType or "",
 			hidden = base.hidden == true,
 			reqLevel = req.level or 1,
 			reqStr = req.str or 0,
@@ -1677,7 +1719,8 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 	local ok3, err3 = writeJsonFile(cacheDir .. "/bases.json", { bases = basesOut })
 	if not ok3 then return dkjson.encode({ ok = false, error = err3 }) end
 
-	-- Uniques (from PoB2's loaded unique database)
+	-- Uniques (from PoB2's loaded unique database). Its files follow the item types, see ENGINE_ITEM_TYPE.
+	local UNIQUE_CATEGORIES = { quarterstaff = "staff", buckler = "shield", targe = "shield", towershield = "shield", crestshield = "shield" }
 	local uniquesOut = {}
 	if data.uniques then
 		for category, list in pairs(data.uniques) do
@@ -1698,7 +1741,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 								end
 							end
 							table.insert(uniquesOut, {
-								category = category,
+								category = UNIQUE_CATEGORIES[category] or category,
 								name = lines[1],
 								base = realBase,
 								raw = raw,
@@ -2754,8 +2797,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local w1Item = activeItemList["Weapon 1"]
 	local w2Item = activeItemList["Weapon 2"]
 	local hasEquippedWeapon = (w1Item ~= nil) or (w2Item ~= nil and w2Item.base and w2Item.base.weapon ~= nil)
-	local equippedWeapon1Type = (w1Item and w1Item.base and (w1Item.base.type or w1Item.type)) or ""
-	local equippedWeapon2Type = (w2Item and w2Item.base and (w2Item.base.type or w2Item.type)) or ""
+	local equippedWeapon1Type = ENGINE_ITEM_TYPE(w1Item and w1Item.base and (w1Item.base.type or w1Item.type)) or ""
+	local equippedWeapon2Type = ENGINE_ITEM_TYPE(w2Item and w2Item.base and (w2Item.base.type or w2Item.type)) or ""
 	local hollowPalmActive = (mainEnv and mainEnv.player and mainEnv.player.modDB and mainEnv.player.modDB.conditions and mainEnv.player.modDB.conditions["HollowPalm"] == true) or false
 	local skModList = (mainSkill and mainSkill.skillModList) or modDB
 	local skCfg = mainSkill and mainSkill.skillCfg or nil
@@ -4525,8 +4568,116 @@ local function ensureReplacementAscStartNode(classId, ascendId, nodeList)
 	end
 end
 
+-- Quest rewards were options until Path of Building 0.28 made each a passive of its own that needs no path (#2951, #2970).
+-- Callers and older files still name the option, so it is translated: { option, end of the passive's id, what it was unset }.
+-- The three boons of the Expedition had no option and are not granted.
+local QUEST_PASSIVES = {
+	{ "questAct 1ClearfellBeira", "CroneDropUsed", true },
+	{ "questAct 1FreythornKing In The Mists", "SpiritDraught1Used", true },
+	{ "questAct 1Ogham ManorCandlemass", "ManorGargoyleUsed", true },
+	{ "questAct 2Spires of DesharSisters of Garukhan Shrine", "KinarhaShrineActivated", true },
+	{ "questAct 3Azak BogIgnagduk", "SpiritDraught2Used", true },
+	{ "questAct 3Jiquani's MachinariumBlackjaw", "SoulCoreConsumableUsed", true },
+	{ "questAct 4Eye of HinekoraSilent Hall", "NavaliCorpseActivated", true },
+	{ "questAct 5The CisternsWaterwheel", "WaterWheelVial-TitansHeadUsed", true },
+	{ "questAct 5Blighted CryptBlighted Revulsion", "GemcrustSkullUsed", true },
+	{ "questAct 2Valley of the TitansMedallion", "Medallion" },
+	{ "questAct 3Venom CryptsVenom Draught", "SnakeLadyPotion_" },
+	{ "questAct 4Eye of HinekoraTribal Medicine", "Act4Totem" },
+	{ "questAct 4Halls Of The DeadTawhoa's Test", "Tattoo1_" },
+	{ "questAct 4Halls Of The DeadTasalio's Test", "Tattoo2" },
+	{ "questAct 4Halls Of The DeadNgamahu's Test", "Tattoo3" },
+	{ "questAct 4Abandoned PrisonGoddess of Justice", "JusticeScaleActive" },
+}
+local _questPassives = {} -- passive -> true, or the effect of the chosen option
+local _questRefused = {} -- passives whose reward is switched off
+
+local function questNodesOf(tree)
+	if not tree.engineQuestNodes then
+		tree.engineQuestNodes = {}
+		for id, node in pairs(tree.nodes) do
+			if node.isQuestReward then tree.engineQuestNodes[tostring(node.stringId):gsub("^QuestFlagRewardPassive", "")] = id end
+		end
+	end
+	return tree.engineQuestNodes
+end
+
+-- Take the quest options out of a set of inputs and remember the passives they stand for. A Path of Building that still
+-- has the options keeps them. Returns whether the passives changed.
+local function takeQuestPassives(input)
+	local tree = build.spec.tree
+	local ids = questNodesOf(tree)
+	if next(ids) == nil then return false end
+	local chosen = {}
+	_questRefused = {}
+	for _, row in ipairs(QUEST_PASSIVES) do
+		local key, id = row[1], ids[row[2]]
+		local value = input[key]
+		if id and (value == false or value == "None") then _questRefused[id] = true end
+		if value == nil then value = row[3] end
+		if id and value == true then
+			chosen[id] = true
+		elseif id and type(value) == "string" then
+			-- The stats of an option may have changed their order and capitals.
+			for _, option in ipairs(tree.nodes[id].options or {}) do
+				local same = #option.sd > 0
+				for _, line in ipairs(option.sd) do
+					same = same and value:lower():gsub("global ", ""):find(line:lower(), 1, true) ~= nil
+				end
+				if same then chosen[id] = option.effectId end
+			end
+		end
+	end
+	for key in pairs(copyTable(input, true)) do
+		if type(key) == "string" and key:find("^quest") then input[key] = nil end
+	end
+	local changed = false
+	for id, effect in pairs(chosen) do changed = changed or _questPassives[id] ~= effect end
+	for id in pairs(_questPassives) do changed = changed or chosen[id] == nil end
+	_questPassives = chosen
+	return changed
+end
+
+local function addQuestPassives(nodeList)
+	-- An imported build may list a reward that its settings switch off.
+	for i = #nodeList, 1, -1 do
+		if _questRefused[nodeList[i]] then table.remove(nodeList, i) end
+	end
+	for id in pairs(_questPassives) do
+		if not isValueInArray(nodeList, id) then table.insert(nodeList, id) end
+	end
+end
+
+-- Allocate them in a tree that is already loaded.
+local function allocateQuestPassives()
+	local spec = build.spec
+	for _, id in pairs(questNodesOf(spec.tree)) do
+		local node, effect = spec.nodes[id], _questPassives[id]
+		node.alloc, node.allocMode, spec.allocNodes[id] = effect ~= nil, 0, effect ~= nil and node or nil
+		if effect == nil then
+			spec.hashOverrides[id] = nil
+		elseif effect ~= true then
+			spec:SwitchVariantNode(id, effect)
+		end
+	end
+	spec:BuildAllDependsAndPaths()
+end
+
+-- A file from before the change carries no such passive. Until now it had the rewards unless it switched them off.
+local function allocateQuestPassivesOfOldFile()
+	for _, id in pairs(questNodesOf(build.spec.tree)) do
+		if build.spec.allocNodes[id] then return end
+	end
+	if takeQuestPassives(build.configTab.input) or next(_questPassives) then
+		allocateQuestPassives()
+	end
+end
+
 local function buildAttributeHashOverrides(attributeChoices, nodeList)
 	build.spec.hashOverrides = {}
+	for id, effect in pairs(_questPassives) do
+		if effect ~= true then build.spec:SwitchVariantNode(id, effect) end
+	end
 	local treeNodes = build.spec and build.spec.tree and build.spec.tree.nodes or {}
 	if attributeChoices then
 		for nidStr, attrIdx in pairs(attributeChoices) do
@@ -4774,6 +4925,14 @@ local function applyBuildSpec(spec)
 			end
 		end
 	end
+	-- Settings that may name quest rewards. Without the options they decide which passives are allocated.
+	local quests = {}
+	grantQuestCharmSlot(quests, spec.level)
+	for k, v in pairs(spec.config or {}) do
+		quests[k] = v
+	end
+	takeQuestPassives(quests)
+	addQuestPassives(nodeList)
 	-- Optional attribute node choices: { ["12345"] = 1|2|3 } must be built into hashOverrides BEFORE ImportFromNodeList!
 	ensureReplacementAscStartNode(classId, ascendId, nodeList)
 	nodeList = filterUnlockedNodeList(classId, ascendId, nodeList)
@@ -4790,6 +4949,7 @@ local function applyBuildSpec(spec)
 	if not (spec.config and spec.config.purpleFlameStacks ~= nil) then
 		build.configTab.input.purpleFlameStacks = 0
 	end
+	takeQuestPassives(build.configTab.input)
 	dropUnearnedDefaults()
 	useLadderBossResists(build.configTab.input)
 	build.configTab:BuildModList()
@@ -4983,6 +5143,7 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 				end
 			end
 		end
+		addQuestPassives(nodeList)
 		ensureReplacementAscStartNode(classId, ascendId, nodeList)
 		nodeList = filterUnlockedNodeList(classId, ascendId, nodeList)
 		local hashOverrides = buildAttributeHashOverrides(patch.attributeChoices, nodeList)
@@ -5063,6 +5224,9 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 				cfgInput.purpleFlameStacks = 0
 			end
 			useLadderBossResists(cfgInput)
+			if takeQuestPassives(cfgInput) then
+				allocateQuestPassives()
+			end
 			build.configTab.input = cfgInput
 			dropUnearnedDefaults()
 			build.configTab:BuildModList()
@@ -5219,6 +5383,7 @@ function ENGINE_EVAL_XML(xmlText)
 	local ok, err = pcall(function()
 		if not _pristineDefaultConfig then newBuildWithDefaults() end
 		openBuildXML(xmlText, "Imported Build")
+		allocateQuestPassivesOfOldFile()
 		build.buildFlag = true
 		runCallback("OnFrame")
 		build.calcsTab:BuildOutput()
@@ -5339,6 +5504,7 @@ function ENGINE_INSPECT_XML(xmlText)
 	end
 	local ok, err = pcall(function()
 		openBuildXML(xmlText, "Audited Build")
+		allocateQuestPassivesOfOldFile()
 		build.buildFlag = true
 		runCallback("OnFrame")
 		build.calcsTab:BuildOutput()

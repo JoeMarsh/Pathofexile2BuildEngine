@@ -1041,7 +1041,7 @@ def audit_site_exports(
         eq_charms = sum(1 for ck in ("Charm 1", "Charm 2", "Charm 3") if ck in slots_by_name_aud)
         m_belt_cs = re.search(r"Charm Slots:\s*(\d+)", slots_by_name_aud.get("Belt", ""))
         quest_slot = any("Medallion" in i.get("name", "") and "Charm Slot" in i.get("string", "")
-                         for i in root.iter("Input"))
+                         for i in root.iter("Input")) or 22820 in alloc_node_ids_aud  # a passive since PoB 0.28
         if m_belt_cs and eq_charms > int(m_belt_cs.group(1)) + quest_slot:
             violations["charm_slots_exceeded"].append(
                 f"{bid}: {eq_charms} charms > belt Charm Slots {m_belt_cs.group(1)} + quest {int(quest_slot)}")
