@@ -3086,7 +3086,7 @@
     {
       "id": "mana_remnants_boss_collection",
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "engine": {
             "state": "partial",
@@ -3111,7 +3111,7 @@
             "note": "Pickup and cooldown events exist. Record failed collections and same-hit eligibility separately."
           }
         },
-        "next": "Find a 1.0 boss fight that shows Remnants spawning and being picked up, and count the share collected. At most one spawns every two seconds and each lasts eight seconds."
+        "next": "Count 30 pickups of a second player in a map, then a lone boss fight over 20 s. Low importance: about 35 Mana per second."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -3141,7 +3141,181 @@
       },
       "verification_questions": [
         "What fraction of spawned remnants is collected in a boss fight, and can the triggering hit itself apply the prerequisite ailment?"
-      ]
+      ],
+      "parts": {
+        "kill_route": {
+          "kind": "eligibility",
+          "state": "supported",
+          "scope": "Killing an enemy with an elemental ailment leaves a Remnant 25% of the time, without the two second limit of critical hits.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "row": "GrantedEffectStatSets 8781",
+              "stat_id": "mana_remnants_chance_to_spawn_orb_on_killing_enemy_with_elemental_ailment_%",
+              "value": 25
+            }
+          ]
+        },
+        "map_collection": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Remnants picked up per second in a map while Mana is below 1.5 times its maximum.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=FYBldOF5hv8",
+              "conditions": "T15 map with Abysses, Mana read once per second over 800 s: at least 68 pickups, 61.5 Mana per second below the limit, low end 0.11 Remnants per second. Mana never passes 1.5 times its maximum"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=Nk8KVNMUv3w",
+              "conditions": "58 readable seconds of a second player: 4 pickups, low end 0.039 per second"
+            }
+          ],
+          "next": "Count 30 or more pickups of a second player in a map."
+        },
+        "boss_collection": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "The same against a boss alone.",
+          "evidence": [],
+          "next": "Find a lone 1.0 boss fight over 20 s with the Mana number visible."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, GrantedEffectStatSets 8781",
+          "https://www.youtube.com/watch?v=FYBldOF5hv8",
+          "https://www.youtube.com/watch?v=Nk8KVNMUv3w"
+        ],
+        "checked_by": "one auditor, no second one yet",
+        "refutation": "The number for maps rests on one player.",
+        "score_effect": "Not measured. About 35 Mana per second in maps, where the builds that lack Mana gain from 250 on.",
+        "overturned_by": "A second player with 30 or more pickups, or a lone boss fight over 20 s."
+      }
+    },
+    {
+      "id": "life_remnants_collection",
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "Every Blood Mage was paid up to 9.9% of maximum Life per second on bosses without a source until v3.28. It pays nothing while this rule is open. Once verified it pays the client amount.",
+            "test": "tests/test_combat_mechanics.py::test_a_blood_mage_gets_no_life_from_remnants_without_a_verified_rule",
+            "patch": "poe2_1.0"
+          }
+        },
+        "next": "Count a melee attacker in a boss fight over 30 s with the Life number visible."
+      },
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Life Remnants"
+      },
+      "consumer": {
+        "kind": "resource",
+        "name": "Life"
+      },
+      "summary": "Sanguimancy grants Life Remnants. A hit leaves one at most every three seconds, a kill 25% of the time. One restores 410 Life at level 20, up to 1.5 times maximum Life. Five players picked up 32 of 50 possible ones on bosses, the weakest 2 of 5.",
+      "pricing_constraints": {
+        "interaction_mode": "remnant_pickup"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, GrantedEffects 9056 and GrantedEffectStatSets 8938",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "life_remnants_gain_per_globe",
+          "life_remnants_spawn_remnant_on_hit_vs_enemy_every_X_ms",
+          "life_remnants_chance_to_spawn_orb_on_killing_enemy_%"
+        ]
+      },
+      "verification_questions": [
+        "What share does a melee attacker pick up in a boss fight over 30 seconds?",
+        "Do recovery rate and \"Cannot Recover Life other than from Leech\" apply to Remnants?"
+      ],
+      "parts": {
+        "supply": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "One at most every 3 seconds from hits on an enemy, no critical hit needed. 410 Life at skill level 20 (character level 90), 374 at 19, never more than 1.5 times maximum Life.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "row": "GrantedEffectStatSets 8938",
+              "stat_id": "life_remnants_spawn_remnant_on_hit_vs_enemy_every_X_ms",
+              "value": 3000
+            }
+          ]
+        },
+        "boss_collection": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "The share picked up on a lone boss.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.bilibili.com/video/BV1YqC2z1EYK/",
+              "conditions": "109.8 to 144.6 s, a caster: 7 of 10 possible picked up. Life number read every 0.2 to 0.5 s, possible is one every 3 s"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.bilibili.com/video/BV13pU5zeErT/",
+              "conditions": "139.75 to 170.5 s, bleeding, mid range: 8 of 11. Life number read every 0.2 to 0.5 s, possible is one every 3 s"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.bilibili.com/video/BV1p8UkzYEU7/",
+              "conditions": "12.4 to 42.8 s, boss of act 6: 7 of 8. Life number read every 0.2 to 0.5 s, possible is one every 3 s"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.bilibili.com/video/BV1D7C1z6EUG/",
+              "conditions": "182.4 to 237.5 s, two bosses of T15 maps: 8 of 16. Life number read every 0.2 to 0.5 s, possible is one every 3 s"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.bilibili.com/video/BV1o1UkzHE6W/",
+              "conditions": "0.2 to 18.7 s, close range and dodging: 2 of 5 below the limit, the fight had begun before the film. Life number read every 0.2 to 0.5 s, possible is one every 3 s"
+            }
+          ],
+          "next": "Count a melee attacker in a boss fight over 30 s with the Life number visible."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, GrantedEffectStatSets 8938",
+          "https://poe2db.tw/us/Life_Remnants",
+          "https://www.bilibili.com/video/BV1YqC2z1EYK/",
+          "https://www.bilibili.com/video/BV13pU5zeErT/",
+          "https://www.bilibili.com/video/BV1p8UkzYEU7/",
+          "https://www.bilibili.com/video/BV1D7C1z6EUG/",
+          "https://www.bilibili.com/video/BV1o1UkzHE6W/"
+        ],
+        "checked_by": "one auditor, a second one is recounting",
+        "refutation": "Not tried yet. No melee attacker was counted, and the share of the weakest player rests on five possible Remnants.",
+        "score_effect": "157 Blood Mage builds without the old payment: middle 0.0, five lose more than 2, the largest 16.6 (39.0 to 22.4, Elemental Weakness). None stands in a top 20.",
+        "overturned_by": "A close range fight of 30 s or more whose low end is below the paid share."
+      }
     },
     {
       "id": "arbiter_repeat_contact_timing",

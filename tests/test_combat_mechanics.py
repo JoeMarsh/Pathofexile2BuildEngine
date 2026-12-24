@@ -78,6 +78,25 @@ def test_live_infusion_payment_replaces_average_throttle_once():
     assert infusion_encounter(original, cycle, .3, 300) == (original, .3, 300)
 
 
+def test_a_blood_mage_gets_no_life_from_remnants_without_a_verified_rule(monkeypatch):
+    """The simulator paid up to 9.9% of maximum Life per second from numbers without a source."""
+    from dataclasses import replace
+
+    from poe2_engine import combat_mechanics
+    from poe2_engine.pob_runtime import BuildStats
+    from poe2_engine.sim import simulate_boss_encounter
+    hits = {f"{kind}_max_hit": 20_000. for kind in ("phys", "fire", "cold", "lightning", "chaos", "min_ele")}
+    stats = replace(BuildStats.from_dict({}), life=4000, life_unreserved=4000, total_ehp=60_000, crit_chance=60, speed=3,
+                    hit_chance=100, effective_dps=300_000, mana=1000, mana_unreserved=1000, mana_regen=200,
+                    life_cost=60, recovery_flasks={}, **hits)  # pays 180 Life a second and has no flask
+    fight = lambda mage: simulate_boss_encounter(stats, "ladder_xesht", runs=20, seed=5, has_life_remnants=mage)
+    plain = fight(False)
+    assert fight(True) == plain
+    real = combat_mechanics.training_verified
+    monkeypatch.setattr(combat_mechanics, "training_verified", lambda rule: rule == "life_remnants_collection" or real(rule))
+    assert fight(True) != plain, "a verified rule reaches the fight"
+
+
 def test_mana_remnants_need_prior_ailment_and_critical_hit():
     from random import Random
     from poe2_engine.combat_mechanics import ManaRemnantCycle

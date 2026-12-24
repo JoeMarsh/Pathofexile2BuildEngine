@@ -26,8 +26,8 @@ from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.27"
-ENCOUNTER_RULES_VERSION = "v3.27"
+SIM_VERSION = "v3.28"
+ENCOUNTER_RULES_VERSION = "v3.28"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -1922,6 +1922,7 @@ def simulate_boss_encounter(
     if conv is not None and not conv.available(stats):
         conv = None
     from .combat_mechanics import ManaRemnantCycle, training_verified
+    from .official_credit import cautious_rate
     remnant_rule = getattr(stats, "mana_remnants", None)
     if remnant_rule and not training_verified("mana_remnants_boss_collection"):
         remnant_rule = None
@@ -2121,10 +2122,10 @@ def simulate_boss_encounter(
     uses = _UseClock(main_gem, stats, ailments, charged, dt) if ailments or charged else None
     use_rng = random.Random(f"uses-{seed}") if uses else None
     life_remnant_gain = 0.0
-    if has_life_remnants and not chaos_immune and stats.crit_chance >= 5.0:
-        crit_p_rem = min(1.0, max(0.0, stats.crit_chance) / 100.0)
-        rem_rate = min(0.55, crit_p_rem * max(0.5, stats.speed) * 0.45)
-        life_remnant_gain = max_life * 0.18 * rec_m * rem_rate * dt
+    if has_life_remnants and not chaos_immune and stats.hit_chance > 0 and training_verified("life_remnants_collection"):
+        # Client values at level 20: a hit leaves one at most every 3 seconds, worth 410 Life. The rule holds the share that
+        # players pick up, dodges included.
+        life_remnant_gain = 410.0 / 3.0 * cautious_rate("life_remnants_collection") * dt
 
     kills = 0
     first_attempt_kills = 0
@@ -2446,7 +2447,7 @@ def simulate_boss_encounter(
                         mana = max_mana
 
                 if life_remnant_gain and dodge_dps_scale > 0.0:
-                    life = min(max(max_life * 1.35, life), life + life_remnant_gain)
+                    life = min(max(max_life * 1.5, life), life + life_remnant_gain)
 
                 if (
                     not blood_magic
@@ -2503,7 +2504,7 @@ def simulate_boss_encounter(
                         damage_dealt += dmg
                         if remnants and hit_dps_boss > 0:
                             gain = remnants.paid_hits(casts_this_tick * uptime, remnant_rng)
-                            mana = min(2 * max_mana, mana + gain)
+                            mana = min(max(1.5 * max_mana, mana), mana + gain)
                         if life_spend_ps > 0.0:
                             life -= life_spend_ps * dt * uptime
                     if es_sacrifice_ps > 0.0:
