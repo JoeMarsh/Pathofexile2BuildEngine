@@ -138,6 +138,7 @@ class BuildStats:
     forked_damage: float = 1.0
     active_buffs: list[str] = field(default_factory=list)
     blasphemy_curses: list[str] = field(default_factory=list)
+    curse_by_hand: bool = False  # the damage holds a hand-cast curse only for the share of a boss fight in which it is on
     element_rolls: dict[str, tuple[float, float]] = field(default_factory=dict)  # lowest and highest roll of one hit
     shock_chance: float = 0.0
     ignite_chance: float = 0.0
@@ -503,6 +504,7 @@ class BuildStats:
             forked_damage=float(d.get("forkedDamage", 1.0)),
             active_buffs=[str(b) for b in buffs],
             blasphemy_curses=[str(b) for b in d.get("blasphemyCurses") or ()],
+            curse_by_hand=bool(d.get("curseByHand", False)),
             element_rolls={str(k): (float(v[0]), float(v[1])) for k, v in (d.get("elementRolls") or {}).items()},
             shock_chance=float(d.get("shockChance", 0.0)),
             ignite_chance=float(d.get("igniteChance", d.get("igniteChancePerHit", 0.0))),
@@ -1102,6 +1104,8 @@ def register_wasm_bridge(fn: Any) -> None:
     _WASM_BRIDGE = fn
 
 
+DAMAGE_CURSES = ("Despair", "Vulnerability", "Elemental Weakness", "Flammability", "Conductivity", "Hypothermia")
+
 # Skills whose client text names more strikes per use than Preview pays: the id and the part of the registry rule that has
 # to be open. lua/engine_bridge.lua holds the counts.
 STRIKES_PER_USE = {
@@ -1128,6 +1132,7 @@ class PoBWorker:
         self._dll_dir_handle: Any = None
         self._use_wasm: bool = _WASM_BRIDGE is not None
         self._strikes_open = ""
+        self._curse_share = 1.0
         self._boot()
 
     def _boot(self) -> None:
@@ -1217,9 +1222,21 @@ class PoBWorker:
             self._strikes_open = ids
             self._call_json("ENGINE_STRIKES_PER_USE", ids)
 
+    def _set_curse_share(self) -> None:
+        """Share of a boss fight for which a damage curse cast by hand counts."""
+        from .official_credit import allowed, cautious_rate
+
+        rule = "manual_curse_boss_uptime"
+        share = cautious_rate(rule) if allowed(rule, "uptime", source="pob_runtime") else 0.0
+        if share != self._curse_share:
+            self._curse_share = share
+            self._call_json("ENGINE_CURSE_BY_HAND", str(share))
+
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
         if arg and any(name in arg for name in STRIKES_PER_USE):
             self._open_strikes()
+        if arg and any(name in arg for name in DAMAGE_CURSES):
+            self._set_curse_share()
         if self._use_wasm:
             if _WASM_BRIDGE is None:
                 raise PoBRuntimeError("WASM Lua bridge is not registered")

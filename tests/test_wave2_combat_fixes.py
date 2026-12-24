@@ -83,17 +83,17 @@ def test_trinity_resonance_count_witnessed_and_preserved():
     ls = gd.gems_by_name["Lightning Spear"]
     trinity = gd.gems_by_name["Trinity"]
     even = {t: (10.0, 30.0) for t in ("Fire", "Cold", "Lightning")}
-    st_multi = _stats(fire_dps=4000.0, cold_dps=4000.0, lightning_dps=4000.0, effective_dps=12000.0, element_rolls=even)
+    st_multi = _stats(speed=2.0, hit_chance=100.0, fire_dps=4000.0, cold_dps=4000.0, lightning_dps=4000.0, effective_dps=12000.0, element_rolls=even)
     cfg_multi, _ = witness_earned_config(
         HONEST_BOSS_CONFIG, ls, [trinity], [], st_multi, [], one_button=False
     )
-    assert 250 < cfg_multi["configResonanceCount"] < 300
+    assert cfg_multi["configResonanceCount"] == 90, "more than three steps wait for proof"
 
-    st_single = _stats(lightning_dps=12000.0, effective_dps=12000.0, element_rolls={"Lightning": (10.0, 30.0)})
+    st_single = _stats(speed=2.0, hit_chance=100.0, lightning_dps=12000.0, effective_dps=12000.0, element_rolls={"Lightning": (10.0, 30.0)})
     cfg_single, _ = witness_earned_config(
         HONEST_BOSS_CONFIG, ls, [trinity], [], st_single, [], one_button=False
     )
-    assert cfg_single["configResonanceCount"] == 100
+    assert cfg_single["configResonanceCount"] == 90
 
 
 def test_charge_source_gate_for_charge_regulation():

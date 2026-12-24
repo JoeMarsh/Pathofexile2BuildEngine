@@ -17,7 +17,6 @@ ASSUMPTIONS = {
     "blazing_vortex_copies": "Each arrow a Blazing Vortex swallows hits two targets of a pack, or adds two gas explosions on a single enemy.",
     "charged_mark_shocked_ground": "A boss stands on the Shocked Ground of Charged Mark for 28% of its time, or 42% against a melee player.",
     "item_granted_main_skill": "The dash of Tear Through Reality hits once per cooldown, as the skill of the equipped Benevolence.",
-    "tailwind_between_hits": "Every bolt of a fast skill adds its own Tailwind, up to ten.",
     "critical_weakness_from_mark": "A Mark is consumed at least every 8 seconds, so ten Critical Weakness stay up.",
     "armour_between_consumptions": "The Armour is broken for every hit of the main skill although another skill consumes it.",
     "withering_presence_boss_contact": "The boss stays within 4 metres of the player with every skill.",

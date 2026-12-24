@@ -5539,16 +5539,14 @@
         "next": "Record both equipped flask counters from empty without kills at levels 4 and 20, quality 0 and 20. Compare disabled, wrong weapon set, partial charge carry, full caps and reduced charge gain.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Combat parameters map the per-minute stat. The active gem name alone does not establish an enabled, paid reservation."
+            "state": "tested",
+            "note": "Pays nothing while the rule is open. Until v3.29 every level got the 40 charges a minute of level 20.",
+            "test": "tests/test_hand_curse.py::test_open_rules_pay_nothing",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
             "note": "Preview matched the rate at levels 4 and 20. Its global charge sum survived an inactive weapon set, insufficient Dexterity and over-reservation."
-          },
-          "trainer": {
-            "state": "partial",
-            "note": "Boss ticks use a fixed 14 charges per minute from the gem name. The map loops lack matching elapsed-time generation."
           },
           "combat_lab": {
             "state": "partial",
@@ -5590,7 +5588,20 @@
       "verification_questions": [
         "Does each equipped standard flask accrue independently, and when do fractional charges become usable?",
         "Do local gain, map gain and weapon swaps apply to continuous charge generation or reset partial progress?"
-      ]
+      ],
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, stat set 542",
+          "https://poe2db.tw/us/Alchemists_Boon"
+        ],
+        "checked_by": "two auditors",
+        "refutation": "The second auditor agrees that nothing shows the charges in a fight.",
+        "score_effect": "None. No leading build uses it.",
+        "overturned_by": "A film with both flask counters rising without kills."
+      }
     },
     {
       "id": "passive_allocation_integrity",
@@ -7496,7 +7507,7 @@
     },
     {
       "id": "trinity_affinity_balance",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
         "name": "Trinity"
@@ -7505,7 +7516,7 @@
         "kind": "state",
         "name": "Elemental Affinity"
       },
-      "summary": "A hit adds 13 Affinity for its highest element and removes 3 from the others. Affinity stays high only when each element is the highest often enough.",
+      "summary": "A hit adds 13 Affinity for its highest element and removes 3 from the others. Whatever the mix, the total stays at 100 or more once it is there, so 90 (three full steps) count from one hit a second on. How much more a second and third element add is open.",
       "pricing_constraints": {
         "interaction_mode": "conditional_buff"
       },
@@ -7513,7 +7524,11 @@
         "source": "PoE2 1.0 client, Steam 27491293: Trinity stats.",
         "url": "https://poe2db.tw/us/Trinity",
         "patch": "poe2_1.0",
-        "stat_ids": [],
+        "stat_ids": [
+          "trinity_resonance_to_grant",
+          "trinity_loss_per_hit",
+          "trinity_resonance_decay_delay_ms"
+        ],
         "validation": "A chain over the damage rolls gives 275 for three equal elements, 180 to 200 for two close ones and 100 for one dominant element. 64 saved builds were priced at 300. Hits of the other skills in the cycle move the price by 0.99 to 1.014. Testing the Skill Speed threshold of 250 against the mean overpays by at most 1.5%. Resistances first would leave 0.83 in the worst case."
       },
       "verification_questions": [
@@ -7524,7 +7539,7 @@
         "systems": {
           "optimizer": {
             "state": "tested",
-            "note": "The count follows the rolls that the bridge exports.",
+            "note": "Counts 90 Affinity from one elemental hit a second. The search uses the same function.",
             "test": "tests/test_audited_prices.py::test_trinity_only_gains_affinity_for_the_highest_type",
             "patch": "poe2_1.0"
           },
@@ -7533,12 +7548,90 @@
             "note": "Preview takes a number typed by the user."
           },
           "trainer": {
-            "state": "partial",
-            "note": "Uses the rolls of the final build. The count used to be taken before the last conditions were set, which overpaid one build by 14%.",
-            "test": "tests/test_audited_prices.py::test_the_price_uses_the_affinity_of_the_final_build"
+            "state": "tested",
+            "note": "Counts 90 Affinity from one elemental hit a second. Uses the rolls of the final build.",
+            "test": "tests/test_audited_prices.py::test_trinity_pays_three_steps_from_one_hit_a_second",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Settle the order of resistances and Affinity."
+      },
+      "parts": {
+        "one_element_full": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "90 Affinity for the player's own elemental hits, at least one a second on the boss, gem level 9 or higher.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "row": "GrantedEffectStatSetsPerLevel 55413",
+              "stat_id": "trinity_resonance_to_grant",
+              "value": 13
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "row": "GrantedEffectStatSets 9119",
+              "stat_id": "trinity_loss_per_hit",
+              "value": 3
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "row": "GrantedEffectStatSets 9119",
+              "stat_id": "trinity_resonance_decay_delay_ms",
+              "value": 8000
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=oe9xc4SNISU",
+              "conditions": "56 to 95 s: about 190 in total, never under 165"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=TmUiMz1GQZs",
+              "conditions": "34 to 45 s: 115 after one second of hits, then about 190 until the kill"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=yXVNPKhjI28",
+              "conditions": "192 to 202 s: 100 after 1.5 s"
+            }
+          ]
+        },
+        "above_one_element": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Affinity above 90. It depends on whether the highest element is chosen before or after Resistances.",
+          "evidence": [],
+          "next": "A Trinity player on a boss with uneven Resistances with the damage panel visible."
+        }
+      },
+      "validation": {
+        "level": "strong",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, GrantedEffectStatSets 9119",
+          "https://poe2db.tw/us/Trinity",
+          "https://www.youtube.com/watch?v=oe9xc4SNISU",
+          "https://www.youtube.com/watch?v=TmUiMz1GQZs",
+          "https://www.youtube.com/watch?v=yXVNPKhjI28"
+        ],
+        "checked_by": "two auditors",
+        "refutation": "The second auditor walked every state the gauges can reach. No order of hits brings the total under 100 again unless a type gets no hit for 8 s. Under 0.65 hits a second a mix can fall below 90, so those builds get nothing. Reaching 90 takes up to 12 hits, which costs up to 5% in short fights at one hit a second.",
+        "score_effect": "Measured with the other corrections of rules v3.30 on 201 leading and popular builds, old rules against new: 12 builds with Trinity and no such curse lose 1.7 in the middle, 2.3 on average and 5.4 at most. 29 with both lose 3.3 in the middle.",
+        "overturned_by": "A boss film with such hits and under 90 Affinity after the first 12 hits."
       }
     },
     {
@@ -12137,7 +12230,7 @@
     },
     {
       "id": "tailwind_between_hits",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "passive",
         "name": "Gathering Winds"
@@ -12168,8 +12261,8 @@
         "next": "Read the Tailwind counter of a Deadeye in 1.0 footage with a fast crossbow skill.",
         "systems": {
           "trainer": {
-            "state": "partial",
-            "note": "Pays the mean number of stacks between two hits, at most six until the rule is verified.",
+            "state": "tested",
+            "note": "Pays the mean number of stacks between two hits, at most three.",
             "test": "tests/test_boss_states.py::test_tailwind_grows_between_hits",
             "patch": "poe2_1.0"
           }
@@ -12216,6 +12309,71 @@
             }
           ],
           "next": "Read the counter on film."
+        },
+        "stacks_held": {
+          "kind": "frequency",
+          "state": "supported",
+          "scope": "The smaller of three stacks and the mean between two hits of the simulated boss.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=7TpaXyxXT9s",
+              "conditions": "Ice Shot, 105 s: 5.14 on average"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=itYQRGZI4X8",
+              "conditions": "Ice Shot, 50 s: 4.46"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=sB2eCalsjLk",
+              "conditions": "Eviscerate, 26 s: 4.38"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=FfZpUlU2t7A",
+              "conditions": "Ice Shot, 42 s: 6.14"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=lUr-5nki3tI",
+              "conditions": "Ice Shot, 37 s: 6.97"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=xLSyYv6Jq38",
+              "conditions": "Eviscerate, with a second kill of the same player 29 s: 2.52"
+            }
+          ]
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "https://www.youtube.com/watch?v=7TpaXyxXT9s",
+          "https://www.youtube.com/watch?v=itYQRGZI4X8",
+          "https://www.youtube.com/watch?v=sB2eCalsjLk",
+          "https://www.youtube.com/watch?v=FfZpUlU2t7A",
+          "https://www.youtube.com/watch?v=lUr-5nki3tI",
+          "https://www.youtube.com/watch?v=xLSyYv6Jq38"
+        ],
+        "checked_by": "two auditors, the second counted all films with one reading per second",
+        "refutation": "The first auditor's three players alone gave four. Three more players widen the interval, and one of them holds 2.52.",
+        "score_effect": "Measured with the other corrections of rules v3.30 on 201 leading and popular builds, old rules against new: Deadeyes lose up to 5.4 together with curses and Trinity. The share of Tailwind alone was not measured, the auditor expects less than one point.",
+        "overturned_by": "Further players that move the low end to 4 or below 3.",
+        "rate": {
+          "value": 3,
+          "unit": "stacks at most",
+          "basis": "low end of the 90% interval over six players, 3.66, rounded down"
         }
       }
     },
@@ -12594,11 +12752,11 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "Answer the Freeze question on film of a Comet with Eye of Winter. The rule eye_winter_exposure asks the same for that pair.",
+        "next": "A boss film with a linked support and the Exposure icon.",
         "systems": {
           "trainer": {
             "state": "tested",
-            "note": "Paid only when the linked skill keeps its ailment up for 70% of the time.",
+            "note": "A linked support pays nothing while the rule is open. Exposure from a skill itself is untouched.",
             "test": "tests/test_boss_states.py::test_a_linked_exposure_needs_its_ailment",
             "patch": "poe2_1.0"
           }
@@ -12653,7 +12811,26 @@
             }
           ],
           "next": "Watch the resistance icon after each Freeze."
+        },
+        "own_ailment_uptime": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "How long a boss stays Exposed by a linked support.",
+          "evidence": [],
+          "next": "A boss film with a linked support and the Exposure icon."
         }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, GrantedEffectStatSets 8920 to 8922"
+        ],
+        "checked_by": "two auditors",
+        "refutation": "The second auditor agrees that nothing shows the uptime.",
+        "score_effect": "Four leading builds lose 1.7 points on average without it, 3.6 at most. 40 of 201 leading and popular builds link one.",
+        "overturned_by": "A boss film with a linked support on which the Exposure icon stays."
       }
     },
     {
@@ -14682,16 +14859,26 @@
     {
       "id": "manual_curse_boss_uptime",
       "coverage": {
-        "priority": 1,
-        "next": "A second auditor counts the four films again and adds three players, one on a map boss.",
+        "priority": 2,
+        "next": "Count curse zones and timed curses apart, and a fight of 60 s or more.",
         "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "The curse counts at 49% of its size in every calculation against a boss, which gives the mean damage because lower Resistances act in a straight line. Packs keep their price.",
+            "test": "tests/test_hand_curse.py::test_a_curse_cast_by_hand_counts_for_its_share",
+            "patch": "poe2_1.0"
+          },
           "trainer": {
             "state": "partial",
-            "note": "Known overpayment: a damage curse cast by hand still counts for the whole boss fight, on 136 of 167 leading builds. The verdict of the second auditor sets the price in the next rules version."
+            "note": "Bonuses against Cursed enemies still count for the whole fight."
+          },
+          "website": {
+            "state": "partial",
+            "note": "Path of Building shows the full curse in an exported build."
           }
         }
       },
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
         "name": "Elemental Weakness, Despair and other damage curses cast by hand"
@@ -14700,7 +14887,7 @@
         "kind": "stat",
         "name": "Damage to a boss"
       },
-      "summary": "A curse cast by hand lands after 1.5 seconds and lasts 9 at gem level 20. In boss fights of four players it was on for 100%, 86%, 61% and 45% of the time in which the boss could be damaged.",
+      "summary": "A curse cast by hand lands after 1.5 seconds and lasts 9 at gem level 20. In boss fights of six players it was on for 45% to 98% of the time in which the boss could be damaged, 67% on average. The engine counts the low end, 49%.",
       "pricing_constraints": {
         "interaction_mode": "debuff_feed"
       },
@@ -14710,39 +14897,37 @@
         "url": "https://www.youtube.com/watch?v=FacRUnQ_XSM"
       },
       "verification_questions": [
-        "Which share do further players reach, also on map bosses?",
-        "Does the share follow from the length of the fight, the delay and the duration?"
+        "Do a curse zone (Doedre's Undoing) and an ordinary timed curse give the same share?"
       ],
       "parts": {
         "uptime": {
           "kind": "frequency",
-          "state": "unresolved",
-          "scope": "Share of the time in which the boss can be damaged. Not for Blasphemy, triggers, items or Cursed Ground.",
-          "next": "A second count with more players.",
+          "state": "supported",
+          "scope": "Share of the time in which the boss can be damaged, for a damage curse that the player casts by hand in fights of 20 to 50 s. Not for Blasphemy, triggers, items or a curse that is the attack itself.",
           "evidence": [
             {
               "kind": "observed",
               "namespace": "observation",
-              "source": "https://www.youtube.com/watch?v=gtU3jgn_Ex4",
-              "conditions": "Despair, on in 41 of 41 samples"
-            },
-            {
-              "kind": "observed",
-              "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=tL9KoTGJaGE",
-              "conditions": "Despair, on in 37 of 43 samples"
+              "conditions": "One player, two bosses: on in 52 of 83 samples of half a second"
             },
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=FacRUnQ_XSM",
-              "conditions": "Elemental Weakness, on in 64 of 141 samples"
+              "conditions": "65 of 146"
             },
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=RJjOsvOHi_w",
-              "conditions": "Despair, on in 33 of 54 samples"
+              "conditions": "34 of 55"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=gtU3jgn_Ex4",
+              "conditions": "The player of the third film in a fight under 20 s: on throughout, kept apart"
             }
           ]
         },
@@ -14755,19 +14940,24 @@
         }
       },
       "validation": {
-        "level": "weak",
+        "level": "good",
         "checked": "2026-12-24",
         "patch": "poe2_1.0",
         "sources": [
-          "https://www.youtube.com/watch?v=gtU3jgn_Ex4",
           "https://www.youtube.com/watch?v=tL9KoTGJaGE",
           "https://www.youtube.com/watch?v=FacRUnQ_XSM",
-          "https://www.youtube.com/watch?v=RJjOsvOHi_w"
+          "https://www.youtube.com/watch?v=RJjOsvOHi_w",
+          "https://www.youtube.com/watch?v=gtU3jgn_Ex4"
         ],
-        "checked_by": "one auditor, a second one is counting",
-        "refutation": "Running.",
-        "score_effect": "Without the curse 11 leading builds lose 3.5 points on average and 6.6 at most.",
-        "overturned_by": "Further players whose shares move the low end by more than 0.1."
+        "checked_by": "two auditors, the second counted the films again before reading the first counts and added three players",
+        "refutation": "Two of the first four players are one person. Length of the fight does not explain the share. No reading above 100% survives: the high end over six players is 0.86. Shares: 0.63, 0.45, 0.62, 0.46, 0.98, 0.91.",
+        "score_effect": "Measured with the other corrections of rules v3.30 on 201 leading and popular builds, old rules against new: 91 builds with only a hand-cast curse lose 0.7 in the middle, 1.0 on average and 6.0 at most.",
+        "overturned_by": "Further players that move the low end by more than 0.1, or fights of 60 to 120 s with another share.",
+        "rate": {
+          "value": 0.49,
+          "unit": "share of the time in which the boss can be damaged",
+          "basis": "low end of the 90% interval over six players"
+        }
       }
     },
     {

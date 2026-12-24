@@ -178,6 +178,39 @@ def challenge_setup_links(worker, gd, spec, gem, tier, baseline, producer, log):
         return current, report
 
 
+def repair_mana(worker, gd, spec, gem, tier, report, log, *, one_button=False, partner=False, locked=()):
+    """Swap one link for a cheaper use when mana pays for less than 95% of the casts.
+
+    The late support checks rank full damage and can pick links that the mana cannot pay. The witnessed damage
+    already contains the wait for mana, so the swap with the most of it wins. Return the spec and its report, or None.
+    """
+    share = lambda r: r.freeze_duty_cycle.mana_throttle_mult
+    if not report.valid or share(report) >= 0.95 or spec.get("mainSocketGroup", 1) != 1:
+        return None
+    links = spec["skills"][0]["gems"]
+    if links[0]["name"] != gem.name:
+        return None
+    names = {g["name"] for g in links[1:]}
+    locks = {name.casefold() for name in locked}
+    cheaper = next((s for s in map(gd.support_gems_by_name.get, ("Efficiency II", "Efficiency I"))
+                    if s and s.unlock_level <= tier.character_level and gd.can_support_gem(gem, s)), None)
+    if cheaper is None or names & {"Efficiency I", "Efficiency II", "Lifetap"}:
+        return None
+    best, best_dps = None, report.witnessed_effective_dps * 1.02
+    for i, link in enumerate(links[1:], 1):
+        if link["name"].casefold() in locks:
+            continue
+        trial = deepcopy(spec)
+        trial["skills"][0]["gems"][i] = dict(id=cheaper.id, name=cheaper.name, level=1, quality=0)
+        checked = verify_build_spec(worker, gd, trial, gem, tier=tier, one_button=one_button,
+                                    run_partner_ablation=partner, inspect_roundtrip_xml=True)
+        dps = checked.witnessed_effective_dps
+        log.append(dict(replacing=link["name"], valid=checked.valid, dps=round(dps), mana=share(checked)))
+        if checked.valid and dps > best_dps:
+            best, best_dps = (trial, checked), dps
+    return best
+
+
 def improve_links(worker, gd, spec, gem, tier, economy, remaining, log, *, locked=(), limit=3, rescreen=None):
     """Challenge a full charge setup. Return only a paid improvement on the same gear.
 

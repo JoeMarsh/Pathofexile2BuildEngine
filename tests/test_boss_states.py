@@ -81,20 +81,25 @@ def test_styrns_ferocity_breaks_ten_percent_of_physical_damage(worker_groups):
     assert linked.armour_break_per_hit == pytest.approx(.1 * landed), "all of it is Physical here"
 
 
-def test_a_linked_exposure_needs_its_ailment():
-    assert exposure_lasts([group("Frost Bomb")]), "no support, so the flag of the skill counts"
-    assert exposure_lasts([group("Flame Wall", "Fire Exposure", ignite_chance=60.0)])
-    assert not exposure_lasts([group("Orb of Storms", "Lightning Exposure", shock_chance=5.0)])
-    assert exposure_lasts([group("Comet", "Cold Exposure", freeze_buildup_per_use=200.0)])
-    assert not exposure_lasts([group("Eye of Winter", "Cold Exposure", freeze_buildup_per_use=.02),
-                               group("Comet", index=1, freeze_buildup_per_use=200.0)]), "the linked skill has to Freeze"
+def test_a_linked_exposure_needs_its_ailment(monkeypatch):
+    burning = group("Flame Wall", "Fire Exposure", ignite_chance=60.0)
+    assert exposure_lasts("Cold", [group("Frost Bomb")]), "no support, so the flag of the skill counts"
+    assert not exposure_lasts("Fire", [burning]), "the rule of the supports is open"
+    assert exposure_lasts("Cold", [burning]), "the support of another element"
+    with monkeypatch.context() as m:
+        m.setattr("poe2_engine.boss_states.allowed", lambda *_: True)
+        assert exposure_lasts("Fire", [burning])
+        assert not exposure_lasts("Lightning", [group("Orb of Storms", "Lightning Exposure", shock_chance=5.0)])
+        assert exposure_lasts("Cold", [group("Comet", "Cold Exposure", freeze_buildup_per_use=200.0)])
+        assert not exposure_lasts("Cold", [group("Eye of Winter", "Cold Exposure", freeze_buildup_per_use=.02),
+                                           group("Comet", index=1, freeze_buildup_per_use=200.0)]), "the linked skill has to Freeze"
 
 
 def test_tailwind_grows_between_hits(gd):
     stacks = lambda **values: earned(gd, "Ice Shot", stats(allocatedAscNotables=["Gathering Winds"], **values))[0].get(
         "multiplierTailwind")
     assert stacks(speed=1.0) == 1
-    assert stacks(speed=1.0) < stacks(speed=2.0) < stacks(speed=2.0, evadeChance=80.0) <= stacks(speed=12.0) == 6
+    assert stacks(speed=1.0) < stacks(speed=2.0) <= stacks(speed=12.0) == 3, "six players on film hold at least three"
     assert "tailwind_between_hits" in earned(gd, "Ice Shot", stats(allocatedAscNotables=["Gathering Winds"]))[1]
 
 

@@ -5334,6 +5334,14 @@ def _run_loadout(
         if cross:
             final_spec, ver_rep, supports = cross
             tree_sol.ws2_evaluation = None
+    if not is_stage1_screen and not is_minion_main:
+        from .support_recovery import repair_mana
+        cheaper = repair_mana(worker, game_data, final_spec, gem, tier, ver_rep, dependency_log.setdefault("mana_links", []),
+                              one_button=one_button, partner=bool(combo_pair and not one_button), locked=bp_locked_supports)
+        if cheaper:
+            final_spec, ver_rep = cheaper
+            supports = [game_data.find_gem(g["name"]) for g in final_spec["skills"][0]["gems"][1:]]
+            tree_sol.ws2_evaluation = None
     if selection is not None:
         from .discovery_trace import item_snapshots
         selection["final_items"] = item_snapshots(final_spec["items"])

@@ -26,8 +26,8 @@ from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.29"
-ENCOUNTER_RULES_VERSION = "v3.29"
+SIM_VERSION = "v3.30"
+ENCOUNTER_RULES_VERSION = "v3.30"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -1951,14 +1951,14 @@ def simulate_boss_encounter(
     if conv is not None and not conv.available(stats):
         conv = None
     from .combat_mechanics import ManaRemnantCycle, training_verified
-    from .official_credit import cautious_rate
+    from .official_credit import allowed, cautious_rate
     remnant_rule = getattr(stats, "mana_remnants", None)
     if remnant_rule and not training_verified("mana_remnants_boss_collection"):
         remnant_rule = None
     remnant_rng = random.Random(f"remnants-{seed}") if remnant_rule else None
     has_life_remnants = bool(has_life_remnants or "life remnants" in buffs_low)
     has_time_of_need = "time of need" in buffs_low
-    has_alchemist_boon = "alchemist's boon" in buffs_low
+    has_alchemist_boon = "alchemist's boon" in buffs_low and allowed("alchemists_boon_passive_charge_income", "income")
     meta_dps_mult = honest_meta_dps_multiplier(main_gem, stats)
     boss_curse_up = (
         0.0
@@ -3466,7 +3466,7 @@ def _simulate_interleaved_waystone_route(
     has_blasphemy_map = "blasphemy" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
     has_hoc_map = "hand of chayula" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
     has_off_curse_map = bool(buffs_low & _off_curses_map) and not getattr(stats, "cannot_apply_curses", False)
-    pack_curse_factor = 1.0 if (not has_off_curse_map or has_blasphemy_map) else (0.92 if has_hoc_map else 0.82)
+    pack_curse_factor = 1.0 if (not has_off_curse_map or has_blasphemy_map) else (0.92 if has_hoc_map else _hand_curse_on_packs(stats))
     delivered_pack_dps = max(
         1.0,
         stats.effective_dps * sg_pack * meta_dps_pack * sk_up_pack * pack_rot * pack_curse_factor * pack_res_mult,
@@ -4336,6 +4336,15 @@ def _cooldown_clear_seconds(gem, stats: BuildStats, walk_s: float) -> float:
     return min(7.5, max(interval - walk_s, interval * (0.72 if stats.speed < 0.35 else 0.50)))
 
 
+def _hand_curse_on_packs(stats) -> float:
+    """What a pack takes of damage that counts a hand-cast curse. Nobody curses each pack by hand.
+
+    0.82 takes the whole curse out of the damage. At the share paid on a boss the damage of the 24 best builds with such a
+    curse is 0.82 of the full one already.
+    """
+    return 1.0 if getattr(stats, "curse_by_hand", False) else 0.82
+
+
 def _prepare_clear_option(opt):
     """Price invariant skill mechanics once. Resistances and pack size vary per map."""
     st = opt.stats
@@ -4366,7 +4375,7 @@ def _prepare_clear_option(opt):
     has_blasp = "blasphemy" in buffs_low and not getattr(st, "cannot_apply_curses", False)
     has_hoc = "hand of chayula" in buffs_low and not getattr(st, "cannot_apply_curses", False)
     has_oc = bool(buffs_low & _off_curses) and not getattr(st, "cannot_apply_curses", False)
-    curse_f = 1.0 if (not has_oc or has_blasp) else (0.92 if has_hoc else 0.82)
+    curse_f = 1.0 if (not has_oc or has_blasp) else (0.92 if has_hoc else _hand_curse_on_packs(st))
     min_s = _first_clear_seconds(gem, st, cov, opt.geometry, opt.action_delay_s, opt.mode)
     exp = _compute_exposure_profile(st, gem, cov, geometry=opt.geometry)
     return cov, dps, curse_f, min_s, exp, _use_seconds(gem, st, sk_up * rot), _fresh_burn(st, sg), sk_up * rot, sg
@@ -4778,7 +4787,7 @@ def simulate_map_run(
     if stats.skill_flags.get("paid_contact_cycle"):
         eff_dps = max(1.0, stats.effective_dps * meta_dps_mult)
     # Honest white-pack curse uptime vs Blasphemy / Hand of Chayula automation:
-    # PoB2 includes self-cast offensive curses in `stats.effective_dps` at 100% instant uptime,
+    # PoB2 includes self-cast offensive curses in `stats.effective_dps`,
     # whereas players do NOT stop to self-cast a 1.5s-delay curse on 55 white packs (only Rares & Bosses).
     # Blasphemy applies socketed curses immediately as a 0-button aura across all 55 packs!
     _off_curses_map = {"despair", "elemental weakness", "vulnerability", "flammability", "conductivity", "hypothermia"}
@@ -4786,7 +4795,7 @@ def simulate_map_run(
     has_hoc_map = "hand of chayula" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
     has_off_curse_map = bool(buffs_low & _off_curses_map) and not getattr(stats, "cannot_apply_curses", False)
     if has_off_curse_map and not has_blasphemy_map:
-        pack_curse_factor = 0.92 if has_hoc_map else 0.82
+        pack_curse_factor = 0.92 if has_hoc_map else _hand_curse_on_packs(stats)
     else:
         pack_curse_factor = 1.0
     map_curse_up = 0.0 if getattr(stats, "cannot_apply_curses", False) else (1.0 if has_blasphemy_map else (0.75 if has_hoc_map else 0.30))

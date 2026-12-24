@@ -490,7 +490,7 @@ def witness_earned_config(
     freeze_dc = compute_freeze_duty_cycle(
         main_gem, supports or sup_names, stats, witnesses, one_button=one_button, game_data=game_data
     )
-    from .combat_mechanics import stays_frozen, trinity_affinity
+    from .combat_mechanics import paid_affinity, stays_frozen
     if freeze_dc.can_freeze_pinnacle:
         cfg["conditionEnemyChilled"] = True
         if stays_frozen(stats, freeze_dc):
@@ -701,7 +701,7 @@ def witness_earned_config(
 
     # Preserve/witness Trinity Resonance from live elemental damage shares so it is never silently wiped to 0.
     if "trinity" in equipped_names:
-        cfg["configResonanceCount"] = trinity_affinity(stats.element_rolls)
+        cfg["configResonanceCount"] = paid_affinity(stats, hit_speed)
 
     if "flame wall" in equipped_names and ("projectile" in tags or bool(skill_flags.get("projectile"))):
         cfg["flameWallAddedDamage"] = True
@@ -965,8 +965,10 @@ def verify_build_spec(
     final_minion = minion_ramp_stacks(main_gem, ev.stats)
     affinity = witnessed_cfg.get("configResonanceCount")
     if affinity is not None:  # the conditions above can change which element a hit counts for
-        from .combat_mechanics import trinity_affinity
-        affinity = trinity_affinity(ev.stats.element_rolls)
+        from .combat_mechanics import paid_affinity
+        from .rotation_optimizer import release_period
+        release = release_period(main_gem, next((g for g in ev.group_witnesses or () if g.index == 1), None), ev.stats.speed)
+        affinity = paid_affinity(ev.stats, 1 / release if release else None)
     if (final_rage != witnessed_cfg.get("multiplierRage", 0)
             or final_minion != witnessed_cfg.get("multiplierMinionRage", 0)
             or affinity != witnessed_cfg.get("configResonanceCount")):
