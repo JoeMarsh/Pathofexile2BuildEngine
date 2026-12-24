@@ -2,6 +2,7 @@
 
 Every test here has to pass against both, whichever POE2_POB_ROOT names.
 """
+import json
 import re
 from contextlib import closing
 
@@ -36,6 +37,11 @@ def stats(worker, *gems, **kwargs):
     ev = worker.evaluate_spec(spec(*gems, **kwargs))
     assert ev.ok, ev.error
     return ev.stats
+
+
+def rewards_are_options(worker):
+    """Before 0.28 the option gives the Spirit of King in the Mists and its passive 46213 gives it once more."""
+    return worker.evaluate_spec(dict(spec("Fireball"), nodes=[46213])).stats.spirit > stats(worker, "Fireball").spirit
 
 
 @pytest.mark.parametrize("option,stat,amount", REWARDS)
@@ -90,8 +96,7 @@ def test_a_file_from_before_the_quest_passives_keeps_its_rewards(worker):
 
 def test_a_reward_that_is_switched_off_beats_the_imported_passive(worker):
     """An imported 0.28 build lists its rewards among its passives, such as 46213 for King in the Mists."""
-    listed = worker.evaluate_spec(dict(spec("Fireball"), nodes=[46213]))
-    if listed.stats.spirit > stats(worker, "Fireball").spirit:
+    if rewards_are_options(worker):
         pytest.skip("this Path of Building still has the rewards as options")
     off = {"questAct 1FreythornKing In The Mists": False}
     listed = worker.evaluate_spec(dict(spec("Fireball", config=off), nodes=[46213]))
@@ -115,3 +120,16 @@ def test_items_keep_the_type_names_the_engine_plans_with(worker, items, skill, m
     st = stats(worker, skill, items=items)
     assert (st.equipped_weapon1_type, st.equipped_weapon2_type) == (main, off)
     assert st.total_dps > 0
+
+
+def test_the_data_export_keeps_its_names_and_leaves_rewards_out(worker, tmp_path):
+    """Both versions give the optimiser the same item names, and no campaign reward as a passive to plan with."""
+    worker.extract_game_data(tmp_path)
+    load = lambda name: json.loads((tmp_path / name).read_text(encoding="utf8"))
+    types = {base["type"] for base in load("bases.json")["bases"]}
+    assert {"Staff", "Shield"} <= types and not types & {"Quarterstaff", "Buckler", "Targe", "Tower Shield", "Crest Shield"}
+    categories = {unique["category"] for unique in load("uniques.json")["uniques"]}
+    assert {"staff", "shield"} <= categories
+    assert not categories & {"quarterstaff", "buckler", "targe", "towershield", "crestshield"}
+    if not rewards_are_options(worker):
+        assert "46213" not in load("tree.json")["nodes"]

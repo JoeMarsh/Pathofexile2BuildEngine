@@ -1695,7 +1695,8 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 	local ok3, err3 = writeJsonFile(cacheDir .. "/bases.json", { bases = basesOut })
 	if not ok3 then return dkjson.encode({ ok = false, error = err3 }) end
 
-	-- Uniques (from PoB2's loaded unique database)
+	-- Uniques (from PoB2's loaded unique database). Its files follow the item types, see ENGINE_ITEM_TYPE.
+	local UNIQUE_CATEGORIES = { quarterstaff = "staff", buckler = "shield", targe = "shield", towershield = "shield", crestshield = "shield" }
 	local uniquesOut = {}
 	if data.uniques then
 		for category, list in pairs(data.uniques) do
@@ -1716,7 +1717,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 								end
 							end
 							table.insert(uniquesOut, {
-								category = category,
+								category = UNIQUE_CATEGORIES[category] or category,
 								name = lines[1],
 								base = realBase,
 								raw = raw,
