@@ -49,17 +49,15 @@ Many open PRs show failed checks. Official repaired its tests in [#2974](https:/
 | [#2931](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2931) | Unusable off-hand items in tree comparisons |
 | [#2910](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2910) | Rage loss and delay from game values |
 | [#2883](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2883) | Uruk's Smelting |
-| [#2878](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2878) | Mana cost of crossbow skills whose ammo skill has none. The bridge carries the same fix. Another contributor tested it together with their [#3047](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3047), which gives skills without a base cost no added costs, so crossbow skills need this fix once #3047 is merged. Updated to the latest `dev` on 23 December |
 | [#2875](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2875) | Incendiary Shot, Heat and Fragment Ignite stats |
 | [#2874](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2874) | Shield Wall shatter multiplier and option |
 
-These five, open since 23 December, are in no Preview commit. The bridge corrects the same faults, except #3056: the engine first needs the share of a fight that is spent within 4 metres.
+These four, open since 23 December, are in no Preview commit. The bridge corrects the same faults, except #3056: the engine first needs the share of a fight that is spent within 4 metres.
 
 | PR | Change | Rule |
 |---|---|---|
 | [#3055](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3055) | Trap Limit read from the game constants | `trap_limit` |
 | [#3056](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3056) | Threshold stats of Overwhelming Presence | `overwhelming_presence_threshold` |
-| [#3057](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3057) | 30% for Exposure without its own value | `exposure_default_value` |
 | [#3058](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3058) | Damage penalty for additional Aftershocks of Molten Fissures | `fissure_aftershock_damage` |
 | [#3059](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3059) | "Targets that are not Poisoned" follows the Poisoned condition, and a number of Poisons counts as Poisoned | `unpoisoned_target_bonus` |
 
@@ -166,6 +164,8 @@ Commits that only expose numbers to our engine need no PR: `5c6c35bc5` `931dd70a
 
 | PR | Change |
 |---|---|
+| [#3057](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3057) | 30% for Exposure without its own value (`exposure_default_value`), 24 December. Not in Preview, the bridge corrects it |
+| [#2878](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2878) | Mana cost of crossbow skills whose ammo skill has none, 24 December. The bridge carries the same fix |
 | [#2960](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2960) | Low Life with Chaos Inoculation |
 | [#2958](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2958) | Inactive charms counted as unequipped |
 | [#2946](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2946) | Searing Flame |
@@ -188,9 +188,12 @@ Commits that only expose numbers to our engine need no PR: `5c6c35bc5` `931dd70a
 | [#2881](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2881) | #2861 solves Flameblast |
 | [#2879](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2879) | Wrong. Support gems still need 5 of an attribute. Reverted in Preview |
 
-## Official against Preview, 23 December 2026
+## Official against Preview, 24 December 2026
 
-Official `dev` at `253ac8a8f`, Preview at `41e35bb34`, merge base `2e216b11f`. Read only, nothing merged yet. Stay on Preview: official has no cooldown on trap explosions, no Multitrap and no rearm wording.
+Official `dev` at `99167851c`, Preview at `41e35bb34`, merge base `2e216b11f`. Read only, nothing merged yet. Official has 99 commits that Preview lacks and Preview 234 that official lacks. A trial merge conflicts in 26 files, among them `CalcOffence.lua`, `CalcTriggers.lua`, `ModParser.lua` and four skill files.
+
+- Official now has the 1.0.1 passive tree ([#3066](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3066)) and the 1.0.1 skill export (`3e66e132e`). Preview still has 1.0.0 of both. Item mods and uniques have no 1.0.1 export yet.
+- Stay on Preview: official has no cooldown on trap explosions, no Multitrap and no rearm wording.
 
 Before `dev` goes into Preview:
 
@@ -198,7 +201,9 @@ Before `dev` goes into Preview:
 - [#2951](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2951) and [#2970](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2970) turned the quest options into passive nodes. `engine_bridge.lua` (Medallion charm slot) and `campaign_boss_benchmark.py` still set the options, which would do nothing without an error.
 - `AdditionalSkillLimit` in Preview and `SkillLimit` in official are the same limit. Keep one name.
 
-Open PRs of others worth taking: [#3021](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3021), [#2999](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2999), [#3050](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3050), [#3046](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3046), [#2995](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2995), [#3020](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3020), [#3048](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3048), [#3044](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3044), [#3019](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3019), [#3011](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3011), [#2988](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2988), [#3049](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3049), [#2572](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2572). [#2663](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2663) (Benevolence) does what the bridge already does. [#2696](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2696) moves many skills, so test it in a step of its own, together with [#3021](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3021). [#2846](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2846) (Impale) overlaps our Impale commits.
+Official took these on 24 December, so the merge brings them: [#2999](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2999), [#3046](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3046), [#2995](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2995), [#3020](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3020), [#3048](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3048), [#3044](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3044), [#3019](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3019), [#3011](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3011), [#2988](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2988), [#3049](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3049), and [#3047](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3047).
+
+Still open and worth taking: [#3050](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3050), [#2572](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2572). [#2663](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2663) (Benevolence) does what the bridge already does. [#2696](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2696) moves many skills, so test it in a step of its own, together with [#2588](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2588), which replaces the closed [#3021](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/3021). [#2846](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2/pull/2846) (Impale) overlaps our Impale commits.
 
 ## Other people's PRs that Preview took early
 
