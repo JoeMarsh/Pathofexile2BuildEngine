@@ -3205,7 +3205,7 @@
     {
       "id": "life_remnants_collection",
       "coverage": {
-        "priority": 1,
+        "priority": 2,
         "systems": {
           "engine": {
             "state": "tested",
@@ -3214,7 +3214,7 @@
             "patch": "poe2_1.0"
           }
         },
-        "next": "Count a melee attacker in a boss fight over 30 s with the Life number visible."
+        "next": "Count a boss fight of 20 s or more by a player who is not in the list, under the text in this rule."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -3225,7 +3225,7 @@
         "kind": "resource",
         "name": "Life"
       },
-      "summary": "Sanguimancy grants Life Remnants. A hit leaves one at most every three seconds, a kill 25% of the time. One restores 410 Life at level 20, up to 1.5 times maximum Life. Five players picked up 32 of 50 possible ones on bosses, the weakest 2 of 5.",
+      "summary": "Sanguimancy grants Life Remnants. A hit leaves one at most every three seconds, a kill 25% of the time. One restores 410 Life at level 20, up to 1.5 times maximum Life. Two auditors counted 32 of 50 and 17 of 23 possible ones on bosses in fights of about 20 s and more, under different texts, so the share stays open.",
       "pricing_constraints": {
         "interaction_mode": "remnant_pickup"
       },
@@ -3239,8 +3239,8 @@
         ]
       },
       "verification_questions": [
-        "What share does a melee attacker pick up in a boss fight over 30 seconds?",
-        "Do recovery rate and \"Cannot Recover Life other than from Leech\" apply to Remnants?"
+        "What share does another player pick up in a boss fight over 20 seconds, best in melee?",
+        "Do builds that hit less often than every three seconds get fewer?"
       ],
       "parts": {
         "supply": {
@@ -3262,40 +3262,40 @@
         "boss_collection": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "The share picked up on a lone boss.",
+          "scope": "The share picked up on a lone boss. A try is every full 3 s from the first hit to the kill, without 3 s or longer in which the boss is gone. A success is one step of Life of at least 70% of a Remnant between two samples of 0.25 s. Fights under 20 s are reported apart.",
           "evidence": [
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.bilibili.com/video/BV1YqC2z1EYK/",
-              "conditions": "109.8 to 144.6 s, a caster: 7 of 10 possible picked up. Life number read every 0.2 to 0.5 s, possible is one every 3 s"
+              "conditions": "109.8 to 144.6 s, a caster: 7 of 10 possible picked up. Life number read every 0.2 to 0.5 s, possible is one every 3 s. Second count, 22.7 s: 6 of 7"
             },
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.bilibili.com/video/BV13pU5zeErT/",
-              "conditions": "139.75 to 170.5 s, bleeding, mid range: 8 of 11. Life number read every 0.2 to 0.5 s, possible is one every 3 s"
+              "conditions": "139.75 to 170.5 s, bleeding, mid range: 8 of 11. Life number read every 0.2 to 0.5 s, possible is one every 3 s. Second count, 30.75 s: 8 of 10"
             },
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.bilibili.com/video/BV1p8UkzYEU7/",
-              "conditions": "12.4 to 42.8 s, boss of act 6: 7 of 8. Life number read every 0.2 to 0.5 s, possible is one every 3 s"
+              "conditions": "12.4 to 42.8 s, boss of act 6: 7 of 8. Life number read every 0.2 to 0.5 s, possible is one every 3 s. Second auditor: leave this fight out, that boss gives more than one Remnant per 3 s"
             },
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.bilibili.com/video/BV1D7C1z6EUG/",
-              "conditions": "182.4 to 237.5 s, two bosses of T15 maps: 8 of 16. Life number read every 0.2 to 0.5 s, possible is one every 3 s"
+              "conditions": "182.4 to 237.5 s, two bosses of T15 maps: 8 of 16. Life number read every 0.2 to 0.5 s, possible is one every 3 s. Second count from the first hit on: 3 of 6 in 20.5 s and 4 of 5 in 16.2 s"
             },
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.bilibili.com/video/BV1o1UkzHE6W/",
-              "conditions": "0.2 to 18.7 s, close range and dodging: 2 of 5 below the limit, the fight had begun before the film. Life number read every 0.2 to 0.5 s, possible is one every 3 s"
+              "conditions": "0.2 to 18.7 s, close range and dodging: 2 of 5 below the limit, the fight had begun before the film. Life number read every 0.2 to 0.5 s, possible is one every 3 s. Second count, 19.4 s: 2 of 6"
             }
           ],
-          "next": "Count a melee attacker in a boss fight over 30 s with the Life number visible."
+          "next": "Count a boss fight of 20 s or more by a player who is not in the list, under the text in this rule."
         }
       },
       "validation": {
@@ -3311,10 +3311,10 @@
           "https://www.bilibili.com/video/BV1D7C1z6EUG/",
           "https://www.bilibili.com/video/BV1o1UkzHE6W/"
         ],
-        "checked_by": "one auditor, a second one is recounting",
-        "refutation": "Not tried yet. No melee attacker was counted, and the share of the weakest player rests on five possible Remnants.",
+        "checked_by": "two auditors, the second counted before reading the first result",
+        "refutation": "The second auditor could not refute the pickup and proposes 0.29 of the possible Remnants, about 40 Life per second. Two texts gave two readings (0.14 to 0.31 for the weakest player), and the two new players, one in melee with 5 of 5, only fight under 20 s. The audit process then asks for one more player.",
         "score_effect": "157 Blood Mage builds without the old payment: middle 0.0, five lose more than 2, the largest 16.6 (39.0 to 22.4, Elemental Weakness). None stands in a top 20.",
-        "overturned_by": "A close range fight of 30 s or more whose low end is below the paid share."
+        "overturned_by": "A new player in a fight of 20 s or more, counted under the text of this rule."
       }
     },
     {
@@ -14306,6 +14306,558 @@
           "unit": "Doom Blasts on a lone boss for each cast of the Curse",
           "basis": "Three fights of two players with a limit of two areas and no activation delay: 11 of 11, 15 of 17 and 14 of 18 casts. Low end of a 90% interval by fight 0.70, over all 46 casts 0.76"
         }
+      }
+    },
+    {
+      "id": "not_hit_recently_share",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "The state follows the hits of the simulated fight and map. Effective health in the score uses the state after a hit.",
+            "test": "tests/test_after_a_hit.py::test_a_hit_ends_the_doubled_evasion_for_four_seconds",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "partial",
+            "note": "Preview has a tick box for the state and shows the values before a hit. The bridge exports both.",
+            "test": "tests/test_after_a_hit.py::test_hyrris_ire_loses_half_its_evasion_after_a_hit"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Searches that rank by the total effective health of Path of Building still read the value before a hit. Attack speed after a hit is not paid."
+          }
+        },
+        "next": "Read the gaps between hits off films with a visible Life or Energy Shield number."
+      },
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "item",
+        "name": "Hyrri's Ire, Careful Consideration and other bonuses while not Hit Recently"
+      },
+      "consumer": {
+        "kind": "defence",
+        "name": "Evasion, Deflection and damage taken"
+      },
+      "summary": "Path of Building shows a character that nobody has hit, so Hyrri's Ire doubled its Evasion for a whole fight. Recently is four seconds. Since v3.29 every hit of the simulation ends the bonus for that long. 470 of 1,119 saved builds wear Hyrri's Ire.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, KeywordPopups 44 and Stats 20951",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "double_evasion_rating_if_you_havent_been_hit_recently",
+          "evasion_rating_+%_if_have_not_been_hit_recently",
+          "evasion_+%_if_hit_recently"
+        ]
+      },
+      "verification_questions": [
+        "How long are the gaps between two hits on a player in a T15 map and on a pinnacle boss?"
+      ],
+      "parts": {
+        "window": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "Recently means the past four seconds.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "row": "KeywordPopups 44",
+              "text": "Recently refers to the past 4 seconds.",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0"
+            }
+          ]
+        },
+        "gaps": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "How often real bosses and packs hit. Hits of 2% or more within 2.5 s as one group: the simulation gives 7 to 12 a minute in maps, films 2.9 to 5.5. A simulated map is squeezed into about three minutes, so it holds about 23 groups, one stretch of film 25 to 35.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=RcDEdqMFB7Y",
+              "conditions": "20 to 540 s, an Abyssal Lich in maps: 25 groups of hits, 2.9 a minute"
+            }
+          ],
+          "next": "Read the gaps between hits off films."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, KeywordPopups 44"
+        ],
+        "checked_by": "one auditor and the integrating session",
+        "refutation": "Not tried yet.",
+        "score_effect": "64 builds with Hyrri's Ire among the leaders and the most played: 30 lose more than 2 points, nearly all because they no longer survive maps. Largest: Stormweaver Comet 54.0 to 31.0, Deadeye Rend 48.6 to 31.8. 92 builds with only a passive of this kind: middle 0.0.",
+        "overturned_by": "Films in which hits come at another rate than in the simulation."
+      }
+    },
+    {
+      "id": "dark_whispers_boss_contact",
+      "coverage": {
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "Ten were paid until v3.28 and none since. 344 saved builds wear the ring.",
+            "test": "tests/test_after_a_hit.py::test_nobody_gets_stacks_that_a_build_did_not_earn",
+            "patch": "poe2_1.0"
+          }
+        },
+        "next": "Read the counter in a boss fight of a Veilpiercer player at range."
+      },
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "item",
+        "name": "Veilpiercer"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Curse magnitude"
+      },
+      "summary": "A Dark Whisper gives 4% increased Curse magnitude, up to ten. One is gained every second while a Cursed enemy is in the Presence, they last 8 seconds and cost 3% of Life, mana and Energy Shield each when they expire. Path of Building assumes ten. The engine pays none until a film shows how many a player holds.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_buff"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, KeywordPopups 143 and Stats 24721, 24722",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "gain_dark_whispers_every_second_there_is_a_cursed_enemy_in_presence",
+          "curse_effect_+%_per_dark_whispers_stack"
+        ]
+      },
+      "verification_questions": [
+        "How many Dark Whispers does a player hold during a boss fight at casting range?"
+      ],
+      "parts": {
+        "value": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "4% each, at most ten.",
+          "evidence": [
+            {
+              "kind": "client_text",
+              "row": "KeywordPopups 143",
+              "text": "Curses you inflict have 4% increased Curse Magnitudes for each Dark Whisper you have. You can have a maximum of 10 Dark Whispers.",
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0"
+            }
+          ]
+        },
+        "contact": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Seconds with a Cursed boss inside the Presence.",
+          "evidence": [],
+          "next": "Read the counter in a boss fight."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, KeywordPopups 143"
+        ],
+        "checked_by": "one auditor and the integrating session",
+        "refutation": "Not tried yet.",
+        "score_effect": "24 leading and popular builds that wear Veilpiercer: middle -0.7, the largest loss is 1.9.",
+        "overturned_by": "A film with a steady count of ten on a boss at range."
+      }
+    },
+    {
+      "id": "stacks_of_worn_uniques",
+      "coverage": {
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "Full stacks were paid until v3.28 and none since.",
+            "test": "tests/test_after_a_hit.py::test_nobody_gets_stacks_that_a_build_did_not_earn",
+            "patch": "poe2_1.0"
+          }
+        },
+        "next": "No leading build uses them. Price the stacks from their client supply when one does."
+      },
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "item",
+        "name": "The Leviathan, Infernal Step and Demon Form"
+      },
+      "consumer": {
+        "kind": "stat",
+        "name": "Armour, Fire damage and Demonflame"
+      },
+      "summary": "Path of Building assumes ten Leviathan Scales, three Sacrificial Flames and ten stacks of Demonflame when nobody enters a number. Each has to be gained and can be lost. The engine starts at none.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_buff"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, Stats 26907, 26908 and 27304 to 27306",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "unique_body_armour_gain_1_leviathan_plate_every_Xms",
+          "gain_1_sacrificial_flame_on_skill_use",
+          "sacrificial_flame_count"
+        ]
+      },
+      "verification_questions": [
+        "How many Leviathan Scales does a player keep who gets stunned?",
+        "What does a Sacrificial Flame cost in Life during a boss fight?"
+      ],
+      "parts": {
+        "upkeep": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Stacks held in a fight.",
+          "evidence": [],
+          "next": "Price the supply when a leading build uses one."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, Stats 26907 to 27306"
+        ],
+        "checked_by": "one auditor and the integrating session",
+        "refutation": "Not tried yet.",
+        "score_effect": "One leading build of 167 used one of them and loses 1.6 points.",
+        "overturned_by": "A film that shows full stacks through a boss fight."
+      }
+    },
+    {
+      "id": "incendiary_shot_heat_supply",
+      "coverage": {
+        "priority": 2,
+        "systems": {
+          "trainer": {
+            "state": "tested",
+            "note": "Paid for every shot until v3.28 and not at all since.",
+            "test": "tests/test_batch2_mechanics_fixes.py::test_e9_verifier_witnesses_heat_only_with_rapid_shot",
+            "patch": "poe2_1.0"
+          }
+        },
+        "next": "Count the bolts between heated shots on film, then charge their time."
+      },
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Rapid Shot"
+      },
+      "consumer": {
+        "kind": "skill",
+        "name": "Incendiary Shot"
+      },
+      "summary": "Incendiary Shot uses 5 Heat for 100% more Ignite magnitude. The engine paid that for every shot as soon as Rapid Shot was socketed, without the time to fire the bolts that supply the Heat.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0 client, GrantedEffectStatSets 205",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "incendiary_shot_ignite_duration_+%_final_per_shotgun_pellet_hit"
+        ]
+      },
+      "verification_questions": [
+        "How many bolts of Rapid Shot does a player fire between two heated Incendiary Shots, and in which share of the time does the heated Ignite burn?"
+      ],
+      "parts": {
+        "supply": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Heat per bolt and the time to gain it.",
+          "evidence": [],
+          "next": "Count the bolts between heated shots on film."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "client build 27491293, GrantedEffectStatSets 205"
+        ],
+        "checked_by": "one auditor and the integrating session",
+        "refutation": "Not tried yet.",
+        "score_effect": "Two Gemlings lose 6.0 and 6.1 points (57.1 to 51.1 and 69.8 to 63.7), part of it from Veilpiercer. A Deadeye loses 4.0 (74.3 to 70.3).",
+        "overturned_by": "A film in which nearly every shot is heated without extra bolts."
+      }
+    },
+    {
+      "id": "player_corrupted_blood",
+      "coverage": {
+        "priority": 3,
+        "systems": {
+          "engine": {
+            "state": "missing",
+            "note": "Not paid. A priced version with tests is kept with the audit files."
+          }
+        },
+        "next": "A second auditor reads the two films again.",
+        "parked": {
+          "effect": "About 1 point on Exsanguinate with a source of Bleeding, none without",
+          "measured_on": "The best saved Blood Mage Exsanguinate, 21.0 points",
+          "returns_when": "A build with Exsanguinate and strong Bleeding or a strong second skill enters a list"
+        }
+      },
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Exsanguinate"
+      },
+      "consumer": {
+        "kind": "ailment",
+        "name": "Bleeding and other damage"
+      },
+      "summary": "Exsanguinate stores 200% of its hit as Corrupted Blood. Other damage takes the same Life once more until the store is empty. Its own hits cannot use it, so the skill alone gains nothing. Two players show the doubled rate of damage over time.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0.1 client, stat text and KeywordPopups",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "inflict_%_of_damage_as_corrupted_blood_on_hit"
+        ]
+      },
+      "verification_questions": [
+        "Do hits of a second skill such as Eternal Screams count twice while the store lasts?"
+      ],
+      "parts": {
+        "own_damage_over_time": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Damage over time counts twice while the store lasts. Player B used 0.45 to 0.81 of the store in seven cycles.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=wWVTBP2UpN4",
+              "conditions": "From 195.89 s, Nero alone: 415 per tick, 830 for twelve ticks after an Exsanguinate hit, then 415 again"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=4-rcfu_HgeQ",
+              "conditions": "Bleeding build on Xesht and Phya: the rate doubles for two to three ticks after each hit"
+            }
+          ],
+          "next": "A second auditor reads the two films again."
+        },
+        "second_skill": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "Hits of another skill, minions and allies.",
+          "evidence": [],
+          "next": "Isolate one hit of Eternal Screams after an Exsanguinate hit."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "https://www.youtube.com/watch?v=wWVTBP2UpN4",
+          "https://www.youtube.com/watch?v=4-rcfu_HgeQ"
+        ],
+        "checked_by": "one auditor",
+        "refutation": "Not tried yet.",
+        "score_effect": "Best saved build: 0. With Bleeding about +1.0 of 21 points.",
+        "overturned_by": "A lone boss whose damage over time keeps its rate after an Exsanguinate hit."
+      }
+    },
+    {
+      "id": "manual_curse_boss_uptime",
+      "coverage": {
+        "priority": 1,
+        "next": "A second auditor counts the four films again and adds three players, one on a map boss.",
+        "systems": {
+          "trainer": {
+            "state": "partial",
+            "note": "Known overpayment: a damage curse cast by hand still counts for the whole boss fight, on 136 of 167 leading builds. The verdict of the second auditor sets the price in the next rules version."
+          }
+        }
+      },
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "skill",
+        "name": "Elemental Weakness, Despair and other damage curses cast by hand"
+      },
+      "consumer": {
+        "kind": "stat",
+        "name": "Damage to a boss"
+      },
+      "summary": "A curse cast by hand lands after 1.5 seconds and lasts 9 at gem level 20. In boss fights of four players it was on for 100%, 86%, 61% and 45% of the time in which the boss could be damaged.",
+      "pricing_constraints": {
+        "interaction_mode": "debuff_feed"
+      },
+      "evidence": {
+        "source": "Films of patch 1.0, one frame every half second",
+        "patch": "poe2_1.0",
+        "url": "https://www.youtube.com/watch?v=FacRUnQ_XSM"
+      },
+      "verification_questions": [
+        "Which share do further players reach, also on map bosses?",
+        "Does the share follow from the length of the fight, the delay and the duration?"
+      ],
+      "parts": {
+        "uptime": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of the time in which the boss can be damaged. Not for Blasphemy, triggers, items or Cursed Ground.",
+          "next": "A second count with more players.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=gtU3jgn_Ex4",
+              "conditions": "Despair, on in 41 of 41 samples"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=tL9KoTGJaGE",
+              "conditions": "Despair, on in 37 of 43 samples"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=FacRUnQ_XSM",
+              "conditions": "Elemental Weakness, on in 64 of 141 samples"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=RJjOsvOHi_w",
+              "conditions": "Despair, on in 33 of 54 samples"
+            }
+          ]
+        },
+        "cast_cost": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "The engine charges 6.8% of the time, equal to 5.8 casts a minute. Films show 2.5 to 6.7 as a floor.",
+          "evidence": [],
+          "next": "A film with a visible cast bar."
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "https://www.youtube.com/watch?v=gtU3jgn_Ex4",
+          "https://www.youtube.com/watch?v=tL9KoTGJaGE",
+          "https://www.youtube.com/watch?v=FacRUnQ_XSM",
+          "https://www.youtube.com/watch?v=RJjOsvOHi_w"
+        ],
+        "checked_by": "one auditor, a second one is counting",
+        "refutation": "Running.",
+        "score_effect": "Without the curse 11 leading builds lose 3.5 points on average and 6.6 at most.",
+        "overturned_by": "Further players whose shares move the low end by more than 0.1."
+      }
+    },
+    {
+      "id": "blood_fever_on_own_blood_ground",
+      "coverage": {
+        "priority": 2,
+        "next": "A second auditor reads both films again and looks for Ground from another source than Vaal Standard.",
+        "systems": {
+          "engine": {
+            "state": "missing",
+            "note": "Not paid, and Path of Building does not read the passive."
+          }
+        }
+      },
+      "status": "unverified_hypothesis",
+      "producer": {
+        "kind": "passive",
+        "name": "Sanguinic Corruption with Vaal Standard"
+      },
+      "consumer": {
+        "kind": "stat",
+        "name": "Damage of hits to a boss"
+      },
+      "summary": "An enemy on the player's own Blood Ground takes Corrupted Blood of 2% of its maximum Life per second, bosses included. Hits take that Life once more, damage over time does not. Two Knights show it on film. The passive alone gives nothing, the boss has to stand on the Ground.",
+      "pricing_constraints": {
+        "interaction_mode": "debuff_feed"
+      },
+      "evidence": {
+        "source": "PoE2 1.0.1 client text of Blood Fever and films of patch 1.0",
+        "patch": "poe2_1.0",
+        "url": "https://www.youtube.com/watch?v=XDE9YQS4Lcg"
+      },
+      "verification_questions": [
+        "Which share of a boss fight does the boss stand on the player's own Blood Ground?",
+        "Does Ground from the Bat Idol or a flask belt work on a boss as well?"
+      ],
+      "parts": {
+        "supply": {
+          "kind": "fixed_value",
+          "state": "unresolved",
+          "scope": "2% of maximum Life per second, at most half of maximum Life stored.",
+          "next": "A second auditor reads both films again and looks for Ground from another source than Vaal Standard.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=wxz4azHJ-aA",
+              "conditions": "Unique map boss, 1904 s and 1931 s: 1.96 to 1.97% per second"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=XDE9YQS4Lcg",
+              "conditions": "Five endgame bosses: 1.85 to 2.04% per second"
+            }
+          ]
+        },
+        "uptime": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Time of a boss on the Ground of Vaal Standard.",
+          "next": "A second auditor reads both films again and looks for Ground from another source than Vaal Standard.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=wxz4azHJ-aA",
+              "conditions": "45 of 66 s"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=XDE9YQS4Lcg",
+              "conditions": "33 of 33 s in a cut film"
+            }
+          ]
+        }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-24",
+        "patch": "poe2_1.0",
+        "sources": [
+          "https://www.youtube.com/watch?v=wxz4azHJ-aA",
+          "https://www.youtube.com/watch?v=XDE9YQS4Lcg"
+        ],
+        "checked_by": "one auditor",
+        "refutation": "Not tried yet.",
+        "score_effect": "Not measured. By arithmetic up to 43% more damage in a fight of 50 s for a build that only hits, 9% in one of 10 s.",
+        "overturned_by": "A boss that shows the icon while its store does not grow by 2% per second."
       }
     }
   ]

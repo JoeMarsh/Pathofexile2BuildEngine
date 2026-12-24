@@ -116,17 +116,20 @@ def test_e9_synergy_prefers_rolling_magma_and_rapid_shot():
     assert inc.earned_config.get("incendiaryShotConsumedHeat") is True
 
 
-def test_e9_verifier_witnesses_heat_only_with_rapid_shot():
+def test_e9_verifier_witnesses_heat_only_with_rapid_shot(monkeypatch):
+    from poe2_engine import combat_mechanics
     gd = load_game_data(auto_extract=False)
     gem = gd.find_gem("Incendiary Shot")
     st = BuildStats.from_dict({"mana": 500.0, "speed": 2.0})
     cfg_no, _ = witness_earned_config({}, gem, [], [], st, supports=[], game_data=gd)
     assert not cfg_no.get("incendiaryShotConsumedHeat")
-    cfg_yes, _ = witness_earned_config(
-        {}, gem, [],
-        [{"label": "Rapid Shot", "enabled": True, "gems": [{"name": "Rapid Shot", "enabled": True}]}],
-        st, supports=[], game_data=gd,
-    )
+    rapid = [{"label": "Rapid Shot", "enabled": True, "gems": [{"name": "Rapid Shot", "enabled": True}]}]
+    # Nobody has counted how many shots are heated, so the rule is open and pays nothing.
+    cfg_open, _ = witness_earned_config({}, gem, [], rapid, st, supports=[], game_data=gd)
+    assert not cfg_open.get("incendiaryShotConsumedHeat")
+    real = combat_mechanics.training_verified
+    monkeypatch.setattr(combat_mechanics, "training_verified", lambda rule: rule == "incendiary_shot_heat_supply" or real(rule))
+    cfg_yes, _ = witness_earned_config({}, gem, [], rapid, st, supports=[], game_data=gd)
     assert cfg_yes.get("incendiaryShotConsumedHeat") is True
 
 

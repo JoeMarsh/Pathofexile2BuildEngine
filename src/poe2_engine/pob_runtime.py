@@ -102,6 +102,10 @@ class BuildStats:
     deflect_chance: float = 0.0
     conditional_deflect: bool = False
     deflect_effect: float = 40.0
+    # The four seconds after a hit: shares of Evasion and of the damage taken, and the chance to deflect (None: unchanged).
+    evasion_after_hit: float = 1.0
+    damage_taken_after_hit: float = 1.0
+    deflect_after_hit: float | None = None
     spell_block_chance: float = 0.0
     es_regen: float = 0.0
     life_leech_rate: float = 0.0
@@ -471,6 +475,9 @@ class BuildStats:
             deflect_chance=float(d.get("deflectChance", 0.0)),
             conditional_deflect=bool(d.get("conditionalDeflect", False)),
             deflect_effect=float(d.get("deflectEffect", 40.0) or 40.0),
+            evasion_after_hit=float(d.get("evasionAfterHit", 1.0)),
+            damage_taken_after_hit=float(d.get("damageTakenAfterHit", 1.0)),
+            deflect_after_hit=None if d.get("deflectAfterHit") is None else float(d["deflectAfterHit"]),
             spell_block_chance=float(d.get("spellBlockChance", 0.0)),
             es_regen=float(d.get("esRegen", 0.0)),
             life_leech_rate=float(d.get("lifeLeechRate", 0.0)),

@@ -406,6 +406,12 @@ def score_evaluation(
     eff_phys_max_hit = s.phys_max_hit * stagger_adj * deflect_mh_mult
     eff_ele_max_hit = s.min_ele_max_hit * stagger_adj * deflect_mh_mult
     eff_total_ehp = s.total_ehp * stagger_adj
+    if s.evasion_after_hit != 1.0 or s.damage_taken_after_hit != 1.0:
+        # Total EHP is spent over many hits, and all but the first of a series meet the character after a hit.
+        from .sim import _HitRecently
+        evade = min(0.95, max(0.0, s.evade_chance / 100.0))
+        after = _HitRecently(s, evade, 0.0).hit
+        eff_total_ehp *= (1.0 - evade) / max(0.05, 1.0 - after[0]) / max(0.05, after[2])
     if is_ci_mom_no_eb and pool > 0.0:
         # Strip phantom Mana-behind-1-Life inflation from PoB2 MaxHit / TotalEHP on non-EB CI builds
         raw_pool_with_mana = max(pool, s.life + s.energy_shield + unreserved_mana * mom_frac)

@@ -26,8 +26,8 @@ from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.28"
-ENCOUNTER_RULES_VERSION = "v3.28"
+SIM_VERSION = "v3.29"
+ENCOUNTER_RULES_VERSION = "v3.29"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -698,6 +698,34 @@ class SimSuiteReport:
                 "details": dict(self.hc_stress.details),
             }
         return out
+
+
+RECENTLY_SECONDS = 4.0
+
+
+class _HitRecently:
+    """Evasion, Deflection and damage taken before and after a hit. "Recently" is four seconds (client keyword).
+
+    Path of Building shows a character that nobody has hit. Hyrri's Ire doubles its Evasion only in that state.
+    """
+
+    def __init__(self, stats: BuildStats, evade_p: float, deflect_p: float):
+        self.calm = evade_p, deflect_p, 1.0
+        share = max(0.0, stats.evasion_after_hit)
+        cap = min(1.0, max(0.0, float(_constants().get("evadeChanceCap", 95.0)) / 100.0))
+        if share != 1.0 and 0.0 < evade_p < cap:
+            # evade_p = cap * evasion / (evasion + 4 * accuracy), so the accuracy follows from the shown chance.
+            evade_p = cap * share / (share + cap / evade_p - 1.0)
+        after = stats.deflect_after_hit
+        self.hit = evade_p, deflect_p if after is None else max(0.0, after / 100.0), stats.damage_taken_after_hit
+        self.until = -math.inf
+
+    def at(self, now: float) -> tuple[float, float, float]:
+        """Chance to evade, chance to deflect and share of the damage taken for a hit at this time."""
+        return self.hit if now < self.until else self.calm
+
+    def landed(self, now: float) -> None:
+        self.until = now + RECENTLY_SECONDS
 
 
 def _additional_deflect_chance(stats: BuildStats) -> float:
@@ -1909,6 +1937,7 @@ def simulate_boss_encounter(
     evade_p = _evasion_avoid_prob(stats.evasion, enemy_accuracy=boss_acc, pob_evade_chance=stats.evade_chance)
     block_p, spell_block_p, dmg_taken_on_block = _effective_block_probs(stats)
     deflect_p = _additional_deflect_chance(stats)
+    recent_hit = _HitRecently(stats, evade_p, deflect_p)
     deflect_eff = float(stats.deflect_effect) if float(getattr(stats, "deflect_effect", 0.0) or 0.0) > 0.0 else base_deflect_eff
     deflect_mult = max(0.0, 1.0 - max(0.0, min(max_deflect_eff, deflect_eff)) / 100.0)
     armour_ele_pct = max(0.0, float(getattr(stats, "armour_applies_to_ele_pct", 0.0) or 0.0))
@@ -2169,6 +2198,7 @@ def simulate_boss_encounter(
         cc_rate_per_s = 0.0
 
     for _ in range(runs):
+        recent_hit.until = -math.inf
         completed_runs += 1
         boss_hp = boss.hp
         if initial_state is not None:
@@ -2679,7 +2709,9 @@ def simulate_boss_encounter(
                         next_hit = active_t
             if active_t >= next_hit and boss_hp > 0 and phase_stall <= 0 and boss_cc_timer <= 0.0:
                 next_hit = active_t + eff_boss_hit_interval * rng.uniform(0.85, 1.15)
+                evade_p, deflect_p, state_taken = recent_hit.at(active_t)
                 if rng.random() > kite_avoid_p and rng.random() > evade_p:
+                    recent_hit.landed(active_t)
                     roll = (0. if move.phys else .5) if script else rng.random()
                     is_phys_hit = roll < 0.45
                     is_ele_hit = 0.45 <= roll < 0.85
@@ -2707,6 +2739,7 @@ def simulate_boss_encounter(
                             hit_dmg = ele_taken(raw_hit)
                         else:
                             hit_dmg = chaos_taken(raw_hit)
+                        hit_dmg *= state_taken
                         if hit_dmg > 0.0:
                             if conv_uninterruptible <= 0:
                                 es_recharge_delay = es_delay_cfg
@@ -2750,6 +2783,8 @@ def simulate_boss_encounter(
                     if uses is not None:
                         uses.interrupt()
                 else:
+                    evade_p, deflect_p, state_taken = recent_hit.at(active_t)
+                    recent_hit.landed(active_t)
                     sroll = rng.random()
                     is_phys_slam = sroll < 0.45
                     is_ele_slam = 0.45 <= sroll < 0.85
@@ -2777,6 +2812,7 @@ def simulate_boss_encounter(
                         slam_dmg = ele_taken(raw_slam)
                     else:
                         slam_dmg = chaos_taken(raw_slam)
+                    slam_dmg *= state_taken
                     if slam_dmg > 0.0:
                         if conv_uninterruptible <= 0:
                             es_recharge_delay = es_delay_cfg
@@ -4687,6 +4723,7 @@ def simulate_map_run(
     block_p, spell_block_p, dmg_taken_on_block = _effective_block_probs(stats)
     avg_block_p = 0.5 * (block_p + spell_block_p)
     deflect_p = _additional_deflect_chance(stats)
+    recent_hit, hit_clock = _HitRecently(stats, evade_p, deflect_p), 0.0
     deflect_eff = float(stats.deflect_effect) if float(getattr(stats, "deflect_effect", 0.0) or 0.0) > 0.0 else base_deflect_eff
     deflect_mult = max(0.0, 1.0 - max(0.0, min(max_deflect_eff, deflect_eff)) / 100.0)
     armour_ele_pct = max(0.0, float(getattr(stats, "armour_applies_to_ele_pct", 0.0) or 0.0))
@@ -4928,8 +4965,10 @@ def simulate_map_run(
         shock_mult: float,
     ) -> tuple[float, float, float, int, float]:
         nonlocal ghost_regen_timer
+        evade_p, deflect_p, state_taken = recent_hit.at(hit_clock)
         if roll() < evade_p:
             return cur_es, cur_mana, cur_life, cur_shrouds, cur_es_delay
+        recent_hit.landed(hit_clock)
         blk_p = block_p if is_phys else spell_block_p
         blk_m = dmg_taken_on_block if (blk_p > 0.0 and roll() < blk_p) else 1.0
         if blk_m <= 0.0:
@@ -4945,7 +4984,7 @@ def simulate_map_run(
         if deflect_p > 0.0 and roll() < deflect_p:
             raw_h *= deflect_mult
         mitigate = phys_damage if is_phys else ele_damage if is_ele else chaos_damage
-        mit_h = mitigate(raw_h)
+        mit_h = mitigate(raw_h) * state_taken
         if device:
             if is_phys and break_armour:
                 mit_h *= 1 + break_armour / (stats.armour + 10 * raw_h)
@@ -5014,6 +5053,7 @@ def simulate_map_run(
         es = kept + energy
 
     for run_idx in range(runs):
+        recent_hit.until = -math.inf
         completed_runs += 1
         owed = owed_ps = 0.0
         life = max_life
@@ -5210,6 +5250,7 @@ def simulate_map_run(
             waiting = es_recharge_delay - before if es_recharge_delay > before else 0.0
             es_recharge_delay = -1.0  # stays negative if no hit lands
             for _h in range(n_hits):
+                hit_clock = travel_t + pack_t - t_clear + before * (_h + 1)
                 hroll = roll()
                 is_p = hroll < PHYSICAL_SHARE
                 is_e = PHYSICAL_SHARE <= hroll < PHYSICAL_SHARE + ELEMENTAL_SHARE
@@ -5436,6 +5477,7 @@ def simulate_map_run(
                         continue
                     hit_scale = (1.0 if is_heavy else 0.4) * (1.20 if is_e else (0.68 if is_c else 1.0))
                     raw_r = mp.rare_burst_hit * hit_scale * rare_inc_dmg_mult * sc_mdmg * rng.uniform(0.82, 1.18)
+                    hit_clock = travel_t + pack_t + atk_t
                     es, mana, life, ghost_shrouds, es_recharge_delay = _apply_discrete_hit(
                         raw_r, is_p, is_e, is_c, es, mana, life, ghost_shrouds, es_recharge_delay, shock_r
                     )

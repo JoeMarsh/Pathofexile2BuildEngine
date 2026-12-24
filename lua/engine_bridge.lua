@@ -2146,6 +2146,38 @@ local function activeTotemReservation(env)
     end
 end
 
+-- Stacks that the calculator assumes when nobody enters a number. A build has to earn them, so the engine starts at none.
+local UNEARNED_DEFAULTS = { "multiplierDarkWhisper", "multiplierLeviathanScale", "multiplierSacrificialFlame", "demonFormStacks" }
+local function dropUnearnedDefaults()
+	local set = build.configTab.configSets[build.configTab.activeConfigSetId]
+	for _, name in ipairs(UNEARNED_DEFAULTS) do set.placeholder[name] = 0 end
+end
+
+-- Evasion, damage taken and Deflection in the four seconds after a hit. The calculator assumes nobody hit the character.
+-- The first two are shares of the shown values. Deflection is nil when nothing changes.
+local function afterAHit(modDB, out)
+	if not modDB or modDB:Flag(nil, "Condition:BeenHitRecently") then return 1, 1 end
+	local function values()
+		return calcLib.mod(modDB, nil, "Evasion", "ArmourAndEvasion", "Defences"), calcLib.mod(modDB, nil, "DamageTaken")
+	end
+	local evasion, taken = values()
+	local old = modDB.conditions.BeenHitRecently
+	modDB.conditions.BeenHitRecently = true
+	local hitEvasion, hitTaken = values()
+	modDB.conditions.BeenHitRecently = old
+	local share = evasion > 0 and hitEvasion / evasion or 1
+	local chance
+	local lost = safeNum(out.Evasion) * (1 - share) * modDB:Sum("BASE", nil, "EvasionGainAsDeflection") / 100
+	if lost ~= 0 and safeNum(out.DeflectChance) > 0 and out.DeflectChance < 100 then
+		local accuracy = round(calcLib.val(build.calcsTab.mainEnv.enemyDB, "Accuracy"))
+		local rating = safeNum(out.DeflectionRating) - lost * calcLib.mod(modDB, nil, "DeflectionRating")
+		local deflect = build.calcsTab.calcs.deflectChance
+		local before, after = deflect(out.DeflectionRating, accuracy), deflect(math.max(0, rating), accuracy)
+		chance = before > 0 and out.DeflectChance * after / before or 0
+	end
+	return share, taken > 0 and hitTaken / taken or 1, chance
+end
+
 -- What a hit deals after the projectile chained or forked, as a share of the first hit (Chain III: 40% less).
 local function laterHitShare(skill, stat)
 	local mods, cfg = skill and skill.skillModList, skill and skill.skillCfg
@@ -2732,6 +2764,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		local seconds = safeNum(out[name .. "LeechDuration"])
 		if rate > 0 and seconds > 0 then runningLeech[key] = { rate, seconds } end
 	end
+	local evasionAfterHit, damageTakenAfterHit, deflectAfterHit = afterAHit(modDB, out)
 	local res = {
 		ok = true,
 		appliedSupports = appliedSupports,
@@ -2806,6 +2839,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			evasion = safeNum(out.Evasion),
 			evadeChance = safeNum(out.EvadeChance),
 			deflectChance = safeNum(out.DeflectChance),
+			evasionAfterHit = evasionAfterHit,
+			damageTakenAfterHit = damageTakenAfterHit,
+			deflectAfterHit = deflectAfterHit,
 			-- Keep a guarantee that expires on deflection separate from unconditional deflection.
 			conditionalDeflect = (function()
 				for _, mod in ipairs(modDB and modDB.mods and modDB.mods.AlwaysDeflect or {}) do
@@ -4724,6 +4760,7 @@ local function applyBuildSpec(spec)
 	if not (spec.config and spec.config.purpleFlameStacks ~= nil) then
 		build.configTab.input.purpleFlameStacks = 0
 	end
+	dropUnearnedDefaults()
 	useLadderBossResists(build.configTab.input)
 	build.configTab:BuildModList()
 
@@ -4997,6 +5034,7 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 			end
 			useLadderBossResists(cfgInput)
 			build.configTab.input = cfgInput
+			dropUnearnedDefaults()
 			build.configTab:BuildModList()
 		end
 		if patch.beastList ~= nil then

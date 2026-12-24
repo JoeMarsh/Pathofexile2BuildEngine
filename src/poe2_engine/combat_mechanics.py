@@ -322,6 +322,8 @@ def restrict_unproven_config(cfg, gem):
     cfg.pop("Unbound", None)
     if requires_fire_infusion(gem) or not training_verified("infusion_remnant_supply_rates"):
         cfg.pop("conditionInfusionConsumedRecently", None)
+    if not training_verified("incendiary_shot_heat_supply"):
+        cfg.pop("incendiaryShotConsumedHeat", None)
 
 
 class ManaRemnantCycle:

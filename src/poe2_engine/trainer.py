@@ -3044,7 +3044,7 @@ def _run_loadout(
         all_profiles = (
             ("ci_es", "es_hybrid", "ci_es", "es_hybrid", "ci_evasion_es")
             if can_ci
-            else (("es_hybrid", "es_hybrid", "evasion_es", "ci_es") if can_ci_extended else ("es_hybrid", "es_hybrid", "evasion_es"))
+            else (("es_hybrid", "es_hybrid", "evasion_es", "ci_es", "ci_evasion_es") if can_ci_extended else ("es_hybrid", "es_hybrid", "evasion_es"))
         )
         hc_profiles = ("ci_es", "ci_es", "es_hybrid", "ci_evasion_es") if can_ci else ("es_hybrid", "es_hybrid", "evasion_es")
     elif is_top_right_ci_archetype:
