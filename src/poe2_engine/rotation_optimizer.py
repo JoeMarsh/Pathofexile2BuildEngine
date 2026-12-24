@@ -2233,16 +2233,23 @@ def rescore_main_supports_for_witnessed_state(
         0.0, link_budget - equipped_lineage_cost(game_data, {"skills": spec.get("skills", [])[1:]}, economy))
     if trace is not None:
         trace.update(available=available, incumbent=[g.name for g in current_supports], exclusions={})
+    # A character can hold one copy of each Lineage support, and several different ones.
+    elsewhere = {g.get("name") for group in spec.get("skills", [])[1:] if group.get("enabled", True)
+                 for g in group.get("gems", []) if g.get("enabled", True)}
 
-    def affordable(support):
-        if not support.is_lineage or available is None:
+    def affordable(support, chosen=()):
+        """Whether the budget pays for a Lineage support next to those already chosen. Without a budget it pays for one."""
+        if not support.is_lineage:
             return True
+        paid = [s.name for s in chosen if s.is_lineage]
+        if available is None:
+            return not paid and support.name not in elsewhere
         price = price_of_lineage_support(support.name, economy)
-        if price <= available + 1e-8:
-            return True
-        if trace is not None:
-            trace["exclusions"][support.name] = dict(reason="over_budget", price=price, available=available)
-        return False
+        left = available - sum(price_of_lineage_support(name, economy) for name in paid)
+        reason = "over_budget" if price > left + 1e-8 else "used_elsewhere" if support.name in elsewhere else ""
+        if reason and trace is not None:
+            trace["exclusions"][support.name] = dict(reason=reason, price=price, available=left)
+        return not reason
 
     max_s = min(len(current_supports) if current_supports else tier.support_slots, tier.support_slots)
     if max_s <= 0:
@@ -2294,7 +2301,6 @@ def rescore_main_supports_for_witnessed_state(
     )
     picked: list[GemInfo] = []
     used_fams: set[str] = set()
-    used_lin = False
     for row in rows:
         r_dps = float(row.get("dps", 0.0) or 0.0)
         if r_dps <= base_dps * 1.005:
@@ -2303,17 +2309,15 @@ def rescore_main_supports_for_witnessed_state(
         sg = game_data.support_gems_by_name.get(r_name) or game_data.gems_by_name.get(r_name)
         if sg is None or not game_data.can_support_gem(main_gem, sg):
             continue
-        if sg.is_lineage and (used_lin or not allow_lin):
+        if sg.is_lineage and not allow_lin:
             continue
         if not can_freeze_pinnacle and game_data.gem_has_skill_type(sg, "SkillConsumesFreeze"):
             continue
         fams = set(support_family_keys(sg))
-        if fams & used_fams or not affordable(sg):
+        if fams & used_fams or not affordable(sg, picked):
             continue
         picked.append(sg)
         used_fams.update(fams)
-        if sg.is_lineage:
-            used_lin = True
         if len(picked) >= max_s:
             break
     # Fill any remaining sockets from legal current_supports / compat_pool that do not hurt DPS
@@ -2322,17 +2326,15 @@ def rescore_main_supports_for_witnessed_state(
             break
         if not game_data.can_support_gem(main_gem, fallback_s):
             continue
-        if fallback_s.is_lineage and (used_lin or not allow_lin):
+        if fallback_s.is_lineage and not allow_lin:
             continue
         if not can_freeze_pinnacle and game_data.gem_has_skill_type(fallback_s, "SkillConsumesFreeze"):
             continue
         fams = set(support_family_keys(fallback_s))
-        if fams & used_fams or not affordable(fallback_s):
+        if fams & used_fams or not affordable(fallback_s, picked):
             continue
         picked.append(fallback_s)
         used_fams.update(fams)
-        if fallback_s.is_lineage:
-            used_lin = True
     if trace is not None:
         trace.update(selected=[g.name for g in picked], baseline=base_dps)
     return picked

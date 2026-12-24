@@ -5194,6 +5194,23 @@ function ENGINE_WITNESS_GROUPS()
 	return dkjson.encode({ ok = true, groupWitnesses = witnesses or {} })
 end
 
+-- Path of Building raises no error for a build that it cannot open. It keeps the old build, or a half loaded one.
+local function openBuildXML(xmlText, name)
+	local previous = build.configTab
+	__mainObject__.promptMsg = nil
+	loadBuildFromXML(xmlText, name)
+	if build.configTab == previous or build.abortSave ~= false then
+		-- Its message starts with "Error:" and ends with its version and the keys that close the window.
+		local reason = StripEscapes(tostring(__mainObject__.promptMsg or "no reason given"))
+		reason = reason:gsub("^Error:%s*", ""):gsub("%s*\nv[%d%.]+%s*\n.*$", "")
+		-- What is half loaded would break the next build, and so would saving it on the way out.
+		build.abortSave = true
+		newBuildWithDefaults()
+		__mainObject__.promptMsg = nil
+		error("Path of Building could not open the build: " .. reason, 0)
+	end
+end
+
 function ENGINE_EVAL_XML(xmlText)
 	_searchedPayoff = nil
 	if not _initialized then
@@ -5201,7 +5218,7 @@ function ENGINE_EVAL_XML(xmlText)
 	end
 	local ok, err = pcall(function()
 		if not _pristineDefaultConfig then newBuildWithDefaults() end
-		loadBuildFromXML(xmlText, "Imported Build")
+		openBuildXML(xmlText, "Imported Build")
 		build.buildFlag = true
 		runCallback("OnFrame")
 		build.calcsTab:BuildOutput()
@@ -5321,7 +5338,7 @@ function ENGINE_INSPECT_XML(xmlText)
 		end
 	end
 	local ok, err = pcall(function()
-		loadBuildFromXML(xmlText, "Audited Build")
+		openBuildXML(xmlText, "Audited Build")
 		build.buildFlag = true
 		runCallback("OnFrame")
 		build.calcsTab:BuildOutput()

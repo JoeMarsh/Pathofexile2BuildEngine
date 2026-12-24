@@ -12,6 +12,7 @@ from poe2_engine.pob_runtime import PoBRuntimeError, find_luajit_library
 from poe2_engine.config import BUDGET_TIERS, CACHE_DIR, POB_ROOT, POB_RUNTIME, POB_SRC, PROJECT_ROOT
 from poe2_engine.data_extractor import extract_all_data, load_game_data
 from poe2_engine.leveling import default_poe2_build_planner_dir
+from poe2_engine.skill_geometry import has_skill_area_data
 from poe2_engine.trainer import MAPElitesArchive, archive_path_for_budget
 
 POB2_REPO_URL = "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2.git"
@@ -183,6 +184,7 @@ def get_engine_status(cache_dir: Path = CACHE_DIR) -> dict[str, Any]:
         "cache_ready": cache_ok,
         "tree_version": tree_version,
         "counts": counts,
+        "skill_area_data": has_skill_area_data(),  # without it map results are rough guesses
         "trained_archives": archives,
         "poe2_build_planner_dir": str(default_poe2_build_planner_dir()),
         "mcp_entrypoint": str(mcp_exe) if mcp_exe.exists() else "poe2-engine-mcp",

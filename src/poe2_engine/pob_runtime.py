@@ -1115,6 +1115,9 @@ STRIKES_PER_USE = {
 }
 
 
+_DLL_FOLDERS: dict[str, Any] = {}  # folders on the DLL search path of this process
+
+
 class PoBWorker:
     """In-process warm Path of Building 2 LuaJIT (or browser WASM) evaluator."""
 
@@ -1129,7 +1132,6 @@ class PoBWorker:
         self.bridge_path = bridge_path
         self._dll: ctypes.CDLL | None = None
         self._L: int | None = None
-        self._dll_dir_handle: Any = None
         self._use_wasm: bool = _WASM_BRIDGE is not None
         self._strikes_open = ""
         self._curse_share = 1.0
@@ -1149,7 +1151,10 @@ class PoBWorker:
 
         os.chdir(str(self.pob_src))
         if hasattr(os, "add_dll_directory"):
-            self._dll_dir_handle = os.add_dll_directory(str(self.pob_runtime))
+            # Windows keeps every folder until the process ends and refuses more after a few hundred.
+            folder = str(self.pob_runtime)
+            if folder not in _DLL_FOLDERS:
+                _DLL_FOLDERS[folder] = os.add_dll_directory(folder)
         if sys.platform == "win32":
             os.environ["LUA_PATH"] = "./?.lua;../runtime/lua/?.lua;../runtime/lua/?/init.lua;;"
             os.environ["LUA_CPATH"] = "../runtime/?.dll;;"

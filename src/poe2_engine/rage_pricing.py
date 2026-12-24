@@ -265,7 +265,8 @@ def alternative_support(worker, gd, gem, supports, spec, tier, report, locked, *
     for candidate in ranked:
         if (gd.gem_has_skill_type(candidate, "ConsumesRage") or candidate in kept
                 or families.intersection(support_family_keys(candidate))
-                or candidate.is_lineage and any(s.is_lineage for s in kept)):
+                # The list fits the budget as a whole, so it says nothing about a paid support outside it.
+                or candidate.is_lineage and any(s.is_lineage and s not in ranked for s in kept)):
             continue
         link = next((g for g in probe["skills"][0]["gems"][1:]
                      if g.get("name") == supports[chosen].name), None)

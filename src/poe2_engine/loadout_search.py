@@ -135,7 +135,7 @@ def _support_edits(worker, gd, econ, ctx, groups, topics):
                 continue
             cost = 0
             if sup.is_lineage:
-                if used_lineage - {prior} or not is_lineage_allowed_for_tier(tier.name, tier.character_level):
+                if sup.name in used_lineage or not is_lineage_allowed_for_tier(tier.name, tier.character_level):
                     continue
                 cost = econ.price_of_lineage_support(sup.name)
                 if ctx.divines + cost > ctx.budget:
@@ -706,7 +706,8 @@ def search_loadouts(worker, gd, econ, ctx: Context, code: str, expected_dps: flo
         nonlocal attempted
         if sum(e.cost for e in plan) + ctx.divines > ctx.budget and any(e.cost for e in plan):
             return
-        if sum(e.kind == "support" and gd.gems_by_name[e.name].is_lineage for e in plan) > 1:
+        lineage = [e.name for e in plan if e.kind == "support" and gd.gems_by_name[e.name].is_lineage]
+        if len(lineage) > len(set(lineage)):  # one copy of each
             return
         attempted += 1
         for mode, scores in trials.items():

@@ -25,6 +25,7 @@ except ImportError:  # Pyodide / WASM stdlib unvendors sqlite3
     sqlite3 = None  # type: ignore[assignment]
 import threading
 from typing import Any
+import warnings
 
 from poe2_engine.game_index import APP_ID, FORMAT, normalized
 
@@ -66,7 +67,7 @@ def default_game_index_path(explicit: Path | str | None = None) -> Path:
     """Locate the local PoE2 1.0 `game.sqlite` index."""
     if explicit:
         return Path(explicit)
-    env_path = os.environ.get("POE2_GAME_INDEX_DB", "").strip()
+    env_path = (os.environ.get("POE2_GAME_INDEX_DB") or os.environ.get("POE2_GAME_INDEX") or "").strip()
     if env_path:
         p = Path(env_path)
         if p.exists():
@@ -2314,9 +2315,17 @@ def get_skill_geometry_index(db_path: Path | str | None = None) -> SkillGeometry
             idx = SkillGeometryIndex.from_json_file(json_path)
             _DEFAULT_INDEX = idx
             return idx
+        warnings.warn(
+            "No skill area data found, so map results use rough guesses from gem tags. Build the game index "
+            "(docs/research/local-game-index.md) or set POE2_GAME_INDEX_DB.", RuntimeWarning, stacklevel=2)
         idx = SkillGeometryIndex.empty()
         _DEFAULT_INDEX = idx
         return idx
+
+
+def has_skill_area_data() -> bool:
+    """Whether real skill areas are installed. Without them the map simulation guesses from gem tags."""
+    return (sqlite3 is not None and default_game_index_path().exists()) or default_skill_geometry_json_path() is not None
 
 
 def resolve_skill_geometry(

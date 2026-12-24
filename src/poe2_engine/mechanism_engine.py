@@ -518,7 +518,6 @@ def are_bricks_composable(
     has_giants_blood = False
     has_shield_slot = False
     stat_axes: set[str] = set()
-    lineage_supports: set[str] = set()
     enabled_mechs: set[str] = set()
     disabled_mechs: set[str] = set()
     required_mechs: set[str] = set()
@@ -618,19 +617,6 @@ def are_bricks_composable(
             has_giants_blood = True
         if fp.stat_axis:
             stat_axes.add(fp.stat_axis)
-
-        for sup_n in (*b.locked_supports, *b.locked_partner_supports):
-            sl = sup_n.strip().lower()
-            if "'" in sl or sl in ("muster", "paquate's pact"):
-                # Check actual lineage flag dynamically when possible; conservative check for multi-lineage collision
-                if sl in (
-                    "rakiata's flow", "dialla's desire", "rigwald's ferocity", "tul's stillness",
-                    "atalui's bloodletting", "uul-netol's embrace", "breachlord's rift", "paquate's pact",
-                    "vorana's siege", "kurgal's leash", "esh's radiance", "xoph's pyre",
-                ):
-                    if lineage_supports and sl not in lineage_supports:
-                        return False, "multiple_lineage_supports"
-                    lineage_supports.add(sl)
 
     if req_ks & forb_ks:
         return False, "required_vs_forbidden_keystone"
@@ -2713,7 +2699,7 @@ def _phase3_verify_seeds_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
                 for psn in sd.locked_partner_supports:
                     psg = gd.support_gems_by_name.get(psn) or gd.gems_by_name.get(psn)
                     if psg is not None and psg.is_support and gd.can_support_gem(pg_obj, psg):
-                        if psg.is_lineage and any(x.is_lineage for x in sup_objs):
+                        if psg.is_lineage and any(x.name == psg.name for x in sup_objs):
                             continue
                         psg_low = psg.name.lower()
                         pg_eff = set(pg_obj.tags) | get_skill_profile(gd, pg_obj).effective_element_tags(pg_obj)

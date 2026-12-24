@@ -46,7 +46,7 @@ _STATUS_TO_TIER: dict[str, int] = {
 
 def default_game_sqlite_path() -> Path | None:
     """Locate `game.sqlite` in current worktree, env var, or sibling main checkout."""
-    env_p = os.environ.get("POE2_GAME_INDEX", "").strip()
+    env_p = (os.environ.get("POE2_GAME_INDEX_DB") or os.environ.get("POE2_GAME_INDEX") or "").strip()
     repo_root = Path(__file__).resolve().parents[2]
     candidates = [
         Path(env_p) if env_p else None,
@@ -1512,7 +1512,7 @@ def extract_mechanic_primitives(
     resolved_db = Path(db_path) if db_path is not None else default_game_sqlite_path()
     if resolved_db is None or not resolved_db.is_file():
         raise FileNotFoundError(
-            "game.sqlite not found; build ./build/game-index/game.sqlite or set POE2_GAME_INDEX"
+            "game.sqlite not found; build ./build/game-index/game.sqlite or set POE2_GAME_INDEX_DB"
         )
 
     resolved_gems = Path(gems_json_path) if gems_json_path is not None else default_gems_json_path()

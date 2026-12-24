@@ -158,6 +158,30 @@ def test_witnessed_rescore_charges_auxiliary_links_and_refunds_main(gd, monkeypa
         assert trace["exclusions"][paid.name] == dict(reason="over_budget", price=7.25, available=0)
 
 
+@pytest.mark.parametrize("budget,used,expected", [
+    (10, "", {"Tul's Stillness", "Dialla's Desire"}),  # the game allows one copy of each
+    (7, "", {"Tul's Stillness", "Heavy Swing"}),  # one budget pays for both
+    (None, "", {"Tul's Stillness", "Heavy Swing"}),  # nobody checks the price
+    (10, "Dialla's Desire", {"Tul's Stillness", "Heavy Swing"})])
+def test_two_different_lineage_supports_share_one_budget(gd, monkeypatch, budget, used, expected):
+    from types import SimpleNamespace
+    from poe2_engine.config import BUDGET_TIERS
+    from poe2_engine.rotation_optimizer import rescore_main_supports_for_witnessed_state
+
+    pool = [gd.find_gem(n) for n in ("Tul's Stillness", "Dialla's Desire", "Heavy Swing")]
+    economy = EconomySnapshot("test", 0, unique_prices_divine={g.name: 0 if used == g.name else 5 for g in pool[:2]})
+    spec = {"skills": [{"gems": [{"name": "Comet"}]}, {"gems": [{"name": "Arc"}, {"name": used}]}]}
+    monkeypatch.setattr(gd, "get_compatible_supports", lambda *a, **k: pool)
+    monkeypatch.setattr(gd, "can_support_gem", lambda *a: True)
+    worker = SimpleNamespace(
+        evaluate_spec=lambda spec: SimpleNamespace(ok=True, stats=SimpleNamespace(effective_dps=100)),
+        score_supports=lambda **kw: {"scores": {i: {"name": g.name, "dps": 180 - i} for i, g in enumerate(pool)}})
+    links = rescore_main_supports_for_witnessed_state(
+        worker, gd, spec, gd.find_gem("Comet"), pool[1:], BUDGET_TIERS["endgame"], link_budget=budget, economy=economy,
+        can_freeze_pinnacle=True)
+    assert {g.name for g in links} == expected
+
+
 def test_unique_replacement_cannot_inherit_granted_sockets():
     from poe2_engine.uniques import format_unique_for_pob
 
