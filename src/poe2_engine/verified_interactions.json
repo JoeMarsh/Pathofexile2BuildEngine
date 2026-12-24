@@ -3271,8 +3271,8 @@
         "systems": {
           "pob2": {
             "state": "partial",
-            "note": "Flask values, equipped slots and the flag that keeps an effect at full resources reach the simulator.",
-            "test": "tests/test_flask_witness.py::test_a_full_resource_ends_a_flask_unless_an_effect_keeps_it"
+            "note": "Flask values, equipped slots and the flag that keeps an effect at full resources reach the simulator. Since v3.27 the amount, the instant part and the duration follow the item tooltip of Preview: belts and passives count, and the recovery rate of life or mana changes the part over time. Mind Over Matter halves a mana flask that way.",
+            "test": "tests/test_flask_witness.py::test_recovery_rates_change_what_a_flask_gives_over_time"
           },
           "combat_lab": {
             "state": "partial",

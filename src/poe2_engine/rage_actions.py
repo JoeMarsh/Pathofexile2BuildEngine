@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 from .melee_discovery import armour_opener, witnessed_stance
 from .melee_cadence import channel_contact
 from .pob_runtime import BuildStats, GroupWitness
-from .rage import RageAction, RageHit, RageRules
+from .rage import _EPS, RageAction, RageHit, RageRules
 from .scoring import OIL_BARRAGE_USE
 
 if TYPE_CHECKING:
@@ -155,8 +155,9 @@ def rage_schedule(
         if source:
             interval = plan.setup / plan.uses
             sequence = []
-            if plan.period > plan.attack + plan.setup + plan.swap:
-                sequence.append(RageAction(plan.period - plan.attack - plan.setup - plan.swap))
+            pause = plan.period - plan.attack - plan.setup - plan.swap
+            if pause > _EPS:  # rounding leaves a rest where the player never waits
+                sequence.append(RageAction(pause))
             if plan.swap:
                 sequence.append(RageAction(plan.swap / 2))
             sequence.extend(_use(source, interval, _contact(source, interval)) for _ in range(plan.uses))

@@ -255,6 +255,21 @@ def test_one_engage_pays_for_three_charged_lances(gd, monkeypatch):
     assert paid([lance(), pair]).charge_cycle is None, "the part of the rule can be switched off apart from Eviscerate"
 
 
+def test_a_cycle_without_a_pause_survives_rounding(gd):
+    """0.1 + 0.2 + 0.7 is a hair more than 1. It ended a tuning try of a Rage build with an error."""
+    from types import SimpleNamespace
+
+    from poe2_engine.charge_cycle import ChargeCycle
+    from poe2_engine.rage_actions import rage_schedule
+    build = stats(maximum_rage=30, rage_regen=1.)
+    groups = [GroupWitness(1, "", "Glacial Lance", speed=2, own_dps=1e5, hit_chance=100), source(gem_name="Engage")]
+    for period, uses in ((0.1 + 0.2 + 0.7 + 2e-16, 3), (1.5, 4)):
+        plan = ChargeCycle(index=2, uses=1, setup=0.2, swap=0.1, attack=0.7, mana=0, life=0, period=period)
+        paid = SimpleNamespace(charge_cycle=plan, shatter_group_index=0, utility_overhead_frac=0., mana_throttle_mult=1.)
+        schedule = rage_schedule(gd.find_gem("Glacial Lance"), build, groups, gd, paid=paid)
+        assert len(schedule.actions) == uses + 1, "a pause only where there is one"
+
+
 def test_a_question_about_freeze_does_without_the_game_data(gd):
     """This call has no game data. It ended ten of our training tries for this skill with an error."""
     from poe2_engine.optimizer import infer_earned_config

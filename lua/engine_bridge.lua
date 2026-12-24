@@ -316,11 +316,21 @@ local function equippedRecoveryFlasks(build, modDB)
         local f = item and item.flaskData
         if f and f[kind .. "Total"] and f.chargesUsed > 0 then
             local prefix = kind == "life" and "Life" or "Mana"
+            -- The same sum as the item tooltip: belts, passives and the recovery rate, which counts for the part over time.
+            local out = build.calcsTab and build.calcsTab.mainOutput or {}
+            local function faster(name) return math.max(0.01, 1 + (modDB and modDB:Sum("INC", nil, name) or 0) / 100) end
+            local lasting = 1 + total("INC", "FlaskDuration", prefix) / 100
+            local base = f[kind .. "Base"] * (1 + (modDB and modDB:Sum("INC", nil, "Flask" .. prefix .. "Recovery") or 0) / 100)
+                * (modDB and modDB:More(nil, "Flask" .. prefix .. "Recovery") or 1)
+                * (1 + (modDB and modDB:Sum("INC", { actor = "player" }, "FlaskEffect") or 0) / 100)
+            local instantly = math.min(1, ((f.instantPerc or 0) + total("BASE", "FlaskInstantRecovery", prefix)) / 100)
+            local gradual = base * (1 - instantly) * lasting * (out[prefix .. "RecoveryRateMod"] or 1)
             result[kind] = {
-                capacity = f.chargesMax, duration = f.duration,
+                capacity = f.chargesMax,
+                duration = f.duration * lasting / faster("FlaskRecoveryRate") / faster("Flask" .. prefix .. "RecoveryRate"),
                 cost = math.max(1, math.floor(f.chargesUsed * (1 + total("INC", "FlaskChargesUsed", prefix) / 100))),
                 regen = total("BASE", "FlaskChargesGenerated", prefix),
-                amount = f[kind .. "Total"], instant = f[kind .. "Instant"] or 0,
+                amount = base * instantly + gradual, instant = base * instantly,
                 gain = (1 + ((f.gainInc or 0) + total("INC", "FlaskChargesGained", prefix)) / 100) * (f.gainMod or 1),
                 -- An ordinary flask stops when the resource is full.
                 lasts = (f[kind .. "EffectNotRemoved"] or (modDB and modDB:Flag(nil, prefix .. "FlaskEffectNotRemoved"))) and true or false,

@@ -19,7 +19,9 @@ TUNE_WITHIN = 15.0  # Tune builds at most this far below the best one of the lan
 TUNE_DEPTH = 2  # Give up on a loadout after this many tries in a row without a gain.
 PLAYED_LOOKS = 4  # Fresh tries of a pair that many players use. The best of four beats a single one by 4 points.
 SENSIBLE = 50.0  # From here on such a pair needs no more of them.
-PLAYED_FLOOR = 30.0  # Such a pair is tuned from here on, and before builds of its own strength that few people play.
+# Such a pair is tuned from here on, and before builds of its own strength that few people play. 22 starts below 30
+# points gained 7 on average and 8 of them more than 5, where 69 stronger ones gained 4.
+PLAYED_FLOOR = 15.0
 PLAYED_LIFT = 20.0
 
 

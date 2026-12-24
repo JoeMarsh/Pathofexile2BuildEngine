@@ -55,7 +55,7 @@ def test_an_archive_from_before_v321_has_used_one_try():
 
 
 def test_the_tuner_also_works_on_a_played_build_far_below_the_best():
-    archive = _archive(top=70, played=40, other=52, weak=29)
+    archive = _archive(top=70, played=16, other=52, weak=14)
     for e in archive.archetypes.values():
         e.priced_spec = {"nodes": []}
     keys = [f"A::{k}" for k in ("top", "played", "other", "weak")]

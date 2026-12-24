@@ -57,6 +57,29 @@ def test_belt_and_passive_charge_stats_reach_the_simulator():
     assert up[1] > up[0]
 
 
+def test_recovery_rates_change_what_a_flask_gives_over_time():
+    """The sum of the item tooltip. Half the rate halves the part over time and leaves the instant part alone."""
+    def flasks(line=""):
+        return [{"slot": f"Flask {i}", "raw": f"Rarity: MAGIC\nUltimate {k} Flask\nUltimate {k} Flask\nQuality: 20\nImplicits: 0\n{line}"}
+                for i, k in enumerate(("Life", "Mana"), 1)]
+    with closing(PoBWorker()) as w:
+        def probe(items, mods=""):
+            ev = w.evaluate_spec(dict(classId=2, ascendancyId=0, level=90, nodes=[], items=items + [
+                {"slot": "Amulet", "raw": "Rarity: RARE\nTest\nGold Amulet\nImplicits: 0\n" + mods}],
+                                      skills=[{"gems": [{"name": "Fireball", "level": 1}]}], mainSocketGroup=1))
+            assert ev.ok, ev.error
+            return {k: _recovery_flask(ev.stats, k) for k in ("life", "mana")}
+        plain = probe(flasks())
+        slow = probe(flasks(), "50% less Mana Recovery Rate")
+        assert (slow["mana"].amount, slow["life"].amount) == (plain["mana"].amount / 2, plain["life"].amount)
+        part = "30% of Recovery applied Instantly"
+        mixed = probe(flasks(part), "50% less Mana Recovery Rate")["mana"]
+        assert round(mixed.amount, 6) == round(plain["mana"].amount * (0.3 + 0.7 / 2), 6)
+        assert round(mixed.instant * mixed.amount, 6) == round(plain["mana"].amount * 0.3, 6)
+        more = probe(flasks(), "20% increased Mana Recovery from Flasks\n50% increased Flask Mana Recovery rate")["mana"]
+        assert round(more.amount / plain["mana"].amount, 6) == 1.2 and round(more.duration, 6) == round(plain["mana"].duration / 1.5, 6)
+
+
 def test_an_empty_life_flask_slot_earns_nothing_in_the_hardcore_check():
     from poe2_engine import sim
     from poe2_engine.pob_runtime import BuildStats
