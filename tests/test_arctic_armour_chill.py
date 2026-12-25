@@ -84,6 +84,24 @@ def test_elemental_focus_does_not_keep_stale_flags_from_arctic_armour(gd):
     assert cfg[CHILL]
 
 
+def test_herald_of_ice_does_not_freeze_a_pack(gd):
+    """The explosion of Fragmentation Rounds needs a Frozen enemy, and its own fragments never Freeze."""
+    cls = next(c for c in gd.classes.values() if c.name == "Ranger")
+    asc = next(a for a in cls.ascendancies if a.name == "Deadeye")
+    gear = SimpleNamespace(weapon_type="Crossbow", defense_profile="ci_es", offense_profile="elemental_hit",
+                           items=[], jewel_raw="", unique_jewel_raw="", character_runes=[], skill_minion_id="",
+                           estimated_divines=0)
+
+    def part(spirit, config):
+        spec = _build_spec_dict(cls, asc, 90, gd.find_gem("Fragmentation Rounds"), [], [gd.find_gem(s) for s in spirit],
+                                gear, [], {}, 20, 20, config, game_data=gd)
+        return spec["skills"][0]["gems"][0].get("statSet") or 1, bool(spec["config"].get("conditionEnemyFrozen"))
+
+    pack = {"enemyIsBoss": "None"}
+    assert part([], pack) == part(["Herald of Ice"], pack) == (1, False)
+    assert part([], {**pack, "conditionEnemyFrozen": True}) == (2, True)
+
+
 @pytest.mark.parametrize("secondary, invalid", [("Arctic Armour", True), ("Frost Bomb", False)])
 @pytest.mark.parametrize("label", ["Utility", "Trigger"])
 def test_export_audit_checks_secondary_source(tmp_path, gd, secondary, invalid, label):

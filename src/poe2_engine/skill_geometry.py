@@ -109,6 +109,23 @@ TOAD_BURST = "ChaosFrogExplosionPlayer"
 # version. All three shots of an Oil Barrage hit the same monsters, and the damage of a use already holds all three.
 # The shrapnel of Molten Blast is not credited: nobody has shown how wide its cone is or what it kills.
 AIMED_BURSTS = frozenset({"CometPlayer", "OilBarragePlayer", "MoltenBlastPlayer"})
+# These burst at the first monster they hit, says the client: "explodes on impact" (Fireball, a perfectly timed Snipe) and
+# "a burst of Poison on hit". Nothing in their data aims them at a place. Explosive Shot does carry such a flag
+# (projectiles_fire_at_ground), so its burst can be put on open ground. Fireball and Explosive Shot are priced for the
+# projectile, but their explosion comes with every use, at once, and hits as hard or harder, so its reach counts.
+FIRST_MONSTER_BURSTS = frozenset({"FireballPlayer", "PoisonBurstArrowPlayer", "SnipePlayer"})
+# These are paid for the damage of their projectile alone. The radius in the client belongs to a part that earns nothing,
+# because it comes later or needs something else: the shard that a monster steps on, the bolt of the storm, the fragments
+# of the lance (a Frenzy Charge), the payload of the spear, the zaps of the lodged spear, the whirlwind that somebody
+# walks into and the chunks of ice (a chilled target or an Infusion). See rule own_second_part. The first three always pierce.
+# So do the ten fragments of Fragmentation Rounds, whose explosion needs a Frozen target. They spread over 8 degrees and pay
+# most of the volley on each monster, and that gives 1.5 to 2.9 of 8, counted like the bursts.
+PIERCING_PARTS = frozenset({"GlacialLancePlayer", "ExplosiveSpearPlayer", "StormLancePlayer",
+                            "FragmentationRoundsPlayer", "FragmentationRoundsAmmoPlayer"})
+PROJECTILE_PARTS = PIERCING_PARTS | {"IceShardsPlayer", "IceShardsAmmoPlayer", "StormcallerArrowPlayer",
+                                     "WhirlwindLancePlayer", "FrostDartsPlayer"}
+# Three impacts of 0.8 m. The second radius of the client, 3.5 m, is how far they scatter and not an area of damage.
+SCATTERED_IMPACTS = frozenset({"StormblastBoltsPlayer", "StormblastBoltsAmmoPlayer"})
 # From the player to the middle of the pack he fights. Counted on 1.0 footage: a quarter of the monsters stand within
 # 2.5 m of him at the first hit, 36% within 3.2 m, 52% within 4 m, 70% within 5 m and 84% within 6 m.
 PACK_FROM_PLAYER_M = 3.5

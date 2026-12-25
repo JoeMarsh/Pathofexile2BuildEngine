@@ -798,6 +798,43 @@ def test_a_burst_around_the_player_reaches_the_near_side_of_the_pack():
         assert reached(name) == pytest.approx(before, abs=0.01), name
 
 
+def test_a_burst_at_the_first_monster_reaches_less_than_one_put_on_a_place():
+    from poe2_engine.sim import PIERCED_IN_A_PACK, _burst_reach, _first_met_reach, _skill_coverage_factor
+    from poe2_engine.skill_geometry import FIRST_MONSTER_BURSTS, resolve_skill_geometry
+
+    def reached(name, **change):
+        geo = resolve_skill_geometry(name, aoe_mod=1.0)
+        return _skill_coverage_factor(None, 1.0, None, replace(geo, **change)), geo
+
+    # Counted on 44 filmed 1.0 fights: 2.98 to 3.34 at 2.4 m and 3.17 to 3.40 at 2.5 m.
+    for name, low, high in (("Poisonburst Arrow", 2.98, 3.34), ("Snipe", 3.17, 3.40)):
+        monsters, geo = reached(name)
+        assert geo.granted_effect_id in FIRST_MONSTER_BURSTS and low <= monsters <= high, name
+        assert monsters == pytest.approx(_first_met_reach(geo.radius_m or geo.secondary_radius_m))
+    # Its bolt is fired at the ground, so the player chooses the place. Counted 4.35 to 4.63 when monsters block the way.
+    assert reached("Explosive Shot")[0] == pytest.approx(_burst_reach(3.0))
+    # Paid is the projectile. The area belongs to a part that earns nothing.
+    for name in ("Ice Shards", "Stormcaller Arrow", "Whirlwind Lance"):
+        assert reached(name)[0] == reached(name, secondary_radius_m=9.0)[0] == 1.0, name
+    assert reached("Frost Darts", projectiles=1)[0] == 1.0
+    for name in ("Glacial Lance", "Explosive Spear", "Storm Lance", "Fragmentation Rounds"):
+        assert reached(name)[0] == reached(name, secondary_radius_m=9.0)[0] == PIERCED_IN_A_PACK, name
+    # The fragments already pay most of their volley on each monster, so neither their number nor their Pierce adds reach.
+    volley = _base_stats(projectile_count=12.0, pierce_count=4.0, can_shotgun=True)
+    assert _skill_coverage_factor(None, 1.0, volley, resolve_skill_geometry("Fragmentation Rounds", aoe_mod=1.0)) == PIERCED_IN_A_PACK
+    # With a paid refill every lance has its Frenzy Charge, and the fragments explode over 2.6 m.
+    lance = resolve_skill_geometry("Glacial Lance", aoe_mod=1.0)
+    plain = _base_stats(pierce_count=100.0)
+    assert _skill_coverage_factor(None, 1.0, plain, lance) == PIERCED_IN_A_PACK
+    assert _skill_coverage_factor(None, 1.0, replace(plain, use_setup_seconds=0.4), lance) == pytest.approx(_burst_reach(2.6) + 0.5)
+    # Where the calculator prices the part with the area, it reports the radius of that part, and the reach stays.
+    for name, radius in (("Ice Shards", 2.5), ("Explosive Spear", 2.8), ("Stormcaller Arrow", 2.5), ("Frost Darts", 1.8),
+                         ("Glacial Lance", 2.6), ("Fragmentation Rounds", 2.0)):
+        assert reached(name, radius_m=radius)[0] > 3.0, name
+    # The impacts scatter over 3.5 m, so the best place for one of 0.8 m is already generous (counted 0.5 to 1.7).
+    assert reached("Stormblast Bolts")[0] == pytest.approx(_burst_reach(0.8))
+
+
 def test_a_slam_reaches_what_stands_in_front_of_the_player():
     from poe2_engine.sim import _burst_reach, _skill_coverage_factor
     from poe2_engine.skill_geometry import LEAPS_TO_A_PLACE, SLAM_CONTACT_M, resolve_skill_geometry

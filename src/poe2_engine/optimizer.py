@@ -3869,12 +3869,9 @@ def _build_spec_dict(
 
             sk_prof_spec = get_skill_profile(game_data, main_gem)
             if sk_prof_spec.payoff_condition == "freeze":
-                is_pack_target = str(spec_cfg.get("enemyIsBoss", "Pinnacle")).lower() == "none"
-                # Socketing a cold skill cannot override a failed Pinnacle buildup check.
-                has_fz_enabler = (
-                    (is_pack_target and _has_unblocked_ailment_enabler(skills[1:], _SECONDARY_CHILL_ENABLERS | frozenset({"herald of ice"})))
-                    or bool(spec_cfg.get("conditionEnemyFrozen"))
-                )
+                # Socketing a cold skill cannot override a failed Pinnacle buildup check, and it Freezes no pack either:
+                # Herald of Ice only bursts from an enemy that is Frozen already.
+                has_fz_enabler = bool(spec_cfg.get("conditionEnemyFrozen"))
                 fz_ss = _default_stat_set_for_gem(main_gem, gear.offense_profile, has_freeze_enabler=has_fz_enabler)
                 if fz_ss:
                     skills[0]["gems"][0]["statSet"] = fz_ss

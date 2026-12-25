@@ -116,7 +116,9 @@ def test_the_published_guide_is_the_priced_build(gd, econ, key):
         assert build is not None and build.evaluation.pob_xml
         want = saved_priced_spec(e)
         names = lambda spec: [[g["name"] for g in grp["gems"]] for grp in spec["skills"]]
-        assert names(build.spec) == names(want) and build.spec["items"] == want["items"]
+        # The guide may add the skill that clears the packs, which the current rules choose. Nothing else may change.
+        extra = [[g["name"] for g in build.encounter.clear_group["gems"]]] if build.encounter.clear_group else []
+        assert names(build.spec) in (names(want), names(want) + extra) and build.spec["items"] == want["items"]
         assert build.spec["nodes"] == want["nodes"] and build.report.witnessed_effective_dps > 0
         again = archive_reprice.restore_priced_build(worker, gd, econ, e)
         assert again.report.witnessed_effective_dps == build.report.witnessed_effective_dps

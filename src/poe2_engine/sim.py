@@ -22,12 +22,13 @@ from poe2_engine.data_extractor import GemInfo, load_game_constants
 from poe2_engine.pob_runtime import BuildStats, EvaluationResult
 from poe2_engine import pinnacle as ash
 from .research_search import applying, pack_pattern
-from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_FROM_PLAYER_M, SLAM_CONTACT_M, TOAD_BURST
+from .skill_geometry import (AIMED_BURSTS, AROUND_PLAYER, FIRST_MONSTER_BURSTS, LEAPS_TO_A_PLACE, PACK_FROM_PLAYER_M,
+                             PIERCING_PARTS, PROJECTILE_PARTS, SCATTERED_IMPACTS, SLAM_CONTACT_M, TOAD_BURST)
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.34"
-ENCOUNTER_RULES_VERSION = "v3.34"
+SIM_VERSION = "v3.35"
+ENCOUNTER_RULES_VERSION = "v3.35"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -1309,8 +1310,9 @@ def _slam_reach(radius_m: float) -> float:
 
 
 def _first_met_reach(radius_m: float) -> float:
-    """Monsters one Fireball takes. It bursts at the first monster on its way, at the edge of the pack, so it takes fewer
-    than a burst that is put on the best place. Counted like the slams: 2.1 at 1.2 m, 2.6 at 1.7 m, 3.1 at 2.3 m."""
+    """Monsters one Fireball, Poisonburst Arrow or Snipe takes. It bursts at the first monster on its way, at the edge of
+    the pack, so it takes fewer than a burst that is put on the best place. Counted like the slams: 2.1 at 1.2 m, 2.6 at
+    1.7 m, 3.1 at 2.3 m, 3.2 to 3.3 at 2.4 m."""
     return 1.0 + 0.93 * radius_m
 
 
@@ -1424,6 +1426,16 @@ def _skill_coverage_factor(
             sec_rad, secondary = 0.0, None
             if effect == "OilBarragePlayer":
                 proj = 1
+        elif effect in PROJECTILE_PARTS and (rad <= 0.0 or effect == "StormLancePlayer" or (
+                effect == "GlacialLancePlayer" and rad < sec_rad and not (stats is not None and stats.use_setup_seconds > 0))):
+            # Without a live radius the calculator prices the part that has no area. The spear of a Glacial Lance reports its
+            # Chilling radius and every part of a Storm Lance the reach of its zaps. A lance whose uses each carry the refill
+            # of their Frenzy Charge is paid its explosion and reaches as far.
+            arch, rad, sec_rad, secondary = "straight_projectile", 0.0, 0.0, None
+            if getattr(geometry, "can_shotgun", False):
+                proj = 1  # fragments that merge on one monster, also when a partner is asked without its stats
+        elif effect in SCATTERED_IMPACTS:
+            arch, sec_rad, secondary, proj = "straight_projectile", 0.0, None, 1
 
         a_pack = math.pi * 3.2 * 3.2  # Canonical T15 pack disc (R=3.2m, ~32.17 m^2)
         pattern = None
@@ -1509,9 +1521,9 @@ def _skill_coverage_factor(
         elif arch == "straight_projectile":
             # A bolt hits one monster. Only its explosion, more bolts, chains or a line of monsters add others.
             kind = secondary.get("kind") if isinstance(secondary, dict) else None
-            if effect in _BURSTS_ON_TERRAIN:
+            if effect in _BURSTS_ON_TERRAIN or effect in PIERCING_PARTS and not max(rad, sec_rad):
                 base = PIERCED_IN_A_PACK
-            elif effect == "FireballPlayer":
+            elif effect in FIRST_MONSTER_BURSTS:
                 base = _first_met_reach(max(rad, sec_rad))
             elif kind == "split_bolts":
                 base = 1.0
@@ -1521,7 +1533,7 @@ def _skill_coverage_factor(
                 base += min(3.4, (proj - 1) * 0.72)
             if chain > 0:
                 base += min(5.5, chain * 0.85) * chained
-            if pierce > 0 and effect not in _BURSTS_ON_TERRAIN:
+            if pierce > 0 and effect not in _BURSTS_ON_TERRAIN and (effect not in PIERCING_PARTS or max(rad, sec_rad)):
                 base += 0.5
             if fork:
                 base += 1.2 * forked

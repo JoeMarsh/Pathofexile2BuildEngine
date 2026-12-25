@@ -1159,8 +1159,8 @@
     {
       "id": "lightning_rod_chain_burst",
       "coverage": {
-        "priority": 1,
-        "next": "Count bursts per arrow on 1.0 footage of a boss. Worth up to 5 points for Deadeye Lightning Arrow, a popular build.",
+        "priority": 2,
+        "next": "A player on an endgame boss with rods and without Mirage Archers. At the careful 0.4 bursts a shot almost no build gains.",
         "systems": {
           "engine": {
             "state": "partial",
@@ -1298,16 +1298,22 @@
         "bursts_per_arrow": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "Rods that one arrow sets off beside a lone boss. The engine assumed two, and the client gives only a ceiling of 2 to 4 more targets.",
+          "scope": "Bursts on the boss for each arrow, counted over the whole fight with shots away from the rods included. Three players on campaign bosses: 12, 21 and 25 bursts in 20 shots each, mean 0.97, low end 0.40. The engine assumed two.",
           "evidence": [
             {
               "kind": "observed",
               "namespace": "observation",
               "source": "https://www.youtube.com/watch?v=uCVqS-EywuU",
               "conditions": "0 to 35 s, 1.0 boss fight. Rods and bursts cannot be told apart at 0.2 s a frame"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "Three films of patch 1.0, 60 shots",
+              "conditions": "Campaign bosses, text of the count fixed beforehand, no late loss of Life without rods beside the boss."
             }
           ],
-          "next": "Find a boss fight in which the bursts of single arrows can be counted."
+          "next": "A player on an endgame boss with rods, without Mirage Archers, ten or more readable shots."
         },
         "rods_on_boss": {
           "kind": "benefit",
@@ -1326,16 +1332,16 @@
       },
       "validation": {
         "level": "weak",
-        "checked": "2026-12-23",
+        "checked": "2026-12-25",
         "patch": "poe2_1.0",
         "sources": [
           "Client build 27491293, ActiveSkills 749 and 93, stat sets 448 and 62",
           "https://www.youtube.com/watch?v=uCVqS-EywuU 0:00 to 0:35"
         ],
-        "checked_by": "Two auditors. The second one read the client rows, the 1.0.0 notes, 19 hotfix pages and the films alone. The integrator compared the rows.",
-        "refutation": "No change or bug in the notes. What the skill does holds. How often it does it is an assumption of the engine, and no film allowed a count.",
-        "score_effect": "Rules v3.20, 600 fights and 420 maps, Deadeye Lightning Arrow with the rule and without it: endgame 60.8 and 56.8, league start 61.5 and 59.7, endgame hardcore 42.3 and 37.0. None of these builds stands in a top 20.",
-        "overturned_by": "A boss fight on film in which the bursts per arrow can be counted, or damage numbers with and without rods."
+        "checked_by": "Three auditors. The last two counted single shots on film.",
+        "refutation": "What the skill does holds, with a control. The rate holds only while the boss stands among the rods, and no endgame boss was countable.",
+        "score_effect": "Rules v3.34, bursts a shot 0.35, 0.8 and 1.2: endgame 0, 2.5 and 4.3, league start 0, hardcore 1.2, 9.6 and 9.8 points.",
+        "overturned_by": "A fourth player on an endgame boss without Mirage Archers whose count keeps the low end well above 0.4."
       }
     },
     {
@@ -6259,13 +6265,39 @@
             "Every created remnant is collected before the next cast"
           ],
           "next": "On one boss, how many infusion remnants per second does each supplier create and how many are collected, with and without the main spell being cast?"
+        },
+        "triggered_comet_share": {
+          "kind": "frequency",
+          "state": "unresolved",
+          "scope": "Share of Fire-infused impacts of a Comet that Cast on Elemental Ailment or Cast on Critical triggers beside Spark. Three Stormweavers on bosses: 11 of 21, 6 of 13 and 7 of 10, low end 0.35. The supplier of the Fire was not separated and no fight lasted 8 seconds. One Infernalist showed none in four. Comets cast by hand were not seen.",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=rr3qVE98FK8",
+              "conditions": "Map boss, 7.6 s, 11 of 21 impacts infused."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=msizrK4sZLc",
+              "conditions": "The Arbiter of Ash, 3.4 s, 6 of 13."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "source": "https://www.youtube.com/watch?v=VMlse9Lgbu4",
+              "conditions": "Map boss, 6.3 s, 7 of 10."
+            }
+          ],
+          "next": "Wait for a saved Comet build with a trigger. Then find a boss fight over 20 s and check whether Snap in front of Comet supplies the Fire of the same trigger."
         }
       },
       "verification_questions": [
         "On one boss, how many infusion remnants per second does each supplier create and how many are collected, with and without the main spell being cast?"
       ],
       "coverage": {
-        "priority": 1,
+        "priority": 2,
         "systems": {
           "optimizer": {
             "state": "tested",
@@ -6283,7 +6315,7 @@
             "note": "Reaches fitness through the paid boss cycle. No trainer-level replay yet."
           }
         },
-        "next": "On one boss, how many infusion remnants per second does each supplier create and how many are collected, with and without the main spell being cast?"
+        "next": "First let the search find a triggered Comet. For a hand-cast Comet a share of 0.25 adds 0.4 to 1.6 points and 1.0 adds 2.2 to 6.4."
       }
     },
     {
@@ -8879,7 +8911,7 @@
         "priority": 1,
         "systems": {
           "engine": {
-            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Lengths count as cones or lines. The second skills of slam and burst builds are counted on filmed packs. All angles but that of Conductive Runes are assumed. Skeletons beside another main skill keep the reach of their own attack.",
+            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Lengths count as cones or lines. The second skills of slam and burst builds are counted on filmed packs. All angles but that of Conductive Runes are assumed. Skeletons beside another main skill keep the reach of their own attack. Bursts at the first monster and areas of unpaid parts no longer count as a burst on the best place.",
             "test": "tests/test_skill_geometry_sim.py::test_a_second_skill_for_packs_reaches_what_one_use_hits",
             "state": "partial"
           },
@@ -8899,7 +8931,7 @@
             "test": "tests/test_tune_search.py::test_a_link_for_packs_is_listed_apart_from_links_for_one_enemy"
           }
         },
-        "next": "Check which explosions stop at the first monster (part fireball_first_monster) and count them all alike. Then look for packs at the moment of the first hit on 1.0 footage."
+        "next": "Look for packs at the moment of the first hit on 1.0 footage. The shards of Ice Shards matter only for one-button builds outside the top 20: up to 10 points at a share of 0.3."
       },
       "parts": {
         "comet_single_burst": {
@@ -9021,8 +9053,8 @@
         },
         "fireball_first_monster": {
           "kind": "benefit",
-          "state": "unresolved",
-          "scope": "Fireball bursts at the first monster on its way. The count is computed from the places of filmed monsters. Explosive Shot, Explosive Spear, Poisonburst Arrow and others still count as if the player chose the place: at 3 m the same count gives 3.85 instead of 4.75.",
+          "state": "supported",
+          "scope": "Fireball, Poisonburst Arrow and Snipe burst at the first monster on their way, so they take 2.6 to 3.3 monsters of 8 instead of 3.6 to 4.1. Explosive Shot is fired at the ground and keeps 4.75, counted 4.35 to 5.0. The counts come from the places of monsters in 44 filmed fights.",
           "evidence": [
             {
               "namespace": "client",
@@ -9039,9 +9071,24 @@
               "kind": "client_text",
               "row": "Projectiles 0",
               "text": "UseTargetLocation false, ProjectileSpeed 1040"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 744",
+              "text": "creates a burst of [Poison|Poison] on hit, affecting all enemies in an area"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 441",
+              "text": "causes the arrow to explode on impact"
             }
-          ],
-          "next": "Check for each skill with an explosion whether its projectile flies to a place or stops at the first monster, then count all of them alike."
+          ]
         },
         "ball_lightning_path": {
           "kind": "benefit",
@@ -9062,6 +9109,118 @@
             }
           ],
           "next": "Count the monsters that one ball hits at the same moment on 1.0 footage, then price the path instead of a radius."
+        },
+        "area_of_an_unpaid_part": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "A use reaches the area of a part only if that part is paid, or comes at once with every use and hits at least as hard. Glacial Lance, Explosive Spear, Storm Lance and Fragmentation Rounds count as a piercing line (2.2 of 8), Ice Shards, Stormcaller Arrow and Whirlwind Lance as one monster, Frost Darts as one for each dart, Stormblast Bolts as an impact of 0.8 m. The parts left out earn nothing. Herald of Ice or a Chill no longer passes for a Frozen pack.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 996",
+              "text": "Consumes a [Charges|Frenzy Charge] if possible to cause the glacial fragments created by the first [Projectile] to explode outwards"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 609",
+              "text": "After arming, the ice shards explode when enemies step on them"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 566",
+              "text": "fires charged bolts that land around the target location"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 816",
+              "text": "The [Spear] will explode at the end of its [DetonationTime|Detonation Time]"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 746",
+              "text": "At the end of the duration, a [Lightning] Bolt strikes the arrow"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 984",
+              "text": "periodically zaps nearby enemies"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 977",
+              "text": "Entering the [Whirlwind] collapses it, dealing damage"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 1104",
+              "text": "that [Hit] a [Chill|Chilled] or [Frozen] target create chunks of ice"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 616",
+              "text": "Bolts that hit a [Frozen] enemy [Consume] the [Freeze] and cause an explosion of ice shards"
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "row": "GrantedEffectStatSets 211",
+              "stat_id": "never_freeze",
+              "value": true
+            },
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 179",
+              "text": "[Shatter|Shattering] an enemy with a non-[Herald] [Attack] [Hit] will cause an icy explosion"
+            }
+          ]
+        },
+        "charged_lance_explosion": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "A Glacial Lance with a paid Frenzy Charge counts 4.75 of 8. The client calls its 2.6 m an explosion length and not a radius. As a strip along the flight the count is 3.5 to 5.0.",
+          "evidence": [
+            {
+              "namespace": "client",
+              "client_build": "27491293",
+              "patch": "poe2_1.0",
+              "kind": "client_text",
+              "row": "ActiveSkills 996",
+              "text": "explode outwards after a short duration, peppering enemies with shrapnel"
+            }
+          ],
+          "next": "Look at the shape of the explosion of a charged lance on 1.0 footage."
         }
       }
     },
@@ -13193,8 +13352,8 @@
         "Does the Presence reach the edge of a boss or its centre?"
       ],
       "coverage": {
-        "priority": 2,
-        "next": "A second auditor for ranged_contact alone at 0.62, for effects that need no stacks such as Turning of the Seasons. Then decide on Withered.",
+        "priority": 3,
+        "next": "Wait. At the careful share of 0.30 no leading or popular build gains 2 points, and a share needs code of its own.",
         "systems": {
           "trainer": {
             "state": "partial",
@@ -13208,6 +13367,11 @@
             "test": "tests/test_boss_states.py::test_exposure_in_the_presence_needs_the_boss_inside",
             "patch": "poe2_1.0"
           }
+        },
+        "parked": {
+          "effect": "At most 1.5 points at a share of 0.30.",
+          "measured_on": "Shaman Rapid Shot, Poisonburst Arrow, Essence Drain and Gas Arrow builds under rules v3.34, 25 December 2026.",
+          "returns_when": "Ten more players on pinnacle bosses give a low end of 0.6 or more."
         }
       },
       "parts": {
@@ -13278,7 +13442,7 @@
         "ranged_contact": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "Share of a boss fight in which a player with a bow, Spell, Totem or Trap stands within 4 metres. Ten players of patch 1.0, 249 readable seconds: 191 inside, mean of the players 0.83, lower 95% bound 0.72, or 0.62 with every unclear second outside. The scale of the picture comes from walking and sprinting speeds.",
+          "scope": "Share of a boss fight in which a player with a bow, Spell, Totem or Trap stands within 4 metres. The first ten players gave a lower bound of 0.62 with unclear seconds outside. Five other players on pinnacle bosses, 207 seconds, give 0.14 to 0.72, mean 0.52, 90% interval 0.30 to 0.74. No crossbow player was seen.",
           "evidence": [
             {
               "namespace": "client",
@@ -13313,8 +13477,21 @@
               "conditions": "Essence Drain with Dark Effigy, map bosses and Divinity. With a second film 32 of 59 seconds within 4 metres, the lowest of the ten players."
             }
           ],
-          "next": "Decide on a share for ranged players. More players with the aura on film would raise the lower bound."
+          "next": "Ten more players on pinnacle bosses, chosen without a look at their distance."
         }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-25",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27491293, KeywordPopups 162",
+          "15 films of patch 1.0, counted second by second"
+        ],
+        "checked_by": "Two auditors for ranged_contact. The second used five players that the first had not seen.",
+        "refutation": "0.62 does not hold as a careful value. On pinnacle bosses the low end is 0.30.",
+        "score_effect": "At 0.30 at most 1.5 points, at 0.62 up to 3.2 for Poisonburst Arrow.",
+        "overturned_by": "Ten or more new players on pinnacle bosses with a low end of 0.62 or more."
       }
     },
     {
