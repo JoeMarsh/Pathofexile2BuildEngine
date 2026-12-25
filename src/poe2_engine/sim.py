@@ -26,8 +26,8 @@ from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.32"
-ENCOUNTER_RULES_VERSION = "v3.32"
+SIM_VERSION = "v3.33"
+ENCOUNTER_RULES_VERSION = "v3.33"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -4020,7 +4020,7 @@ def _compute_exposure_profile(
     Models offence & crowd control as legitimate defensive layers:
     - `first_hit_s`: time from pack engagement to first damaging hit (windup + charge/delay + projectile travel).
     - `init_cov_frac`: fraction of pack covered by the initial volley / explosion.
-    - `cc_pack_frac` / `cc_rare_frac`: early neutralization from Freeze, Electrocute, Heavy Stun, and Minion/Totem aggro.
+    - `cc_pack_frac` / `cc_rare_frac`: early neutralization from Freeze, Electrocute and Heavy Stun. Minion/Totem aggro asks its rule.
     - `range_buffer_s`: time until melee monsters have closed in (compressed in tight corridors).
     """
     tags = set(pack_gem.tags) if pack_gem is not None else set()
@@ -4090,7 +4090,9 @@ def _compute_exposure_profile(
     if "slam" in tags or (phys_share >= 0.55 and ("melee" in tags or "area" in tags)):
         cc_pack_layers.append(0.40)
         cc_rare_layers.append(0.22)
-    if "minion" in tags or "totem" in tags:
+    from .official_credit import allowed
+
+    if ("minion" in tags or "totem" in tags) and allowed("army_draws_pack_attacks", "share_of_attacks"):
         cc_pack_layers.append(0.50)
         cc_rare_layers.append(0.30)
 
@@ -4705,7 +4707,9 @@ def simulate_map_run(
     # PoE2 base player movement speed from live `constants.json` (3.7 m/s in 0.5)
     move_mps = max(2.0, base_move_speed * max(0.6, stats.move_speed_mod))
     p_name_low = pack_gem.name.strip().lower() if pack_gem is not None else ""
-    is_flicker_teleporter = p_name_low in ("flicker strike", "eviscerate")
+    from .official_credit import allowed
+
+    is_flicker_teleporter = p_name_low in ("flicker strike", "eviscerate") and allowed("teleport_strike_map_travel", "travel")
     if pack_gem and ("travel" in pack_gem.tags or is_flicker_teleporter):
         move_mps *= 1.12
     if has_blink and _blink_credit("map_move_speed", 1.22):
@@ -4831,8 +4835,6 @@ def simulate_map_run(
     map_curse_up = 0.0 if getattr(stats, "cannot_apply_curses", False) else (1.0 if has_blasphemy_map else (0.75 if has_hoc_map else 0.30))
     if device:
         map_curse_up *= 1 - device["curseLoss"]
-    from .official_credit import allowed
-
     pack_inc_dmg_mult = 1.0
     rare_inc_dmg_mult = 1.0
     if "temporal chains" in buffs_low and map_curse_up > 0.0 and allowed("temporal_chains_slow", "share_packs"):

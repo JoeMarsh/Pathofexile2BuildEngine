@@ -25,7 +25,11 @@ def test_child_skill_types_drive_minion_support_pool(data):
         )}
 
     for name in ("Ravenous Swarm", "Raging Spirits", "Skeletal Warrior"):
-        assert {"Feeding Frenzy II", "Minion Mastery", "Heavy Swing", "Rage III"} <= pool(name)
+        assert {"Minion Mastery", "Heavy Swing", "Rage III"} <= pool(name)
+        # Patch 1.0.1 made the swarm undamagable (PoB2 skill type 214), and Feeding Frenzy excludes such minions.
+        undamagable = 214 in data.find_gem(name).skill_types
+        assert ("Feeding Frenzy II" in pool(name)) is not undamagable
+        assert name == "Ravenous Swarm" or not undamagable
     assert "Brutality II" in pool("Ravenous Swarm")
     caster = pool("Skeletal Storm Mage")
     assert {"Rapid Casting II", "Feeding Frenzy II"} <= caster

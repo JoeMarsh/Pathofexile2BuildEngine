@@ -1,3 +1,5 @@
+import pytest
+
 from poe2_engine.combat_mechanics import combat_parameters
 
 
@@ -130,6 +132,40 @@ def test_temporal_chains_earns_nothing_without_a_rule(monkeypatch):
     real = official_credit.allowed
     monkeypatch.setattr(official_credit, "allowed", lambda rule, *a, **k: rule == "temporal_chains_slow" or real(rule, *a, **k))
     assert all(fight(cursed) != fight(plain) for fight in fights), "the rule opens both"
+
+
+def _open_rule(monkeypatch, opened):
+    from poe2_engine import official_credit
+    real = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda rule, *a, **k: rule == opened or real(rule, *a, **k))
+
+
+def test_an_army_takes_no_attacks_off_the_player_without_a_rule(monkeypatch):
+    from types import SimpleNamespace
+
+    from poe2_engine.pob_runtime import BuildStats
+    from poe2_engine.sim import _compute_exposure_profile
+    stats = BuildStats.from_dict({})
+    share = lambda tags: _compute_exposure_profile(stats, SimpleNamespace(name="Test", description="", tags=tags), 1.0)  # noqa: E731
+    keys = ("cc_pack_frac", "cc_rare_frac")
+    assert [share(["minion"])[k] for k in keys] == [share(["totem"])[k] for k in keys] == [share([])[k] for k in keys]
+    _open_rule(monkeypatch, "army_draws_pack_attacks")
+    assert [share(["minion"])[k] for k in keys] == pytest.approx([.5, .3])
+
+
+def test_teleport_strikes_cross_maps_no_faster_without_a_rule(monkeypatch):
+    from dataclasses import replace
+
+    from poe2_engine.data_extractor import load_game_data
+    from poe2_engine.pob_runtime import BuildStats
+    from poe2_engine.sim import simulate_map_run
+    gem = load_game_data(auto_extract=False).find_gem("Eviscerate")
+    stats = replace(BuildStats.from_dict({}), life=4000, life_unreserved=4000, total_ehp=40_000, speed=2, phys_max_hit=6000,
+                    fire_max_hit=6000, cold_max_hit=6000, lightning_max_hit=6000, chaos_max_hit=6000, hit_chance=100,
+                    effective_dps=300_000, mana=1000, mana_unreserved=1000, mana_regen=200, life_regen=100)
+    closed = simulate_map_run(stats, main_gem=gem, seed=5)
+    _open_rule(monkeypatch, "teleport_strike_map_travel")
+    assert simulate_map_run(stats, main_gem=gem, seed=5).maps_per_hour > closed.maps_per_hour
 
 
 def test_life_above_the_maximum_does_not_replace_the_stop_for_the_shield():
