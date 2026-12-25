@@ -1971,6 +1971,52 @@ def optimize_clear_rotation(
     main_pack_spec = alone(main_gem, main_supports, pack_cfg)
     sync_main_skill_stat_set(main_pack_spec, main_gem, gear.offense_profile, game_data=game_data)
     main_reference = ev_main_pack = worker.evaluate_spec(main_pack_spec)
+    can_fast_worker = imported is None and hasattr(worker, "evaluate_skills_fast")
+    loaded_base: tuple[int, Any, Any] | None = (
+        (
+            int(main_pack_spec.get("activeWeaponSet") or 1),
+            main_pack_spec.get("beastList") or None,
+            main_pack_spec.get("spectreList") or None,
+        )
+        if (can_fast_worker and ev_main_pack.ok and not ev_main_pack.stats.disabled_item_slots)
+        else None
+    )
+    loaded_cfg: dict[str, Any] | None = (
+        dict(main_pack_spec.get("config") or {}) if loaded_base is not None else None
+    )
+
+    def _spec_base_key(s: dict[str, Any]) -> tuple[int, Any, Any]:
+        return (
+            int(s.get("activeWeaponSet") or 1),
+            s.get("beastList") or None,
+            s.get("spectreList") or None,
+        )
+
+    def _eval_pack(s: dict[str, Any]) -> EvaluationResult:
+        nonlocal loaded_base, loaded_cfg
+        key = _spec_base_key(s)
+        if loaded_base == key and not s.get("includeExports") and s.get("skills"):
+            cfg = s.get("config") or {}
+            send_cfg = None if (loaded_cfg is not None and cfg == loaded_cfg) else cfg
+            res = worker.evaluate_skills_fast(
+                s["skills"],
+                int(s.get("mainSocketGroup") or 1),
+                config=send_cfg,
+                include_group_witness=bool(s.get("includeGroupWitness")),
+                include_exports=False,
+            )
+            if send_cfg is not None:
+                loaded_cfg = dict(send_cfg)
+            return res
+        res = worker.evaluate_spec(s)
+        if can_fast_worker and res.ok and not res.stats.disabled_item_slots:
+            loaded_base = key
+            loaded_cfg = dict(s.get("config") or {})
+        else:
+            loaded_base = None
+            loaded_cfg = None
+        return res
+
     from poe2_engine.trigger_rotation import apply_granted_rotation
     if verified_spec and (
         ("hazard" in main_gem.tags and "trap" in main_gem.tags)
@@ -1983,17 +2029,24 @@ def optimize_clear_rotation(
         ev_main_pack, _ = apply_granted_rotation(
             worker, game_data, main_gem, main_pack_spec, ev_main_pack, pack=True,
         )
+        loaded_base = None
+        loaded_cfg = None
     if "melee" in main_gem.tags and ev_main_pack.ok:
         from .melee_cadence import spec_attack
         ev_main_pack, _ = spec_attack(worker, main_pack_spec, ev_main_pack, main_gem, main_supports, pack=True)
+        loaded_cfg = None
 
     def price_clear(gem, spec, ev, reference):
+        nonlocal loaded_cfg
         from .rage_pricing import has_rage, price_spec
         if not ev.ok or not has_rage(ev.stats):
             return ev
         # Price the native hit before timed finishers or movement are
         # composed, then scale that same sequence only once.
-        price = price_spec(worker, game_data, gem, (), spec, reference, one_button=True, pack=True)
+        is_loaded = loaded_base is not None and loaded_base == _spec_base_key(spec)
+        price = price_spec(worker, game_data, gem, (), spec, reference,
+                           one_button=True, pack=True, loaded=is_loaded)
+        loaded_cfg = None
         if not price:
             return ev
         return replace(ev, stats=replace(ev.stats, effective_dps=ev.stats.effective_dps * price.factor))
@@ -2044,12 +2097,12 @@ def optimize_clear_rotation(
                 continue
             if (earned_cfg or {}).get("ascDetonatedByDetonator"):
                 pair["config"]["ascDetonatedByDetonator"] = True
-            paired = worker.evaluate_spec(pair)
+            paired = _eval_pack(pair)
             trigger = next((w for w in paired.group_witnesses if w.gem_name == kept_partner_gem.name
                             and w.weapon_set in (0, paired.active_weapon_set) and w.average_damage > 0), None)
             if paired.ok and trigger and paired.stats.spirit_unreserved >= 0:
                 pair["skills"][0]["gems"][0]["statSet"] = parts[0]
-                cloud = worker.evaluate_spec(pair)
+                cloud = _eval_pack(pair)
                 duration = next((w.duration for w in cloud.group_witnesses
                                  if w.gem_name == main_gem.name and w.weapon_set == paired.active_weapon_set), 0)
                 paid = paid_detonation(paired.stats, trigger, kept_partner_gem, duration=duration)
@@ -2115,6 +2168,7 @@ def optimize_clear_rotation(
         already_equipped = cand.name.lower() in equipped_partner_supports
         if not enable_weapon_sets and not already_equipped:
             continue
+        reused_seed: EvaluationResult | None = None
         if already_equipped:
             eq_sups = [
                 s for s in equipped_partner_supports[cand.name.lower()]
@@ -2135,14 +2189,14 @@ def optimize_clear_rotation(
             seed_sups = pool[:max_sups]
             cand_spec = alone(cand, seed_sups, cand_cfg)
             try:
-                ev_seed = worker.evaluate_spec(cand_spec)
+                ev_seed = _eval_pack(cand_spec)
                 if ev_seed.ok and not _attributes_met(ev_seed.stats):
                     continue
                 if ev_seed.ok and len(pool) > max_sups:
                     # Strip supports on group 1 first so score_supports ranks all candidate IDs cleanly from base skill
                     bare_spec = copy.deepcopy(cand_spec)
                     bare_spec["skills"][0]["gems"] = [bare_spec["skills"][0]["gems"][0]]
-                    worker.evaluate_spec(bare_spec)
+                    _eval_pack(bare_spec)
                     batch_res = worker.score_supports(
                         candidate_ids=[s.id for s in pool[:16]],
                         socket_group_index=1,
@@ -2174,6 +2228,8 @@ def optimize_clear_rotation(
                             break
                     if chosen_sups:
                         cand_spec = alone(cand, chosen_sups, cand_cfg)
+                elif ev_seed.ok:
+                    reused_seed = ev_seed
             except Exception:
                 pass
         # Charge-then-slam skills (e.g. Stampede) deliver their terminal slam statSet
@@ -2184,15 +2240,17 @@ def optimize_clear_rotation(
             _cand_geo = _res_clr_geo(cand.name)
             if _cand_geo is not None and _cand_geo.archetype == "charge_slam" and _cand_geo.terminal_stat_set >= 2:
                 cand_spec["skills"][0]["gems"][0]["statSet"] = int(_cand_geo.terminal_stat_set)
+                reused_seed = None
         except Exception:
             pass
         tried += 1
-        candidate_reference = ev_cand = worker.evaluate_spec(cand_spec)
+        candidate_reference = ev_cand = reused_seed if reused_seed is not None else _eval_pack(cand_spec)
         if ev_cand.ok and "melee" in cand.tags:
             from .melee_cadence import spec_attack
             linked = [game_data.support_gems_by_name[g["name"]] for g in cand_spec["skills"][0]["gems"][1:]
                       if g.get("enabled", True) and g["name"] in game_data.support_gems_by_name]
             ev_cand, _ = spec_attack(worker, cand_spec, ev_cand, cand, linked, pack=True)
+            loaded_cfg = None
         ev_cand = price_clear(cand, cand_spec, ev_cand, candidate_reference)
         # PoB gives a skill that the equipped weapon cannot use no speed, but still counts what it triggers.
         if (not ev_cand.ok or ev_cand.stats.speed <= 0.0 or ev_cand.stats.effective_dps <= 1000.0

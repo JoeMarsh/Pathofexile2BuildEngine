@@ -2306,23 +2306,193 @@ class PricedEncounter:
         group["gems"][0]["enableGlobal1"] = False
         return dict(spec, skills=[*spec["skills"], group])
 
-    def simulate(self, *, seed: int, boss_runs: int, map_runs: int) -> SimSuiteReport:
-        return simulate_build_suite(
-            self.boss_for_sim,
-            rare_stats=self.rare_stats,
-            main_gem=self.main_gem,
-            boss_runs=boss_runs,
-            map_runs=map_runs,
-            seed=seed,
-            map_evaluation=self.map_eval_for_sim,
-            combo_rotation_mult=self.eff_combo_mult,
-            clear_gem=self.active_clear_gem,
-            playstyle=self.playstyle,
-            tier_name=self.budget_name,
-            main_geometry=self.main_geometry,
-            clear_geometry=self.clear_geometry,
-            partner_geometry=self.partner_geometry,
-            pack_clear_options=self.pack_clear_options,
+    def simulate(self, *, seed: int, boss_runs: int, map_runs: int,
+                 reuse_boss: SimSuiteReport | None = None) -> SimSuiteReport:
+        if reuse_boss is None:
+            return simulate_build_suite(
+                self.boss_for_sim,
+                rare_stats=self.rare_stats,
+                main_gem=self.main_gem,
+                boss_runs=boss_runs,
+                map_runs=map_runs,
+                seed=seed,
+                map_evaluation=self.map_eval_for_sim,
+                combo_rotation_mult=self.eff_combo_mult,
+                clear_gem=self.active_clear_gem,
+                playstyle=self.playstyle,
+                tier_name=self.budget_name,
+                main_geometry=self.main_geometry,
+                clear_geometry=self.clear_geometry,
+                partner_geometry=self.partner_geometry,
+                pack_clear_options=self.pack_clear_options,
+            )
+        from poe2_engine.rotation_optimizer import rare_rotation_stats, with_all_parts
+        from poe2_engine.scoring import delivery_buffs, normalize_playstyle
+        from poe2_engine.sim import (
+            QUALIFYING_MINIMUM,
+            SIM_VERSION,
+            TIER_SIM_BENCHMARKS,
+            _with_burn,
+            run_deterministic_hc_stress_test,
+            simulate_map_run,
+            simulate_map_suite,
+        )
+
+        ps = normalize_playstyle(self.playstyle)
+        tkey = str(self.budget_name or "endgame").lower()
+        _, map_prof_key = TIER_SIM_BENCHMARKS.get(tkey, ("pinnacle_boss", "waystone_t15_juiced"))
+        boss_s, combo_rotation_mult = _with_burn(self.boss_for_sim, self.main_gem, self.eff_combo_mult)
+        map_s = self.map_eval_for_sim.stats if (self.map_eval_for_sim and self.map_eval_for_sim.ok) else boss_s
+        boss_s, combo_rotation_mult = with_all_parts(
+            boss_s, self.main_gem, getattr(self.boss_for_sim, "group_witnesses", None), combo_rotation_mult,
+        )
+        minimum = QUALIFYING_MINIMUM.get(tkey)
+        use_multi_suite = minimum is not None
+        rare_stats = self.rare_stats
+        if rare_stats is None and self.map_eval_for_sim is not None and self.map_eval_for_sim.ok:
+            rare_stats = rare_rotation_stats(boss_s, self.main_gem, combo_rotation_mult)
+
+        pinnacle = reuse_boss.pinnacle_boss
+        if use_multi_suite:
+            t15_map = simulate_map_suite(
+                map_s, main_gem=self.main_gem, profile=map_prof_key, runs=map_runs, required_maps=minimum.maps,
+                rare_stats=rare_stats,
+                seed=seed + 101, boss_stats=boss_s, combo_rotation_mult=combo_rotation_mult,
+                clear_gem=self.active_clear_gem, playstyle=ps,
+                stop_on_death=False,
+                main_geometry=self.main_geometry,
+                clear_geometry=self.clear_geometry,
+                partner_geometry=self.partner_geometry,
+                pack_clear_options=self.pack_clear_options,
+            )
+        else:
+            t15_map = simulate_map_run(
+                map_s, main_gem=self.main_gem, profile=map_prof_key, runs=map_runs,
+                rare_stats=rare_stats,
+                seed=seed + 101, boss_stats=boss_s, combo_rotation_mult=combo_rotation_mult,
+                clear_gem=self.active_clear_gem, playstyle=ps,
+                interleaved=False,
+                interleaved_route=None,
+                pob_evade_enemy_level=None,
+                stop_on_death=False,
+                main_geometry=self.main_geometry,
+                clear_geometry=self.clear_geometry,
+                partner_geometry=self.partner_geometry,
+                pack_clear_options=self.pack_clear_options,
+            )
+
+        hc_stress = (
+            reuse_boss.hc_stress
+            if reuse_boss.hc_stress is not None
+            else run_deterministic_hc_stress_test(boss_s, main_gem=self.main_gem, tier_name=tkey)
+        )
+
+        # 6 explicit component scores (0..100 each) — exact mirror of sim.simulate_build_suite
+        map_clear_eff = min(100.0, 3.0 * min(22.0, t15_map.maps_per_hour) + 1.9 * max(0.0, t15_map.maps_per_hour - 22.0)) * (0.20 + 0.80 * t15_map.completion_rate)
+        ttk_decay = 26.0 if ps == "softcore" else 40.0
+        boss_kill_eff = (
+            100.0 * pinnacle.kill_efficiency if pinnacle.kill_efficiency is not None
+            else min(100.0, 100.0 * math.exp(-pinnacle.kill_ttk_seconds / ttk_decay) * (0.15 + 0.85 * pinnacle.kill_rate))
+        )
+        needed = t15_map.required_deathless_rate if t15_map.required_deathless_rate is not None else t15_map.deathless_rate
+        hc_map_shortfall = min(1.0, (1.0 - needed) / 0.03)
+        if ps == "hardcore":
+            map_surv_score = 100.0 * t15_map.deathless_rate * (1.0 - 0.4 * hc_map_shortfall)
+            boss_surv_score = 0.55 * (100.0 * pinnacle.deathless_rate) + 0.45 * hc_stress.margin_score
+        else:
+            map_surv_score = 55.0 * t15_map.deathless_rate + 45.0 * t15_map.xp_efficiency_factor
+            boss_surv_score = 55.0 * pinnacle.first_attempt_rate + 45.0 * pinnacle.kill_rate
+
+        starve_rate = min(1.0, float(t15_map.mana_starved_contacts) / max(1.0, float(t15_map.runs) * 30.0))
+        sustain_score = max(0.0, min(100.0, 70.0 * pinnacle.mana_uptime + 30.0 * (1.0 - starve_rate)))
+
+        buffs_low = delivery_buffs(map_s)
+        ms_qol = min(50.0, max(0.0, (float(map_s.move_speed_mod or 1.0) - 0.90) * 90.0))
+        cov_qol = min(40.0, max(0.0, (t15_map.coverage_factor - 1.5) * 6.0))
+        auto_qol = 10.0 if ("blasphemy" in buffs_low or "hand of chayula" in buffs_low) else 5.0
+        qol_sim_score = min(100.0, ms_qol + cov_qol + auto_qol)
+
+        bosser_sim = pinnacle.boss_score
+        mapper_sim = t15_map.map_score
+        tank_sim = round(
+            0.35 * (100.0 * pinnacle.deathless_rate)
+            + 0.30 * (100.0 * t15_map.deathless_rate)
+            + 0.35 * hc_stress.margin_score,
+            2,
+        )
+
+        if ps == "hardcore":
+            hc_base = (
+                0.15 * map_clear_eff
+                + 0.15 * boss_kill_eff
+                + 0.25 * map_surv_score
+                + 0.25 * boss_surv_score
+                + 0.10 * sustain_score
+                + 0.10 * qol_sim_score
+            )
+            hc_pen = (
+                (22.0 if not hc_stress.passed else 0.0)
+                + 18.0 * hc_map_shortfall
+                + 38.0 * max(0.0, 1.0 - t15_map.deathless_rate)
+                + 30.0 * max(0.0, 1.0 - pinnacle.deathless_rate)
+                + 18.0 * (pinnacle.one_shot_deaths / max(1, pinnacle.runs))
+            )
+            combined = round(max(0.0, min(100.0, hc_base - hc_pen)), 2)
+        else:
+            sc_base = (
+                0.30 * map_clear_eff
+                + 0.30 * boss_kill_eff
+                + 0.15 * map_surv_score
+                + 0.10 * boss_surv_score
+                + 0.05 * sustain_score
+                + 0.10 * qol_sim_score
+            )
+            sc_pen = 0.0
+            if t15_map.deathless_rate < 0.95:
+                sc_pen += (0.95 - t15_map.deathless_rate) * 55.0
+            if pinnacle.kill_rate < 0.85:
+                sc_pen += (0.85 - pinnacle.kill_rate) * 30.0
+            if pinnacle.mana_uptime < 0.85:
+                sc_pen += (0.85 - pinnacle.mana_uptime) * 28.0
+            combined = round(max(0.0, min(100.0, sc_base - sc_pen)), 2)
+
+        notes: list[str] = []
+        if pinnacle.one_shot_deaths > 0:
+            notes.append(f"Telegraphed slam deaths ({pinnacle.one_shot_deaths} over {pinnacle.runs} runs)")
+        if pinnacle.attrition_deaths > 0:
+            notes.append(f"Boss attrition deaths ({pinnacle.attrition_deaths} over {pinnacle.runs} runs)")
+        if pinnacle.mana_uptime < 0.90:
+            notes.append(f"Mana sustain bottleneck ({pinnacle.mana_uptime * 100:.0f}% uptime)")
+        if t15_map.deathless_rate < 0.95:
+            notes.append(f"Lv 95 XP risk in juiced T15 ({t15_map.deathless_rate * 100:.1f}% deathless)")
+        if ps == "hardcore" and not hc_stress.passed:
+            notes.append(f"HC deterministic stress failed: {', '.join(hc_stress.failed_checks[:3])}")
+        if t15_map.coverage_factor <= 2.5:
+            notes.append("Low AoE/clear coverage slows pack clearing")
+        if boss_s.stagger_delay_pct > 0:
+            kind = "delayed DoT" if boss_s.stagger_is_dot else "delayed echo hit"
+            notes.append(f"Stagger mechanic active: {boss_s.stagger_delay_pct:.0f}% {kind} after {boss_s.stagger_delay_seconds:.1f}s")
+        if boss_s.cannot_dodge_roll:
+            notes.append("Dodge Roll disabled by keystone (0% slam dodge avoidance)")
+        if boss_s.deflect_chance >= 15.0:
+            notes.append(f"Deflection active ({boss_s.deflect_chance:.0f}% chance, {boss_s.deflect_effect:.0f}% less hit dmg)")
+        if boss_s.life_leech_rate > 50 or boss_s.mana_leech_rate > 20:
+            notes.append(f"Leech sustain: {boss_s.life_leech_rate:.0f} Life/s, {boss_s.mana_leech_rate:.0f} Mana/s")
+        if self.map_eval_for_sim and self.map_eval_for_sim.ok and self.map_eval_for_sim.weapon_set2_used > 0:
+            notes.append(f"Dual Weapon-Set Tree active (Set 1 Boss / Set 2 Map: {map_s.area_of_effect_mod:.2f}x AoE, {map_s.move_speed_mod*100:.0f}% MS)")
+        if not notes:
+            notes.append("Smooth boss sustain and XP-safe juiced T15 clear")
+
+        return SimSuiteReport(
+            pinnacle_boss=pinnacle,
+            t15_map=t15_map,
+            combined_sim_score=combined,
+            bosser_sim_score=bosser_sim,
+            mapper_sim_score=mapper_sim,
+            tank_sim_score=tank_sim,
+            notes=notes,
+            hc_stress=hc_stress,
+            sim_version=SIM_VERSION,
         )
 
 
@@ -2404,8 +2574,13 @@ CLEAR_GROUP_COST = 1.0  # points that a second set of gems and another button ha
 
 def _fastest_clear(encounter, clear_options, pack_options):
     """Run the same maps with each clear skill and keep the best one."""
+    boss_by_seed: dict[int, SimSuiteReport] = {}
+
     def score(trial, extra, seed, maps):
-        sim = trial.simulate(seed=seed, boss_runs=1, map_runs=maps)
+        cached_boss = boss_by_seed.get(seed)
+        sim = trial.simulate(seed=seed, boss_runs=1, map_runs=maps, reuse_boss=cached_boss)
+        if cached_boss is None:
+            boss_by_seed[seed] = sim
         return sim.combined_sim_score + 0.01 * sim.mapper_sim_score - CLEAR_GROUP_COST * extra
 
     ranked = []
@@ -5574,7 +5749,8 @@ def _run_loadout(
     if task.get("experimental_search") and ver_rep.valid:
         from .research_search import paired_score
         experiment_score, assumptions = paired_score(
-            encounter, tree_sol.score.overall, seed=trials["seed"], boss_runs=prom_b, map_runs=prom_m)
+            encounter, tree_sol.score.overall, seed=trials["seed"], boss_runs=prom_b, map_runs=prom_m,
+            official_sim=sim_rep)
     cell = _behavior_cell(sim_rep)
     st = tree_sol.evaluation.stats
     ks_names = [

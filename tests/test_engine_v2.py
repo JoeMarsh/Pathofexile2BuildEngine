@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from pathlib import Path
 
 from poe2_engine.audit import run_engine_mechanical_audit, scan_config_options_coverage
@@ -41,9 +42,9 @@ from poe2_engine.trainer import ArchiveEntry, train_on_simulator
 from poe2_engine.uniques import format_unique_for_pob, optimize_unique_synergies
 
 
-def test_config_options_capability_gate_and_mechanical_audit() -> None:
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+def test_config_options_capability_gate_and_mechanical_audit(game_data, economy) -> None:
+    gd = game_data
+    econ = economy
     cov = scan_config_options_coverage()
     assert cov["total_vars"] >= 500
     assert cov["earned_vars"] >= 65
@@ -52,11 +53,11 @@ def test_config_options_capability_gate_and_mechanical_audit() -> None:
     assert not failed, f"Mechanical audit failures: {[c.__dict__ for c in failed]}"
 
 
-def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> None:
+def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap(game_data, economy, pob_worker) -> None:
     from poe2_engine.rotation_optimizer import mana_sustainability_factor
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    gd = game_data
+    econ = economy
     cls = gd.find_class("Mercenary")
     asc = gd.find_ascendancy(cls, "Tactician")
     fg = gd.find_gem("Fragmentation Rounds")
@@ -71,8 +72,7 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
     cpair = get_synergy_graph(gd).resolve_combo_partner(fg, one_button=False)
     assert cpair is not None and cpair.partner_skill == "Permafrost Bolts"
 
-    w = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w:
         gear = synthesize_gear_plan(
             gd, fg, tier_name=tier.rare_tier, char_level=tier.character_level,
             economy=econ, max_divines=tier.max_divines, ascendancy_name=asc.name,
@@ -224,14 +224,12 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
         assert all("rageforged" not in s.lower() for s in stages[3]["supports"])
         # Stage 5 (Act 5 Lv 60) unlocks Eternal Rage (Lv 58) and activates Rageforged II
         assert any("rageforged" in s.lower() for s in stages[4]["supports"])
-    finally:
-        w.close()
 
 
-def test_minion_support_legality_act1_openers_and_spectre_metadata() -> None:
+def test_minion_support_legality_act1_openers_and_spectre_metadata(game_data) -> None:
     from poe2_engine.trainer import ArchiveEntry
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    gd = game_data
     mp1 = gd.find_gem("Minion Pact I")
     mp2 = gd.find_gem("Minion Pact II")
     ca = gd.find_gem("Concentrated Area")
@@ -335,9 +333,9 @@ def test_minion_support_legality_act1_openers_and_spectre_metadata() -> None:
                 assert "brutality i" not in sups_low and "brutality ii" not in sups_low
 
 
-def test_composable_mechanism_engine_reality_gate_and_seed_queue(tmp_path: Path) -> None:
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+def test_composable_mechanism_engine_reality_gate_and_seed_queue(tmp_path: Path, game_data, economy) -> None:
+    gd = game_data
+    econ = economy
 
     # 1. Hard Reality Gate rejects negative-lift Möbius ratio illusions (Rondel trap)
     ok_bad, reason_bad = validate_brick_reality(
@@ -437,7 +435,7 @@ def test_composable_mechanism_engine_reality_gate_and_seed_queue(tmp_path: Path)
     assert summary.cells_filled >= 1
 
 
-def test_github_issues_7_8_9_shockwave_totem_variant_nodes_and_zero_pivot() -> None:
+def test_github_issues_7_8_9_shockwave_totem_variant_nodes_and_zero_pivot(game_data, economy) -> None:
     from poe2_engine.site_exporter import (
         _build_leveling_roadmap,
         _format_skill_groups,
@@ -445,8 +443,8 @@ def test_github_issues_7_8_9_shockwave_totem_variant_nodes_and_zero_pivot() -> N
         build_tree_topology,
     )
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    gd = game_data
+    econ = economy
 
     # 1. Issue #8: build_tree_topology exports `vo` on all 9 1.0 isMultipleChoiceVariant notables
     #    and `ao` on +5 to any Attribute passives, leaving ZERO empty-stat notables unresolved.
@@ -542,7 +540,7 @@ def test_github_issues_7_8_9_shockwave_totem_variant_nodes_and_zero_pivot() -> N
     assert eq_stages[0]["skill"] == "Earthquake"
 
 
-def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
+def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards(game_data, economy, pob_worker) -> None:
     from poe2_engine.config import BUDGET_TIERS
     from poe2_engine.gear import synthesize_gear_plan
     from poe2_engine.optimizer import _build_spec_dict, _pick_utility_skill_groups
@@ -554,8 +552,8 @@ def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
     from poe2_engine.verifier import witness_earned_config
     from poe2_engine.pob_runtime import EvaluationResult
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    gd = game_data
+    econ = economy
     tier = BUDGET_TIERS["endgame"]
 
     # 1. Blasphemy + Whispers of Doom dual-curse aura vs self-cast manual curse
@@ -732,8 +730,7 @@ def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
     from poe2_engine.pob_runtime import PoBWorker
     from poe2_engine.site_exporter import _enforce_non_negative_spirit
 
-    w_sp = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w_sp:
         sp_buffs = [
             gd.gems_by_name[n]
             for n in ("Wind Dancer", "Ghost Dance", "Convalescence", "Time of Need", "Herald of Ice")
@@ -748,11 +745,9 @@ def test_qol_curse_automation_muster_zoo_and_anti_synergy_guards() -> None:
         assert ev_over.ok and ev_over.stats.spirit_unreserved < 0
         ev_fixed = _enforce_non_negative_spirit(w_sp, over_spec, ev_over, gd)
         assert ev_fixed.ok and ev_fixed.stats.spirit_unreserved >= 0
-    finally:
-        w_sp.close()
 
 
-def test_phase1_fixes_and_unified_7stage_lifecycle() -> None:
+def test_phase1_fixes_and_unified_7stage_lifecycle(game_data, economy) -> None:
     from poe2_engine.gear import cap_charms_to_belt, resolve_belt_charm_slots
     from poe2_engine.lifecycle_curve import UNIFIED_LIFECYCLE_CHECKPOINTS
     from poe2_engine.pob_runtime import BuildStats, EvaluationResult
@@ -761,8 +756,8 @@ def test_phase1_fixes_and_unified_7stage_lifecycle() -> None:
     from poe2_engine.synergy import is_one_button_skill
     from poe2_engine.verifier import witness_earned_config
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    gd = game_data
+    econ = economy
 
     # 1. Dark Effigy is mandatory 2-button & cannot self-bootstrap conditionEnemyPoisoned without an active Chaos DoT opener
     de_gem = gd.find_gem("Dark Effigy")
@@ -918,7 +913,7 @@ def test_phase1_fixes_and_unified_7stage_lifecycle() -> None:
                 assert any(not gd.gems_by_name[sn].is_support for sn in grp["supports"] if sn in gd.gems_by_name)
 
 
-def test_multi_count_and_spirit_node_impacts_accuracy() -> None:
+def test_multi_count_and_spirit_node_impacts_accuracy(game_data, economy, pob_worker) -> None:
     """Regression test for multi-count skills (9x Summon Spectre) + item-granted Spirit in ENGINE_SCORE_NODES."""
     import math
     import networkx as nx
@@ -926,10 +921,9 @@ def test_multi_count_and_spirit_node_impacts_accuracy() -> None:
     from poe2_engine.config import HONEST_BOSS_CONFIG
     from poe2_engine.gear import synthesize_gear_plan
     from poe2_engine.optimizer import _build_spec_dict
-    from poe2_engine.pob_runtime import PoBWorker
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    gd = game_data
+    econ = economy
     druid = gd.find_class("Druid")
     shaman = gd.find_ascendancy(druid, "Shaman")
     spec_gem = gd.find_gem("Summon Spectre")
@@ -982,8 +976,7 @@ def test_multi_count_and_spirit_node_impacts_accuracy() -> None:
         main_count=9,
     )
 
-    w = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w:
         ev = w.evaluate_spec(spec)
         assert ev.ok
         res = w.score_passive_nodes(
@@ -992,8 +985,6 @@ def test_multi_count_and_spirit_node_impacts_accuracy() -> None:
             include_keystones=True,
             fast=False,
         )
-    finally:
-        w.close()
 
     assert res.get("ok")
     scores = res["scores"]
@@ -1022,7 +1013,7 @@ def test_multi_count_and_spirit_node_impacts_accuracy() -> None:
             assert a_sp == 0, f"{non_sp_asc} falsely reported {a_sp:+d} Spirit"
 
 
-def test_v201_runic_ward_fuel_and_statset_witness_gates() -> None:
+def test_v201_runic_ward_fuel_and_statset_witness_gates(game_data) -> None:
     """Verify Runic Ward resource gates, Incinerate Fuel 1-button/duty-cycle gates, and Viper's Bite statSet witness gates."""
     from dataclasses import replace
 
@@ -1042,7 +1033,7 @@ def test_v201_runic_ward_fuel_and_statset_witness_gates() -> None:
     )
     from poe2_engine.synergy import is_one_button_skill
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    gd = game_data
 
     # 1. Runic Ward spenders & cost-adding supports are gated on 0-Ward builds; generators & non-Runic Wards are allowed
     for rw_name in ("Scouring Flame", "Runic Infusion", "Olroth's Hubris", "Conductive Runes", "Bitter Dead"):
@@ -1095,12 +1086,12 @@ def test_v201_runic_ward_fuel_and_statset_witness_gates() -> None:
     assert 0.24 <= paid_vb.duty_cycle_mult <= 0.60
 
 
-def test_v202_gas_cloud_detonators_and_spectre_act_spawn_gates() -> None:
+def test_v202_gas_cloud_detonators_and_spectre_act_spawn_gates(game_data) -> None:
     """Verify PoE2 1.0 [Detonator] tag integrity (Issue #11) and Spectre/Beast campaign Act spawn gating."""
     from poe2_engine.optimizer import _pick_utility_skill_groups
     from poe2_engine.synergy import get_synergy_graph
 
-    gd = load_game_data(CACHE_DIR, auto_extract=True)
+    gd = game_data
 
     # 1. Flame Wall lacks [Detonator] in PoE2 1.0; Skeletal Sniper, Gas Arrow, and Gas Grenade must pair with real [Detonator] skills
     fw = gd.find_gem("Flame Wall")
@@ -1139,12 +1130,11 @@ def test_v202_gas_cloud_detonators_and_spectre_act_spawn_gates() -> None:
     assert gd.is_skill_unlocked(comp_gem, 52, skill_minion_id=wasp.id, skill_minion_name=wasp.name)
 
 
-def test_v211_weapon_set_trunk_invariance_and_progressive_ramping() -> None:
+def test_v211_weapon_set_trunk_invariance_and_progressive_ramping(game_data, pob_worker) -> None:
     """Verify Weapon Set trunk invariance (no defenses/resists/jewels/keystones/minion-life), Set-2 skill bindings, and Act 1-6 stage ramping."""
     from poe2_engine.config import HONEST_BOSS_CONFIG
     from poe2_engine.gear import synthesize_gear_plan
     from poe2_engine.optimizer import _build_spec_dict, _pick_utility_skill_groups
-    from poe2_engine.pob_runtime import PoBWorker
     from poe2_engine.site_exporter import _slice_stage_weapon_sets
     from poe2_engine.tree_optimizer import (
         is_trunk_protected_node,
@@ -1152,7 +1142,7 @@ def test_v211_weapon_set_trunk_invariance_and_progressive_ramping() -> None:
         sanitize_ci_es_bypass_nodes,
     )
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    gd = game_data
 
     # 1. Trunk protection classifier: defenses, resists, minion life, jewel sockets, keystones, and WS1 attributes are protected;
     #    penetration, armour break, curse magnitude, and warcry potency are allowed.
@@ -1201,22 +1191,18 @@ def test_v211_weapon_set_trunk_invariance_and_progressive_ramping() -> None:
     assert spec_2b["skills"][0]["set1"] is True and spec_2b["skills"][0]["set2"] is False
     assert any(g.get("set1") is False and g.get("set2") is True for g in spec_2b["skills"][1:])
 
-    w = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w:
         ev_bound = w.evaluate_spec(spec_2b)
         # Upstream PoB2 PR #2861 fixed Flameblast 10-stage release hit rate (~41k combined DPS on 0 offense passives)
         assert ev_bound.ok and ev_bound.stats.effective_dps > 25_000
-    finally:
-        w.close()
 
 
-def test_v212_suicide_spectres_and_orphaned_geometry_payloads_rejected() -> None:
+def test_v212_suicide_spectres_and_orphaned_geometry_payloads_rejected(game_data, pob_worker) -> None:
     """Reject suicide/self-destruct Spectres (Zealous Excavator), unbindable 0-zone ghosts, and orphaned GS* child payloads."""
-    from poe2_engine.data_extractor import is_unviable_sustained_captured_minion, load_game_data
+    from poe2_engine.data_extractor import is_unviable_sustained_captured_minion
     from poe2_engine.optimizer import candidate_captured_minions
-    from poe2_engine.pob_runtime import PoBWorker
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    gd = game_data
     spec_gem = gd.find_gem("Summon Spectre")
     cands = candidate_captured_minions(gd, spec_gem, ascendancy_name="Lich", max_candidates=0, dedup_by_name=False)
     cand_ids = {c.id for c in cands}
@@ -1234,8 +1220,7 @@ def test_v212_suicide_spectres_and_orphaned_geometry_payloads_rejected() -> None
         assert real_name in cand_names, f"Expected sustained Spectre {real_name} in candidates!"
 
     # 3. Lua bridge ENGINE_RANK_CAPTURED_MINIONS & resolveAutoBestMinionSkill reject ExcavatorOrb and orphaned GS* child payloads
-    w = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w:
         w.evaluate_spec({
             "className": "Witch",
             "ascendancyName": "Lich",
@@ -1265,11 +1250,9 @@ def test_v212_suicide_spectres_and_orphaned_geometry_payloads_rejected() -> None
             assert nymph_row.get("subSkillName") != "Laser"
         zealot_row = ranked_by_id.get("Metadata/Monsters/VaalMonsters/Zealots/VaalZealotSpearLightning")
         assert zealot_row is not None and zealot_row.get("subSkillName") != "Lightning Blast"
-    finally:
-        w.close()
 
 
-def test_v212_hardcore_viability_and_fast_es_map_survival() -> None:
+def test_v212_hardcore_viability_and_fast_es_map_survival(game_data) -> None:
     """Enforce strict zero-death Hardcore floors and prevent +40% Move Speed boots from zeroing ES map survival."""
     from poe2_engine.data_extractor import load_game_data
     from poe2_engine.lifecycle_curve import is_hardcore_viable_stats
@@ -1312,7 +1295,7 @@ def test_v212_hardcore_viability_and_fast_es_map_survival() -> None:
     ) is False
 
     # 2. Fast (+41% Move Speed) high-ES/CI ranged builds must not drop to 0% T15 survival from step_travel < 2.0s
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
+    gd = game_data
     bl_gem = gd.find_gem("Ball Lightning")
     es_stats = BuildStats(
         effective_dps=1_350_000.0,
@@ -1404,9 +1387,8 @@ def test_v212_hardcore_viability_and_fast_es_map_survival() -> None:
     assert boss_rep.avg_ttk_seconds >= 18.0  # 5.04M HP / 260k DPS + 2.5s phase ~ 22-24s, never 5.0s!
 
 
-def test_v212_top10_sanity_loopholes_closed() -> None:
+def test_v212_top10_sanity_loopholes_closed(game_data) -> None:
     """Verify all 4 Top-10 mechanical loopholes (Archmage/Pyromantic/Zenith, Spell Totem charges, Infusions/Wildsurge, Snap) are closed."""
-    from poe2_engine.data_extractor import CACHE_DIR, load_game_data
     from poe2_engine.optimizer import _pick_spirit_gems, _spirit_buff_compatible
     from poe2_engine.pob_runtime import BuildStats, EvaluationResult, GroupWitness
     from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle, mana_sustainability_factor
@@ -1415,7 +1397,7 @@ def test_v212_top10_sanity_loopholes_closed() -> None:
     from poe2_engine.trainer import resolve_totem_limit
     from poe2_engine.tree_optimizer import _eligible_keystones
 
-    gd = load_game_data(CACHE_DIR)
+    gd = game_data
 
     # 1. Archmage blocked on Channelling (Flameblast), Totems (Spell Totem), and Pyromantic Pact; Zenith blocked on Totems
     fb_gem = gd.find_gem("Flameblast")
@@ -1536,7 +1518,7 @@ def test_v212_top10_sanity_loopholes_closed() -> None:
     assert def_sp is not None and def_sp.recommended and def_sp.life >= 1.0 and not is_unviable_sustained_captured_minion(def_sp)
 
 
-def test_issue12_leveling_carries_and_streamer_pob_optimizer() -> None:
+def test_issue12_leveling_carries_and_streamer_pob_optimizer(game_data, economy, pob_worker) -> None:
     import xml.etree.ElementTree as ET
     from poe2_engine.gear import synthesize_gear_plan
     from poe2_engine.leveling import _NON_CARRY_SETUP_SKILLS, _candidate_leveling_skills
@@ -1544,10 +1526,9 @@ def test_issue12_leveling_carries_and_streamer_pob_optimizer() -> None:
     from poe2_engine.milp_tree_solver import is_mechanical_qol_notable
     from poe2_engine.optimizer import _build_spec_dict
     from poe2_engine.pob_optimizer import optimize_pob_xml
-    from poe2_engine.pob_runtime import PoBWorker
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    gd = game_data
+    econ = economy
     cp1 = UNIFIED_LIFECYCLE_CHECKPOINTS[0]
 
     # 1. Flameblast Witch/Lich never levels with off-attribute Druid Slam-fissure Volcano; prefers Ember Fusillade / Fireball
@@ -1584,13 +1565,10 @@ def test_issue12_leveling_carries_and_streamer_pob_optimizer() -> None:
         [cls_s.start_node_id], {}, 20, 20, {"enemyLevel": 82, "enemyIsBoss": "Pinnacle"},
         include_exports=True, game_data=gd,
     )
-    w = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w:
         ev_s = w.evaluate_spec(spec_s)
         assert ev_s.ok and ev_s.pob_xml
         xml_s = ev_s.pob_xml
-    finally:
-        w.close()
 
     root_s = ET.fromstring(xml_s)
     skills_el = root_s.find("Skills")
@@ -1611,6 +1589,7 @@ def test_issue12_leveling_carries_and_streamer_pob_optimizer() -> None:
         optimize_anoint=False,
         game_data=gd,
         economy=econ,
+        worker=pob_worker,
     )
     assert opt_res["ok"]
     assert opt_res["original"]["main_skill"] == "Spark"
@@ -1620,16 +1599,15 @@ def test_issue12_leveling_carries_and_streamer_pob_optimizer() -> None:
     assert not any(s.lower().startswith("concentrated area") for s in final_sups)
 
 
-def test_channelling_mana_zero_evasion_and_locked_ws2_utility() -> None:
+def test_channelling_mana_zero_evasion_and_locked_ws2_utility(game_data) -> None:
     """Verify channelling ManaPerSecondCost, 0-Evasion Ghost Dance guard, ES trunk protection, and Infernal Cry WS2 classification."""
     from poe2_engine.config import BUDGET_TIERS
-    from poe2_engine.data_extractor import load_game_data
     from poe2_engine.optimizer import SPIRIT_DEFENSIVE_PRIORITIES
     from poe2_engine.pob_runtime import BuildStats, EvaluationResult
     from poe2_engine.scoring import score_evaluation
     from poe2_engine.tree_optimizer import classify_weapon_set2_candidates, is_trunk_protected_node
 
-    gd = load_game_data()
+    gd = game_data
 
     # 1. Pure-ES defense profiles never recommend Ghost Dance (which recovers 5% of Evasion Rating)
     assert "Ghost Dance" not in SPIRIT_DEFENSIVE_PRIORITIES["es_hybrid"]
@@ -1707,17 +1685,17 @@ def test_channelling_mana_zero_evasion_and_locked_ws2_utility() -> None:
     assert "Charged Staff" in cand["skill_names"]
 
 
-def test_leaderboard_top10_archetype_fixes() -> None:
+def test_leaderboard_top10_archetype_fixes(game_data, pob_worker) -> None:
     """Verify fixes for the 10 PoE2 1.0 Rank-1 Class Leaderboard builds (Mighty Silverfist, Eviscerate, Chayula Flames, Eclipse, Synergy & Uniques)."""
     from poe2_engine.config import HONEST_BOSS_CONFIG
-    from poe2_engine.data_extractor import is_unviable_sustained_captured_minion, load_game_data
+    from poe2_engine.data_extractor import is_unviable_sustained_captured_minion
     from poe2_engine.optimizer import candidate_captured_minions, infer_earned_config, is_viable_main_skill
     from poe2_engine.pob_runtime import BuildStats
     from poe2_engine.synergy import get_synergy_graph
     from poe2_engine.uniques import _slot_compatible
     from poe2_engine.verifier import witness_earned_config
 
-    gd = load_game_data()
+    gd = game_data
     sg = get_synergy_graph(gd)
 
     # 1. Spirit Walker unlocks Unique Boss Beasts (e.g. Mighty Silverfist) while keeping suicide Spectres blocked
@@ -1811,8 +1789,7 @@ def test_leaderboard_top10_archetype_fixes() -> None:
     # Verify live PoB2 Preview 2.4x Q20 Shield Wall shattered multiplier & 1.0 unique PR #2756 data
     assert any(u.get("name") == "Greentusk" for u in gd.uniques)
     cls_w = next(c for c in gd.classes.values() if c.name == "Warrior")
-    w = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w:
         base_spec = {
             "classId": cls_w.id,
             "ascendClassId": 0,
@@ -1837,25 +1814,21 @@ def test_leaderboard_top10_archetype_fixes() -> None:
         assert ev_unslammed.ok and ev_slammed.ok
         ratio = ev_slammed.stats.average_damage / max(1e-6, ev_unslammed.stats.average_damage)
         assert abs(ratio - 2.4) < 0.02, f"Expected 2.4x Q20 Shield Wall shatter ratio, got {ratio:.4f}"
-    finally:
-        w.close()
 
 
-def test_eviscerate_dual_wield_and_variations() -> None:
+def test_eviscerate_dual_wield_and_variations(game_data, economy, pob_worker) -> None:
     """Verify Warlug / Bleed / Dual-1H / Dual-2H Eviscerate support: PoB2 flicker scaling, averageBurstHits drain, Blood Price 1.0, Greentusk, Uruk's Smelting, and audit parity."""
     from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
-    from poe2_engine.data_extractor import load_game_data
-    from poe2_engine.economy import load_economy_snapshot
     from poe2_engine.gear import requires_giants_blood_keystone, synthesize_gear_plan
     from poe2_engine.optimizer import _pick_utility_skill_groups, infer_earned_config
-    from poe2_engine.pob_runtime import BuildStats, PoBWorker
+    from poe2_engine.pob_runtime import BuildStats
     from poe2_engine.synergy import get_synergy_graph
     from poe2_engine.tree_optimizer import _excluded_node_phrases
     from poe2_engine.uniques import _slot_compatible, rank_candidate_uniques
     from poe2_engine.verifier import witness_earned_config
 
-    gd = load_game_data()
-    econ = load_economy_snapshot(allow_network=False)
+    gd = game_data
+    econ = economy
     evis = gd.find_gem("Eviscerate")
     assert evis is not None
 
@@ -1915,8 +1888,7 @@ def test_eviscerate_dual_wield_and_variations() -> None:
 
     # 4. Live PoB2 check: Eviscerate scales dramatically with Frenzy Charges & reports averageBurstHits > 1
     cls_d = gd.classes_by_name["Duelist"]
-    w = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w:
         base_spec = {
             "classId": cls_d.id,
             "ascendClassId": 0,
@@ -1942,20 +1914,17 @@ def test_eviscerate_dual_wield_and_variations() -> None:
         assert ev3.stats.combined_dps > ev0.stats.combined_dps * 4.5, (
             f"Expected >4.5x Eviscerate Frenzy DPS scaling, got {ev3.stats.combined_dps:.1f} vs {ev0.stats.combined_dps:.1f}"
         )
-    finally:
-        w.close()
 
 
-def test_live_optimizer_target_skill_lock_and_skill_kit() -> None:
+def test_live_optimizer_target_skill_lock_and_skill_kit(game_data, economy, pob_worker) -> None:
     """Verify Target Main Skill lock, opt-in Full Skill Kit rebuilding, and Keystone/Ascendancy unlock on a multi-skill PoB2 build."""
     import xml.etree.ElementTree as ET
     from poe2_engine.gear import synthesize_gear_plan
     from poe2_engine.optimizer import _build_spec_dict
     from poe2_engine.pob_optimizer import optimize_pob_xml
-    from poe2_engine.pob_runtime import PoBWorker
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    gd = game_data
+    econ = economy
 
     # Build a realistic Lv 92 Softcore multi-skill Spear PoB2 XML:
     # Group #1 = Explosive Spear (active in PoB), Group #2 = Lightning Spear (under-linked 4L), Group #3 = Storm Lance
@@ -1972,13 +1941,10 @@ def test_live_optimizer_target_skill_lock_and_skill_kit() -> None:
         [cls_h.start_node_id], {}, 20, 0, {"enemyLevel": 82, "enemyIsBoss": "Pinnacle"},
         include_exports=True, game_data=gd,
     )
-    w = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w:
         ev_h = w.evaluate_spec(spec_h)
         assert ev_h.ok and ev_h.pob_xml
         base_xml = ev_h.pob_xml
-    finally:
-        w.close()
 
     # Prepend Explosive Spear as Group #1 (and set mainSocketGroup="1"), append Storm Lance as Group #3
     root = ET.fromstring(base_xml)
@@ -2007,6 +1973,7 @@ def test_live_optimizer_target_skill_lock_and_skill_kit() -> None:
         optimize_anoint=False,
         game_data=gd,
         economy=econ,
+        worker=pob_worker,
     )
     assert res_base["ok"], res_base.get("error")
     assert res_base["original"]["main_skill"] == "Lightning Spear"
@@ -2030,6 +1997,7 @@ def test_live_optimizer_target_skill_lock_and_skill_kit() -> None:
         rng_seed=139,
         game_data=gd,
         economy=econ,
+        worker=pob_worker,
     )
     assert res_kit["ok"], res_kit.get("error")
     assert res_kit["original"]["main_skill"] == "Lightning Spear"
@@ -2060,6 +2028,7 @@ def test_live_optimizer_target_skill_lock_and_skill_kit() -> None:
         optimize_anoint=False,
         game_data=gd,
         economy=econ,
+        worker=pob_worker,
     )
     assert res_gear["ok"], res_gear.get("error")
     assert res_gear["improved"] is True
@@ -2081,12 +2050,13 @@ def test_live_optimizer_target_skill_lock_and_skill_kit() -> None:
         optimize_anoint=False,
         game_data=gd,
         economy=econ,
+        worker=pob_worker,
     )
     assert res_ssf_gear["ok"], res_ssf_gear.get("error")
     assert res_ssf_gear["changes"]["uniques_added"] == []
 
 
-def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
+def test_general_post_unique_supports_charge_primer_and_strike_splash(game_data, economy, pob_worker) -> None:
     """Verify 3 general M.E.T.A. engine improvements:
     1. Strikes deal Splash Damage (Weapon Mastery: Ruin / Tribal Fury) detected in Lua & credited in sim.py coverage.
     2. Charge-producer partner skills (e.g. Engage) retain Charge Profusion II / utility supports instead of Heavy Swing.
@@ -2100,12 +2070,11 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
         optimize_partner_supports,
         optimize_support_gems,
     )
-    from poe2_engine.pob_runtime import PoBWorker
     from poe2_engine.sim import _skill_coverage_factor
     from poe2_engine.synergy import get_synergy_graph
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    gd = game_data
+    econ = economy
     tier = BUDGET_TIERS["endgame"]
 
     evis = gd.find_gem("Eviscerate")
@@ -2119,8 +2088,7 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
     tribal_nid = next(nid for nid, nd in gd.nodes.items() if str(nd.get("name", "")).strip() == "Tribal Fury")
     bp_u = next(u for u in gd.uniques if u.get("name") == "Blood Price" and "Blood Magic" in str(u.get("raw", "")))
 
-    w = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w:
         # 1. Strikes deal Splash Damage detection & sim.py coverage credit
         base_spec = {
             "classId": cls_d.id,
@@ -2219,8 +2187,6 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
         assert "Efficiency II" not in re_names and "Efficiency I" not in re_names, (
             f"Expected Blood Price Blood Magic build to drop Efficiency, got {re_names}"
         )
-    finally:
-        w.close()
 
     # 4. Pure-Life Armour+Block & Raw-Pool Max-Hit HC viability when deterministic HC stress passed
     from poe2_engine.lifecycle_curve import is_hardcore_viable_stats
@@ -2274,7 +2240,7 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash() -> None:
     )
 
 
-def test_live_optimizer_scratch_tree_and_lv55_roadmap_projection() -> None:
+def test_live_optimizer_scratch_tree_and_lv55_roadmap_projection(game_data, economy, pob_worker) -> None:
     """Verify:
     1. Scratch Lv 95 PoB2 build (only a main skill gem, 0 passives, 0 gear) crafts a full Lv 95 tree + leveling stages.
     2. Leveling character (Lv 55 HC Skeletal Sniper Shaman, ~50 passives) stays legal at Lv 55 while projecting
@@ -2283,18 +2249,16 @@ def test_live_optimizer_scratch_tree_and_lv55_roadmap_projection() -> None:
     from poe2_engine.gear import synthesize_gear_plan
     from poe2_engine.optimizer import _build_spec_dict
     from poe2_engine.pob_optimizer import optimize_pob_xml
-    from poe2_engine.pob_runtime import PoBWorker
     from poe2_engine.tree_optimizer import _keywords_for_skill, build_initial_connected_tree
 
-    gd = load_game_data(CACHE_DIR, auto_extract=False)
-    econ = load_economy_snapshot(allow_network=False, cache_dir=CACHE_DIR)
+    gd = game_data
+    econ = economy
 
     # 1. Scratch Lv 95 PoB2 build: ONLY Lightning Spear gem, 0 passive points, 0 items, no ascendancy nodes
     cls_h = gd.find_class("Huntress")
     asc_a = gd.find_ascendancy(cls_h, "Amazon")
     ls_gem = gd.find_gem("Lightning Spear")
-    w = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w:
         ev_scratch = w.evaluate_spec({
             "classId": cls_h.id,
             "ascendClassId": asc_a.id,
@@ -2313,8 +2277,6 @@ def test_live_optimizer_scratch_tree_and_lv55_roadmap_projection() -> None:
         })
         assert ev_scratch.ok and ev_scratch.pob_xml
         scratch_xml = ev_scratch.pob_xml
-    finally:
-        w.close()
 
     res_scratch = optimize_pob_xml(
         scratch_xml,
@@ -2333,6 +2295,7 @@ def test_live_optimizer_scratch_tree_and_lv55_roadmap_projection() -> None:
         tree_iterations=14,
         game_data=gd,
         economy=econ,
+        worker=pob_worker,
     )
     assert res_scratch["ok"], res_scratch.get("error")
     assert res_scratch["optimized"]["passives_used"] >= 95, f"Expected >=95 passives built from scratch, got {res_scratch['optimized']['passives_used']}"
@@ -2354,13 +2317,10 @@ def test_live_optimizer_scratch_tree_and_lv55_roadmap_projection() -> None:
         lv55_nodes, {}, 12, 0, {"enemyLevel": 55},
         include_exports=True, game_data=gd,
     )
-    w2 = PoBWorker()
-    try:
+    with nullcontext(pob_worker) as w2:
         ev_55 = w2.evaluate_spec(spec_lv55)
         assert ev_55.ok and ev_55.pob_xml
         lv55_xml = ev_55.pob_xml
-    finally:
-        w2.close()
 
     res_55 = optimize_pob_xml(
         lv55_xml,
@@ -2379,6 +2339,7 @@ def test_live_optimizer_scratch_tree_and_lv55_roadmap_projection() -> None:
         tree_iterations=14,
         game_data=gd,
         economy=econ,
+        worker=pob_worker,
     )
     assert res_55["ok"], res_55.get("error")
     # Imported Lv 55 character stays within Lv 55 legal point budget

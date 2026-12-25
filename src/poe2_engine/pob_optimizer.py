@@ -2387,6 +2387,7 @@ def optimize_pob_xml(
     progress_cb: Callable[[str], None] | None = None,
     step_cb: Callable[[dict[str, Any]], None] | None = None,
     cancel_fn: Callable[[], bool] | None = None,
+    worker: PoBWorker | None = None,
 ) -> dict[str, Any]:
     """Optimize an external or generated PoB2 build and return a side-by-side comparison."""
     t0 = time.perf_counter()
@@ -2487,7 +2488,8 @@ def optimize_pob_xml(
     except Exception:
         pass
 
-    w = PoBWorker()
+    owns_worker = worker is None
+    w = worker if worker is not None else PoBWorker()
     try:
         ev_orig = w.evaluate_xml(orig_xml)
         if not ev_orig.ok:
@@ -5870,7 +5872,8 @@ def optimize_pob_xml(
             },
         }
     finally:
-        w.close()
+        if owns_worker:
+            w.close()
 
 
 # The first yield offers a trainer job. Send True to accept it, then send

@@ -34,18 +34,24 @@ def _require_verified(report):
         raise Rejected(*(report.hard_violations or ["unverified"]))
 
 
-def _socket_choice(entry, report):
-    # [] can be a priced removal even when all remaining slots are full. A late
-    # partner swap or sustain repair supersedes the earlier empty socket trial.
+def _may_have_socket_choice(entry) -> bool:
     groups = entry.mark_herald_groups
-    if groups is None or report.charge_payment or (not groups and entry.combo_partner):
-        return None
-    # The swap or repair also rewrites the links, so sockets the priced loadout no longer has were superseded.
+    if groups is None or (not groups and entry.combo_partner):
+        return False
     final = (getattr(entry, "verified_utilities", None) or {}).get("groups")
     if entry.combo_partner and final is not None and (
             [g["gems"][0]["name"] for g in mark_search.saved_sockets([None, *final])]
             != [g["gems"][0]["name"] for g in groups if g.get("gems")]):
+        return False
+    return True
+
+
+def _socket_choice(entry, report):
+    # [] can be a priced removal even when all remaining slots are full. A late
+    # partner swap or sustain repair supersedes the earlier empty socket trial.
+    if report.charge_payment or not _may_have_socket_choice(entry):
         return None
+    groups = entry.mark_herald_groups
     names = [g["gems"][0]["name"] for g in groups if g.get("enabled", True) and g.get("gems")]
     mark = next((name for name in names if name in (*mark_search.MARKS, "Bloodhound's Mark")), "")
     herald = next((name for name in names if name in (mark_search.ICE, mark_search.THUNDER)), "")
@@ -218,10 +224,15 @@ def restore_priced_build(worker, gd, economy, a, keep_jewel=False):
         if not combo or combo.partner_skill != a.combo_partner or not _has_partner(spec, a.combo_partner):
             raise Rejected("saved_partner_unavailable")
 
-    def verify(candidate):
+    def verify(candidate, *, full=True, witness=None, loaded=False):
         _require_saved_allocations(gd, a, candidate)
-        return verify_build_spec(worker, gd, candidate, gem, tier=tier, one_button=a.one_button,
-                                 run_partner_ablation=bool(combo), inspect_roundtrip_xml=True)
+        return verify_build_spec(
+            worker, gd, candidate, gem, tier=tier, one_button=a.one_button,
+            run_partner_ablation=(bool(combo) if full else False),
+            inspect_roundtrip_xml=full,
+            rotation_witness=witness,
+            loaded=loaded,
+        )
 
     def sync(report):
         spec.update(config=dict(report.witnessed_config), includeGroupWitness=True)
@@ -231,32 +242,63 @@ def restore_priced_build(worker, gd, economy, a, keep_jewel=False):
         silence_buffs(spec["skills"], report.suppressed_mark_buffs)
         select_bell_shockwaves(spec["skills"][1:])
 
-    report = verify(spec)
+    def _matches_witness(witness, target_spec):
+        wspec = witness.get("spec") if witness else None
+        return (
+            bool(witness and witness.get("evaluation") is not None and wspec)
+            and wspec.get("skills") == target_spec.get("skills")
+            and wspec.get("config") == target_spec.get("config")
+            and int(wspec.get("mainSocketGroup") or 1) == int(target_spec.get("mainSocketGroup") or 1)
+        )
+
+    defer_full = _may_have_socket_choice(a)
+    witness: dict[str, Any] = {}
+    report = verify(spec, full=not defer_full, witness=witness)
     cleared_conditions = []
     # Match the trainer's guarded retry. Never ignore a real legality failure.
     if not report.valid and report.witnessed_config and report.hard_violations and all(
         v.startswith("unearned_condition:") for v in report.hard_violations
     ):
         cleared_conditions = list(report.hard_violations)
-        _require_xml(report)
+        if not defer_full:
+            _require_xml(report)
         sync(report)
-        report = verify(spec)
-    _require_verified(report)
+        report = verify(spec, full=not defer_full, witness=witness, loaded=defer_full)
+    choice = _socket_choice(a, report) if (report.valid and not report.hard_violations) else None
+    if defer_full and choice is None:
+        # Either verification failed (preserve full/XML rejection reasons) or charge_payment
+        # superseded socket pricing: run full verification with XML round-trip and ablation.
+        report = verify(spec, full=True, witness=witness, loaded=(report.valid and not report.hard_violations))
+    if choice is None:
+        _require_verified(report)
+    elif report.hard_violations or not report.valid:
+        raise Rejected(*(report.hard_violations or ["unverified"]))
     sync(report)
-    ev = worker.evaluate_spec(spec)
+    if _matches_witness(witness, spec):
+        ev = witness["evaluation"]
+    elif defer_full and choice is not None and hasattr(worker, "evaluate_skills_fast") and spec.get("skills"):
+        ev = worker.evaluate_skills_fast(
+            spec["skills"], int(spec.get("mainSocketGroup") or 1),
+            config=spec.get("config"), include_group_witness=True,
+        )
+    else:
+        ev = worker.evaluate_spec(spec)
     _check_eval(ev)
     mult = report.freeze_duty_cycle.duty_cycle_mult
-    choice = _socket_choice(a, report)
     if choice is not None:
         trial = dict(deepcopy(spec), config=dict(HONEST_BOSS_CONFIG))
         measured = mark_search.measure_socket_setup(
             worker, gd, trial, gem, supports, a.one_button, ev.main_skill_name, *choice)
         if not measured:
             raise Rejected("socket_pricing_failed")
-        report = verify(trial)
+        trial_witness: dict[str, Any] = {}
+        report = verify(trial, full=True, witness=trial_witness, loaded=defer_full)
         _require_verified(report)
         spec = trial
-        ev = worker.evaluate_spec(spec)
+        if _matches_witness(trial_witness, spec):
+            ev = trial_witness["evaluation"]
+        else:
+            ev = worker.evaluate_spec(spec)
         _check_eval(ev)
         paid = round(measured[1])
         mult = report.freeze_duty_cycle.duty_cycle_mult * paid / max(1., report.witnessed_effective_dps)
@@ -368,7 +410,8 @@ def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired
     if paired:
         from .research_search import paired_score
         result.experimental_fitness, result.experimental_rules = paired_score(
-            encounter, score.overall, seed=seed, boss_runs=boss_runs, map_runs=map_runs)
+            encounter, score.overall, seed=seed, boss_runs=boss_runs, map_runs=map_runs,
+            official_sim=sim)
     return result.to_dict(), {
         "xml_roundtrip_checked": report.xml_roundtrip_checked,
         "xml_roundtrip_ok": report.xml_roundtrip_ok,

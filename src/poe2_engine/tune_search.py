@@ -31,6 +31,8 @@ MIN_GAIN = 0.1  # Below this a gain is as likely to be a rounding step in the si
 TILTS = (2.0, 9.0)  # Points per e-fold of survival when ranking ideas, against 7 for damage. Only the order depends on it.
 DAMAGE = 7.0
 SCREEN_RUNS = {"boss_runs": 400, "map_runs": 280}
+ROUGH_SCREEN_RUNS = {"boss_runs": 100, "map_runs": 70}
+ROUGH_MARGIN = 1.8
 SCREEN_SEED = 73_000  # Not the seed that decides, so an edit cannot win by fitting the deciding fights.
 PER_KIND = {"affix": 10, "anoint": 6, "coin": 6, "tree": 14, "support": 8, "pack": 4}
 ANOINT = re.compile(r"Allocates ([^\n]+)")
@@ -233,12 +235,90 @@ def _reach(b, stats, row):
                                       options[0] if options else None)
 
 
+_BASE_SPEC_KEYS = (
+    "classId",
+    "ascendancyId",
+    "level",
+    "items",
+    "jewelTemplate",
+    "socketJewels",
+    "uniqueJewel",
+    "uniqueJewelSocketNodeId",
+    "characterRunes",
+    "activeWeaponSet",
+    "beastList",
+    "spectreList",
+)
+_TREE_SPEC_KEYS = ("nodes", "attributeChoices", "weaponSets")
+_SKILLS_SPEC_KEYS = ("skills", "mainSocketGroup", "config")
+
+
+class _SpecEvaluator:
+    """Evaluates candidate specs via fast Lua tree/skill patches when the loaded baseline matches."""
+
+    def __init__(self, worker):
+        self.worker = worker
+        self.loaded: dict[str, Any] | None = None
+        self._has_tree_fast = callable(getattr(worker, "evaluate_tree_fast", None))
+        self._has_skills_fast = callable(getattr(worker, "evaluate_skills_fast", None))
+
+    def invalidate(self) -> None:
+        self.loaded = None
+
+    @staticmethod
+    def _snapshot(spec: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "base": deepcopy({k: spec.get(k) for k in _BASE_SPEC_KEYS}),
+            "tree": deepcopy({k: spec.get(k) for k in _TREE_SPEC_KEYS}),
+            "skills": deepcopy({k: spec.get(k) for k in _SKILLS_SPEC_KEYS}),
+        }
+
+    def evaluate(self, spec: dict[str, Any]):
+        snap = self._snapshot(spec)
+        if self.loaded is not None and snap["base"] == self.loaded["base"]:
+            same_tree = snap["tree"] == self.loaded["tree"]
+            same_skills = snap["skills"] == self.loaded["skills"]
+            if same_tree and not same_skills and self._has_skills_fast:
+                cfg = (spec.get("config") or {}) if snap["skills"]["config"] != self.loaded["skills"]["config"] else None
+                ev = self.worker.evaluate_skills_fast(
+                    spec.get("skills") or [],
+                    int(spec.get("mainSocketGroup") or 1),
+                    cfg,
+                )
+                self.loaded = snap if ev.ok else None
+                return ev
+            if same_skills and not same_tree and self._has_tree_fast and spec.get("classId") is not None:
+                ev = self.worker.evaluate_tree_fast(
+                    int(spec["classId"]),
+                    int(spec.get("ascendancyId") or 0),
+                    list(spec.get("nodes") or ()),
+                    attribute_choices=spec.get("attributeChoices") or {},
+                    weapon_sets=spec.get("weaponSets") or {},
+                    active_weapon_set=spec.get("activeWeaponSet"),
+                    include_exports=False,
+                )
+                self.loaded = snap if ev.ok else None
+                return ev
+        ev = self.worker.evaluate_spec(dict(spec, includeExports=False))
+        self.loaded = snap if ev.ok else None
+        return ev
+
+    def ensure_loaded(self, spec: dict[str, Any]) -> None:
+        if self.loaded == self._snapshot(spec):
+            return
+        self.evaluate(spec)
+
+    def __getattr__(self, name: str):
+        return getattr(self.worker, name)
+
+
 def _support_edits(worker, gd, b, spec, ev, economy, remaining, locked):
     """Replacement of one support on the main skill, ranked by the calculator with that slot empty."""
     index = int(spec.get("mainSocketGroup") or 1) - 1
     gems = spec["skills"][index]["gems"]
     pool = gd.get_compatible_supports(b.gem, max_level=b.tier.character_level, limit=60,
                                       offense_profile=spec.get("offenseProfile", ""), allow_lineage=remaining > 0)
+    ev_helper = worker if isinstance(worker, _SpecEvaluator) else _SpecEvaluator(worker)
     for i, current in enumerate(gems[1:], 1):
         old = gd.find_gem(current["name"])
         if old is None or old.name.casefold() in locked:
@@ -248,7 +328,7 @@ def _support_edits(worker, gd, b, spec, ev, economy, remaining, locked):
         del empty["skills"][index]["gems"][i]
         options = {s.name: (s, price - refund) for s, price in _eligible(gd, empty, index, pool, economy, remaining + refund)
                    if s.name != old.name}
-        if not options or not worker.evaluate_spec(dict(empty, includeExports=False)).ok:
+        if not options or not ev_helper.evaluate(empty).ok:
             continue
         rows = worker.score_supports([s.id for s, _ in options.values()], socket_group_index=index + 1).get("scores") or {}
         for row in rows.values():
@@ -343,11 +423,14 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
     failed, missed, misjudged = set(), set(), set()
     # A hardcore build that passes the stress check always outranks one that fails it, whatever they score.
     must_pass = entry.playstyle == "hardcore" and base["hc_stress_passed"]
+    evaluator = _SpecEvaluator(worker)
+    incumbent_rough: float | None = None
+    last_rough: float | None = None
 
     def estimate(spec, cost, before):
-        nonlocal screens, missed
+        nonlocal screens, missed, incumbent_rough, last_rough
         screens += 1
-        ev = worker.evaluate_spec(dict(spec, includeExports=False))
+        ev = evaluator.evaluate(spec)
         if not ev.ok:
             return None, ev
         moved = shifted(b.encounter, before or ev.stats, ev.stats)
@@ -358,16 +441,26 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
             missed = _targets(score.violations)
         elif _targets(score.violations) - missed:
             return None, ev
-        sim = moved.simulate(seed=SCREEN_SEED, **SCREEN_RUNS)
-        if must_pass and not (sim.hc_stress and sim.hc_stress.passed):
+        rough_sim = moved.simulate(seed=SCREEN_SEED, **ROUGH_SCREEN_RUNS)
+        if must_pass and not (rough_sim.hc_stress and rough_sim.hc_stress.passed):
             return None, ev
-        return joint_fitness(score.overall, sim.combined_sim_score), ev
+        rough = joint_fitness(score.overall, rough_sim.combined_sim_score)
+        last_rough = rough
+        if before is None:
+            incumbent_rough = rough
+        elif incumbent_rough is not None and rough < incumbent_rough - ROUGH_MARGIN:
+            return None, ev
+        sim_rep = moved.simulate(seed=SCREEN_SEED, **SCREEN_RUNS)
+        if must_pass and not (sim_rep.hc_stress and sim_rep.hc_stress.passed):
+            return None, ev
+        return joint_fitness(score.overall, sim_rep.combined_sim_score), ev
 
     # Passives, anoint and affixes keep the rotation, so several can be stacked before the full pricing. A support
     # can change what the rotation earns. Test those one at a time.
     def settle(spec, spent, steps, row):
         """Price an edited loadout in full and keep it when it is better."""
         nonlocal best, b
+        evaluator.invalidate()
         try:
             candidate = _entry_with(gd, entry, spec, b.asc.name, spent, source)
             restored = restore_priced_build(worker, gd, economy, candidate)
@@ -385,17 +478,20 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
         return kept
 
     if not depth and WITHER.casefold() not in locks and (trial := _wither_aura(worker, gd, b, b.spec)):
+        evaluator.invalidate()
         row = dict(family="spirit", tried=1, steps=[f"with {WITHER}"])
         log.append(row)
         settle(trial, spent, [("with", WITHER)], row)
     # This takes about half of the time, so it waits until the small edits have found nothing on this loadout.
     if depth == 1 and not locks & {n.casefold() for n in energy_trigger.HOSTS}:
         for name, trial in energy_trigger.trials(worker, gd, b, b.spec, locked_spirit_gems=locks):
+            evaluator.invalidate()
             if left() < FULL_PRICE + 5:
                 break
             row = dict(family="trigger", tried=1, steps=[f"with {name}"])
             log.append(row)
             settle(trial, spent, [("with", name)], row)
+        evaluator.invalidate()
     if not depth and (choices := list(_choice_edits(gd, b.asc.name, b.spec, locks))):
         now, ev = estimate(b.spec, 0.0, None)
         row = dict(family="ascendancy", estimate=now, tried=0, steps=[])
@@ -438,38 +534,42 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
         while left() > FULL_PRICE and passes < (3 if family == "numbers" else 1):
             passes += 1
             if passes > 1:
-                worker.evaluate_spec(dict(spec, includeExports=False))  # The calls below score the loaded build.
+                evaluator.ensure_loaded(spec)  # The calls below score the loaded build.
             if family == "numbers":
                 edits = [*_affix_edits(worker, gd, spec, b.tier), *_anoint_edits(worker, gd, spec, b.tier),
                          *_coin_edits(worker, spec, b.tier), *_tree_edits(worker, gd, spec)]
             else:
-                edits = [*_support_edits(worker, gd, b, spec, ev, economy, ceiling - spent, locks)]
-            queue, seen = [], set()
-            for kind in sorted({e[1] for e in edits}):  # The best of every kind, taking turns.
+                edits = [*_support_edits(evaluator, gd, b, spec, ev, economy, ceiling - spent, locks)]
+            tree_queue, other_queue, seen = [], [], set()
+            for kind in sorted({e[1] for e in edits}):  # Run tree swaps while `spec` is loaded, then take turns across item edits.
                 ranked = sorted((e for e in edits if e[1] == kind), key=lambda e: (-e[0], e[2]))
                 unique = [e for e in ranked if (e[1], e[2]) not in failed and e[2].split(" > ")[-1] not in misjudged and not (e[2] in seen or seen.add(e[2]))]
                 size = PER_KIND[kind]
-                queue += [(k, e) for k, e in enumerate(unique[depth * size:(depth + 1) * size])]
-            queue = [e for _, e in sorted(queue, key=lambda q: q[0])]
+                picked = unique[depth * size:(depth + 1) * size]
+                if kind == "tree":
+                    tree_queue.extend(picked)
+                else:
+                    other_queue += [(k, e) for k, e in enumerate(picked)]
+            queue = tree_queue + [e for _, e in sorted(other_queue, key=lambda q: q[0])]
             better = []
             for gain, kind, name, trial, extra in queue:
                 if left() < FULL_PRICE:
                     break
                 v, _ = estimate(trial, spent + extra, stats)
                 if v is not None and v > now + 0.03:
-                    better.append((v, kind, name, trial, extra))
+                    better.append((v, kind, name, trial, extra, last_rough))
             row["tried"] = row.get("tried", 0) + len(queue)
             if not better:
                 row["complete"] = left() >= FULL_PRICE
                 break
             better.sort(key=lambda e: (-e[0], e[2]))
             if family == "supports":
-                now, kind, name, spec, cost = better[0]
+                now, kind, name, spec, cost, _ = better[0]
                 steps.append((kind, name))
                 break
             # Stack the winners in order, keeping each one only while it still helps on top of the others.
             origin = spec
-            for v, kind, name, trial, _ in better:
+            for v, kind, name, trial, _, cand_rough in better:
                 if left() < FULL_PRICE:
                     break
                 merged = trial if spec is origin else _merge(gd, origin, trial, spec)
@@ -477,8 +577,10 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
                     continue
                 if spec is not origin:
                     v, _ = estimate(merged, spent, stats)
+                    cand_rough = last_rough
                 if v is not None and v > now + 0.03:
                     spec, now = merged, v
+                    incumbent_rough = cand_rough
                     steps.append((kind, name))
         row.update(steps=[f"{k} {n}" for k, n in steps], expected=round(now - first, 2))
         if not steps:

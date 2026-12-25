@@ -29,9 +29,9 @@ def _resolve_cache_dir() -> Path:
     return CACHE_DIR
 
 
-def _connected_warrior_nodes(count: int = 80) -> list[int]:
+def _connected_warrior_nodes(count: int = 80, gd=None) -> list[int]:
     """Deterministically collect `count` connected non-keystone main-tree nodes from Warrior start."""
-    gd = load_game_data(cache_dir=_resolve_cache_dir(), auto_extract=False)
+    gd = gd or load_game_data(cache_dir=_resolve_cache_dir(), auto_extract=False)
     warrior = next(c for c in gd.classes.values() if c.name == "Warrior")
     start = int(warrior.start_node_id)
     visited: list[int] = [start]
@@ -61,13 +61,13 @@ def _connected_warrior_nodes(count: int = 80) -> list[int]:
     return visited[1:]
 
 
-def _build_portable_shield_wall_stampede_hc_xml() -> str:
+def _build_portable_shield_wall_stampede_hc_xml(worker=None, gd=None) -> str:
     """Build a self-contained, portable Lv 92 Smith of Kitava — Shield Wall + 6-link Stampede PoB2 XML."""
     spec = {
         "classId": 6,
         "ascendancyId": 3,
         "level": 92,
-        "nodes": _connected_warrior_nodes(80),
+        "nodes": _connected_warrior_nodes(80, gd=gd),
         "items": [
             {
                 "slot": "Weapon 1",
@@ -260,8 +260,12 @@ def _build_portable_shield_wall_stampede_hc_xml() -> str:
         "includeGroupWitness": True,
         "includeExports": True,
     }
-    with closing(PoBWorker()) as worker:
+    if worker is not None:
         ev = worker.evaluate_spec(spec)
+        assert ev.ok and ev.pob_xml, ev.error
+        return ev.pob_xml
+    with closing(PoBWorker()) as w:
+        ev = w.evaluate_spec(spec)
         assert ev.ok and ev.pob_xml, ev.error
         return ev.pob_xml
 
@@ -291,13 +295,13 @@ def test_pob_optimizer_imports_cleanly_without_sqlite3():
     assert "OK" in proc.stdout
 
 
-def test_pob_optimizer_shield_wall_hc_prefers_sunder_or_eq_and_preserves_verified_upgrades():
+def test_pob_optimizer_shield_wall_hc_prefers_sunder_or_eq_and_preserves_verified_upgrades(game_data, economy, pob_worker):
     """Self-contained Shield Wall + 6-link Stampede HC regression:
     1. Rejects DPS-crashing weapon/unique swaps instead of scoring them against stale partner witnesses.
     2. Organically upgrades Stampede -> Sunder or Earthquake via mutually-exclusive partner tournament.
     3. Preserves verified pass checkpoints (never falls back to original after finding strong upgrades).
     """
-    xml = _build_portable_shield_wall_stampede_hc_xml()
+    xml = _build_portable_shield_wall_stampede_hc_xml(worker=pob_worker, gd=game_data)
 
     res = optimize_pob_xml(
         xml,
@@ -313,7 +317,10 @@ def test_pob_optimizer_shield_wall_hc_prefers_sunder_or_eq_and_preserves_verifie
         unlock_keystones_ascendancy=True,
         respec_penalty=0.0,
         build_leveling=False,
+        game_data=game_data,
+        economy=economy,
         cache_dir=_resolve_cache_dir(),
+        worker=pob_worker,
     )
     assert res["ok"] is True, res.get("error")
     assert res["improved"] is True
@@ -342,9 +349,9 @@ def test_pob_optimizer_shield_wall_hc_prefers_sunder_or_eq_and_preserves_verifie
     assert opt["stats"]["maps_per_hour"] >= orig["stats"]["maps_per_hour"]
 
 
-def test_candidate_partner_sustain_supports_generic_filtering():
+def test_candidate_partner_sustain_supports_generic_filtering(game_data):
     """Generic sustain support selector discovers cost/leech/regen supports from GameData descriptions."""
-    gd = load_game_data(cache_dir=_resolve_cache_dir(), auto_extract=False)
+    gd = game_data
     sunder = gd.active_gems_by_name["Sunder"]
     comet = gd.active_gems_by_name["Comet"]
 
@@ -442,13 +449,13 @@ def test_classify_opt_skill_role_preserves_partner_and_clear_roles():
     assert _classify_opt_skill_role("Mobility (Leap Slam)", "Leap Slam", is_main=False, spirit_names_low=sp) == "utility"
 
 
-def _mana_starved_wall_spec():
+def _mana_starved_wall_spec(gd=None):
     """Self-contained Lv 92 Shield Wall + mana-starved 6-link Sunder (zero mana regen on rings/amulet)."""
     return {
         "classId": 6,
         "ascendancyId": 3,
         "level": 92,
-        "nodes": _connected_warrior_nodes(80),
+        "nodes": _connected_warrior_nodes(80, gd=gd),
         "items": [
             {
                 "slot": "Weapon 1",
@@ -636,30 +643,33 @@ def _mana_starved_wall_spec():
     }
 
 
-def _build_portable_mana_starved_shield_wall_sunder_xml() -> str:
-    spec = _mana_starved_wall_spec()
-    with closing(PoBWorker()) as worker:
+def _build_portable_mana_starved_shield_wall_sunder_xml(worker=None, gd=None) -> str:
+    spec = _mana_starved_wall_spec(gd=gd)
+    if worker is not None:
         ev = worker.evaluate_spec(spec)
+        assert ev.ok and ev.pob_xml, ev.error
+        return ev.pob_xml
+    with closing(PoBWorker()) as w:
+        ev = w.evaluate_spec(spec)
         assert ev.ok and ev.pob_xml, ev.error
         return ev.pob_xml
 
 
-def test_early_screen_repairs_fixed_partner_without_mutating_seed():
+def test_early_screen_repairs_fixed_partner_without_mutating_seed(game_data, pob_worker):
     from copy import deepcopy
     from poe2_engine.partner_screen import screen_partner
     from poe2_engine.synergy import get_synergy_graph
 
-    gd = load_game_data(cache_dir=_resolve_cache_dir(), auto_extract=False)
-    spec = _mana_starved_wall_spec()
+    gd = game_data
+    spec = _mana_starved_wall_spec(gd=gd)
     original = deepcopy(spec)
     main = gd.find_gem("Shield Wall")
     pairs = get_synergy_graph(gd).candidate_combo_partners(main, weapon_type="One Hand Mace", limit=6)
     sunder = next(p for p in pairs if p.partner_skill == "Sunder")
     links = [gd.find_gem(s["name"]) for s in spec["skills"][0]["gems"][1:]]
     trace = {}
-    with closing(PoBWorker()) as worker:
-        result = screen_partner(worker, gd, spec, main, links, [gd.find_gem("Eternal Rage")], None,
-                                [spec["skills"][-1]], sunder, pairs, 1, fixed_partner=True, trace=trace)
+    result = screen_partner(pob_worker, gd, spec, main, links, [gd.find_gem("Eternal Rage")], None,
+                            [spec["skills"][-1]], sunder, pairs, 1, fixed_partner=True, trace=trace)
     assert spec == original
     assert result, trace
     pair, groups, supports, updated, ev = result
@@ -672,11 +682,11 @@ def test_early_screen_repairs_fixed_partner_without_mutating_seed():
     assert winner["waiting"] < rows[0]["waiting"]
 
 
-def test_pob_optimizer_starved_partner_sustain_swap_and_leveling_roles():
+def test_pob_optimizer_starved_partner_sustain_swap_and_leveling_roles(game_data, economy, pob_worker):
     """Mana-starved 6-link partner automatically swaps weakest damage support for a legal sustain support,
     cutting mana wait and lifting paid DPS, while leveling roadmap preserves its co_dps/combo role."""
-    gd = load_game_data(cache_dir=_resolve_cache_dir(), auto_extract=False)
-    xml = _build_portable_mana_starved_shield_wall_sunder_xml()
+    gd = game_data
+    xml = _build_portable_mana_starved_shield_wall_sunder_xml(worker=pob_worker, gd=gd)
 
     res = optimize_pob_xml(
         xml,
@@ -690,7 +700,10 @@ def test_pob_optimizer_starved_partner_sustain_swap_and_leveling_roles():
         optimize_skill_kit=True,
         optimize_gear=False,
         build_leveling=True,
+        game_data=gd,
+        economy=economy,
         cache_dir=_resolve_cache_dir(),
+        worker=pob_worker,
     )
     assert res["ok"] is True, res.get("error")
     orig = res["original"]

@@ -1496,8 +1496,32 @@ def extract_all_data(cache_dir: Path = CACHE_DIR, worker: PoBWorker | None = Non
             w.close()
 
 
+_GAME_DATA_CACHE: dict[str, tuple[tuple[tuple[int, int] | None, ...], GameData]] = {}
+_GAME_DATA_CACHE_FILES = (
+    "tree.json",
+    "gems.json",
+    "uniques.json",
+    "bases.json",
+    "constants.json",
+    "beasts_spectres.json",
+)
+
+
+def _game_data_cache_sig(cache_dir: Path) -> tuple[tuple[int, int] | None, ...]:
+    sig: list[tuple[int, int] | None] = []
+    for fname in _GAME_DATA_CACHE_FILES:
+        p = cache_dir / fname
+        try:
+            st = p.stat()
+            sig.append((st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append(None)
+    return tuple(sig)
+
+
 def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> GameData:
     """Load extracted PoB2 JSON caches and build networkx graphs & indexes."""
+    cache_dir = Path(cache_dir)
     tree_path = cache_dir / "tree.json"
     gems_path = cache_dir / "gems.json"
     bases_path = cache_dir / "bases.json"
@@ -1514,7 +1538,13 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         extract_all_data(cache_dir)
 
     global _loaded_catalogue
-    _loaded_catalogue = Path(cache_dir)
+    _loaded_catalogue = cache_dir
+    if not auto_extract:
+        cache_key = str(cache_dir.resolve())
+        sig = _game_data_cache_sig(cache_dir)
+        cached = _GAME_DATA_CACHE.get(cache_key)
+        if cached is not None and cached[0] == sig:
+            return cached[1]
     tree_raw = json.loads(tree_path.read_text(encoding="utf-8"))
     gems_raw = json.loads(gems_path.read_text(encoding="utf-8"))
     if auto_extract and "skillTypes" not in gems_raw:
@@ -1785,7 +1815,7 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         except Exception:
             pass
 
-    return GameData(
+    gd = GameData(
         tree_version=str(tree_raw.get("treeVersion", "0_5")),
         classes=classes,
         classes_by_name=classes_by_name,
@@ -1810,3 +1840,6 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         oracle_unseen_graph=oracle_unseen_graph,
         skill_type_map={str(k): int(v) for k, v in (gems_raw.get("skillTypes") or {}).items()},
     )
+    if not auto_extract:
+        _GAME_DATA_CACHE[str(cache_dir.resolve())] = (_game_data_cache_sig(cache_dir), gd)
+    return gd

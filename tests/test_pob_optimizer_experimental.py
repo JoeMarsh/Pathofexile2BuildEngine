@@ -99,16 +99,15 @@ def test_experimental_search_has_independent_selection_and_files(monkeypatch, tm
         assert all(not Path(run[key]).exists() for run in seen)
 
 
-def test_real_gear_locked_comparison_preserves_verified_output(monkeypatch):
-    from test_pob_optimizer_geometry import _build_portable_mana_starved_shield_wall_sunder_xml, _resolve_cache_dir
-    from poe2_engine.data_extractor import load_game_data
+def test_real_gear_locked_comparison_preserves_verified_output(monkeypatch, game_data, economy, pob_worker):
+    from test_pob_optimizer_geometry import _build_portable_mana_starved_shield_wall_sunder_xml
 
     def forbidden(*args, **kwargs):
         pytest.fail("A constrained import must not run a separate gear search")
 
     monkeypatch.setattr(opt, "_focused_candidate", forbidden)
-    source = _build_portable_mana_starved_shield_wall_sunder_xml()
-    args = dict(game_data=load_game_data(cache_dir=_resolve_cache_dir(), auto_extract=False),
+    source = _build_portable_mana_starved_shield_wall_sunder_xml(worker=pob_worker, gd=game_data)
+    args = dict(game_data=game_data, economy=economy, worker=pob_worker,
                 optimize_supports=False, optimize_tree=False, optimize_anoint=False, optimize_gear=False,
                 optimize_skill_kit=False, rng_seed=42)
     baseline = opt.optimize_pob_xml(source, **args)
@@ -126,12 +125,11 @@ def test_real_gear_locked_comparison_preserves_verified_output(monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["unavailable", "guardrails"])
-def test_failed_optional_trainer_keeps_verified_snapshots(monkeypatch, failure):
-    from test_pob_optimizer_geometry import _build_portable_mana_starved_shield_wall_sunder_xml, _resolve_cache_dir
-    from poe2_engine.data_extractor import load_game_data
+def test_failed_optional_trainer_keeps_verified_snapshots(monkeypatch, failure, game_data, economy, pob_worker):
+    from test_pob_optimizer_geometry import _build_portable_mana_starved_shield_wall_sunder_xml
 
     calls = []
-    source = _build_portable_mana_starved_shield_wall_sunder_xml()
+    source = _build_portable_mana_starved_shield_wall_sunder_xml(worker=pob_worker, gd=game_data)
 
     def candidate(*args, **kwargs):
         calls.append(kwargs.get("experimental", False))
@@ -156,7 +154,7 @@ def test_failed_optional_trainer_keeps_verified_snapshots(monkeypatch, failure):
     monkeypatch.setattr(opt, "_focused_candidate", candidate)
     result = opt.optimize_pob_xml(
         source, mode="full_upgrade", full_episodes=1, auto_fill_missing=False,
-        game_data=load_game_data(cache_dir=_resolve_cache_dir(), auto_extract=False),
+        game_data=game_data, economy=economy, worker=pob_worker,
         compare_experimental=True, rng_seed=42,
     )
     assert calls == [False, True]

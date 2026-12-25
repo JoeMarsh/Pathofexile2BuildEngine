@@ -149,11 +149,20 @@ def trials(worker, gd, b, spec, *, locked_spirit_gems: set[str] | frozenset[str]
     if (int(spec.get("mainSocketGroup") or 1) != 1 or trigger_group(spec) or not can_drive(b.gem) or not spec.get("skills")
             or not open_rule(action=b.gem.name)):
         return
+    last_config: dict[str, Any] | None = None
+
     def look(s):
-        return worker.evaluate_skills_fast(s["skills"], 1, s["config"], include_group_witness=True)
+        nonlocal last_config
+        cfg = s["config"]
+        send_cfg = None if (last_config is not None and cfg == last_config) else cfg
+        res = worker.evaluate_skills_fast(s["skills"], 1, send_cfg, include_group_witness=True)
+        if send_cfg is not None:
+            last_config = dict(send_cfg)
+        return res
 
     if not worker.evaluate_spec(dict(spec, includeExports=False)).ok:
         return
+    last_config = dict(spec.get("config") or {})
     start = look(spec)
     if not start.ok:
         return

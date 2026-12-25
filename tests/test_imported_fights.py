@@ -1,14 +1,9 @@
 """The optimiser fights with an imported file by the steps of training: same clear skill, same pack price, same score."""
 import copy
-from contextlib import closing
 
 import pytest
 
 from poe2_engine import archive_reprice, pob_optimizer as opt, trainer
-from poe2_engine.config import CACHE_DIR
-from poe2_engine.data_extractor import load_game_data
-from poe2_engine.economy import load_economy_snapshot
-from poe2_engine.pob_runtime import PoBWorker
 from poe2_engine.scoring import joint_fitness
 from test_saved_loadout import LANCE, TRAP, entry
 
@@ -17,14 +12,13 @@ PACK = dict(enemyIsBoss="None", enemyLevel=82)
 
 
 @pytest.fixture(scope="module")
-def gd():
-    return load_game_data(CACHE_DIR, auto_extract=False)
+def gd(game_data):
+    return game_data
 
 
 @pytest.fixture(scope="module")
-def worker():
-    with closing(PoBWorker()) as w:
-        yield w
+def worker(pob_worker):
+    return pob_worker
 
 
 def file_of(worker, gd, *groups, **config):
@@ -38,9 +32,9 @@ def file_of(worker, gd, *groups, **config):
     return ev.pob_xml
 
 
-def optimize(xml, gd):
+def optimize(xml, gd, worker=None):
     result = opt.optimize_pob_xml(xml, game_data=gd, auto_fill_missing=False, optimize_tree=False,
-                                  optimize_supports=False, optimize_anoint=False)
+                                  optimize_supports=False, optimize_anoint=False, worker=worker)
     assert result["ok"], result
     return result
 
@@ -54,7 +48,7 @@ def test_the_clear_skill_of_the_file_competes_in_maps_and_packs_are_no_bosses(wo
     monkeypatch.setattr(trainer, "_fastest_clear", record)
     xml = file_of(worker, gd, ("Comet",), ("Arc", "Magnified Area I", dict(label="Set-2 Clear (Arc)")),
                   enemyColdResist=50)
-    optimize(xml, gd)
+    optimize(xml, gd, worker=worker)
     assert seen, "only one skill was ever tried on packs"
     encounter, solo = seen[0]
     assert {None, "Arc"} <= set(solo)
@@ -96,7 +90,7 @@ def test_the_calculation_score_knows_the_measured_share(worker, gd, monkeypatch)
         rated.append((ev, combo_rotation_mult))
         return score(ev, *args, combo_rotation_mult=combo_rotation_mult, **kwargs)
     monkeypatch.setattr(opt, "score_evaluation", record)
-    optimize(file_of(worker, gd, ("Snap",), ("Frostbolt",), ("Elemental Weakness",)), gd)
+    optimize(file_of(worker, gd, ("Snap",), ("Frostbolt",), ("Elemental Weakness",)), gd, worker=worker)
     paid = [(ev, share) for ev, share in rated if getattr(ev, "_is_paid_wrapped", False)]
     assert paid and all(share == min(1., ev._paid_duty_mult) for ev, share in paid)
     assert any(share < 1 for _, share in paid)
@@ -114,17 +108,18 @@ def test_a_leap_that_deals_the_damage_stays_the_main_skill(worker, gd):
 
 
 @pytest.mark.parametrize("key", [TRAP, LANCE])
-def test_the_list_and_the_optimizer_run_the_same_fights(worker, gd, key):
+def test_the_list_and_the_optimizer_run_the_same_fights(worker, gd, economy, key):
     """The file that the site exports for a saved build has to score there like in the list."""
     saved = entry(key)
-    build = archive_reprice.restore_priced_build(worker, gd, load_economy_snapshot(allow_network=False), saved)
+    build = archive_reprice.restore_priced_build(worker, gd, economy, saved)
     archive_reprice._priced_encounter(worker, gd, saved, build)
     spec = getattr(build.encounter, "published", lambda s: s)(build.spec)
     xml = worker.evaluate_spec(dict(copy.deepcopy(spec), includeExports=True)).pob_xml
     trials = trainer.STANDARD_PROMOTION_TRIALS
     fights = dict(seed=trainer.PROMOTION_SEED, boss_runs=trials["boss"], map_runs=trials["map"])
     listed = joint_fitness(build.score.overall, build.encounter.simulate(**fights).combined_sim_score)
-    result = opt.optimize_pob_xml(xml, game_data=gd, playstyle=saved.playstyle, budget_name=saved.budget_tier,
-                                  auto_fill_missing=False, optimize_tree=False, optimize_supports=False, optimize_anoint=False)
+    result = opt.optimize_pob_xml(xml, game_data=gd, economy=economy, playstyle=saved.playstyle,
+                                  budget_name=saved.budget_tier, auto_fill_missing=False, optimize_tree=False,
+                                  optimize_supports=False, optimize_anoint=False, worker=worker)
     assert result["ok"], result
     assert result["original"]["score"] == pytest.approx(listed, abs=.3)

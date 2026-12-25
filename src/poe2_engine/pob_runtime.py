@@ -1487,9 +1487,14 @@ class PoBWorker:
             raise PoBRuntimeError(result.get("error", "Could not read active skills"))
         return result["instances"]
 
-    def inspect_xml(self, xml_text: str) -> dict[str, Any]:
+    def inspect_xml(self, xml_text: str, include_group_witness: bool = True) -> dict[str, Any]:
         """Evaluate AND deeply introspect any PoB2 XML (slots, skills, keystones, config, multipliers)."""
-        return self._call_json("ENGINE_INSPECT_XML", xml_text)
+        if include_group_witness:
+            return self._call_json("ENGINE_INSPECT_XML", xml_text)
+        return self._call_json(
+            "ENGINE_INSPECT_XML",
+            json.dumps({"xml": xml_text, "includeGroupWitness": False}),
+        )
 
     def close(self) -> None:
         if self._dll is not None and self._L is not None:

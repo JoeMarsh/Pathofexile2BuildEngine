@@ -115,7 +115,7 @@ def _resolve(rows, tablets, scale):
         ritualRare=pct("TowerRitualRareMonsters"), ritualMagic=pct("TowerRitualMagicMonsters"))
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=2048)
 def generate_map(preset="juiced", seed=0, city=False, tablet_types=None):
     """Read-only JSON contract. Seed is a workload index, independent of combat RNG."""
     if preset not in PRESETS:

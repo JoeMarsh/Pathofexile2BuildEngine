@@ -218,15 +218,15 @@ def test_a_build_that_misses_a_target_can_be_tuned(gd, monkeypatch, violation, t
     assert (row["family"], row["tried"], row["steps"]) == ("ascendancy", 1, ["another choice"] if tuned else [])
 
 
-def test_a_tuning_try_returns_an_exact_and_never_worse_build(gd, econ, monkeypatch):  # noqa: F811
+def test_a_tuning_try_returns_an_exact_and_never_worse_build(gd, econ, pob_worker, monkeypatch):  # noqa: F811
     monkeypatch.setattr(tune_search, "PER_KIND", {"affix": 3, "anoint": 1, "coin": 1, "tree": 2, "support": 1})
     monkeypatch.setattr(trainer, "FINALS_PROMOTION_TRIALS", {"boss": 40, "map": 28})
     monkeypatch.setattr(trainer, "TUNE_SECONDS", 32.0)
-    with closing(PoBWorker()) as w:
-        start, _ = tune_search.reprice_entry(w, gd, econ, entry(TRAP).to_dict(), seed=trainer.PROMOTION_SEED, boss_runs=40, map_runs=28)
-        res = trainer._execute_episode_core(w, gd, dict(tune={"depth": 0}, parent=start, economy=econ.to_dict(), ep_idx=0))
-        out = trainer.ArchiveEntry.from_dict(res["entry"])
-        again, _ = tune_search.reprice_entry(w, gd, econ, res["entry"], seed=trainer.PROMOTION_SEED, boss_runs=40, map_runs=28)
+    w = pob_worker
+    start, _ = tune_search.reprice_entry(w, gd, econ, entry(TRAP).to_dict(), seed=trainer.PROMOTION_SEED, boss_runs=40, map_runs=28)
+    res = trainer._execute_episode_core(w, gd, dict(tune={"depth": 0}, parent=start, economy=econ.to_dict(), ep_idx=0))
+    out = trainer.ArchiveEntry.from_dict(res["entry"])
+    again, _ = tune_search.reprice_entry(w, gd, econ, res["entry"], seed=trainer.PROMOTION_SEED, boss_runs=40, map_runs=28)
     assert res["tuning"]["start"] == start["fitness"] and out.fitness >= start["fitness"]
     assert out.verified and trainer.saved_priced_spec(out) and again["fitness"] == out.fitness
     assert res["trials"]["kind"] == "tuning" and res["sim"]["t15_map"]["maps_per_hour"] == pytest.approx(out.maps_per_hour)
@@ -266,3 +266,146 @@ def test_the_choices_of_an_ascendancy_are_tried(gd):  # noqa: F811
     granted = dict(spec, skills=[{"gems": [{"name": "Blood of the Arena"}]}])
     assert not any(n.startswith("Formative Years >") for n in dict(tune_search._choice_edits(gd, "Master at Arms", granted, set())))
     assert spec["nodes"] == path
+
+
+def test_support_edits_uses_fast_skills_path(gd, monkeypatch):  # noqa: F811
+    knives, stats = gd.find_gem("Ethereal Knives"), BuildStats.from_dict(dict(effectiveDPS=100., projectileCount=5))
+    reading = {"Elemental Armament II": dict(dps=130.)}
+    calls = []
+    worker = NS(
+        evaluate_spec=lambda spec: (calls.append("spec"), NS(ok=True))[1],
+        evaluate_skills_fast=lambda skills, msg=1, cfg=None: (calls.append(("skills_fast", msg, cfg)), NS(ok=True))[1],
+        score_supports=lambda ids, **_: {"scores": {n: dict(name=n, projectileCount=5, areaOfEffectMod=1., **r) for n, r in reading.items()}},
+    )
+    b = NS(gem=knives, tier=NS(character_level=95), encounter=NS(pack_clear_options=[]))
+    spec = dict(classId=2, items=[], nodes=[1], mainSocketGroup=1, config={"enemyIsBoss": "Pinnacle"},
+                skills=[dict(gems=[dict(name=n) for n in (knives.name, "Elemental Focus", "Controlled Destruction")])])
+    monkeypatch.setattr(tune_search, "_eligible", lambda *_: [(gd.gems_by_name["Elemental Armament II"], 0.)])
+
+    # Standalone call: slot 1 loads via evaluate_spec, slot 2 uses evaluate_skills_fast.
+    list(tune_search._support_edits(worker, gd, b, spec, NS(stats=stats), None, 0., set()))
+    assert calls == ["spec", ("skills_fast", 1, None)]
+
+    # Pre-loaded evaluator (as inside tune_entry): every slot uses evaluate_skills_fast with zero full evaluate_spec.
+    calls.clear()
+    ev_helper = tune_search._SpecEvaluator(worker)
+    ev_helper.evaluate(spec)
+    calls.clear()
+    list(tune_search._support_edits(ev_helper, gd, b, spec, NS(stats=stats), None, 0., set()))
+    assert calls == [("skills_fast", 1, None), ("skills_fast", 1, None)]
+
+
+def test_tune_entry_routes_tree_skill_and_item_edits_to_fast_paths(gd, monkeypatch):  # noqa: F811
+    base_spec = dict(
+        classId=2, ascendancyId=1, level=95,
+        items=[dict(slot="Ring 1", raw="Rarity: RARE\nBase")],
+        jewelTemplate="", uniqueJewel=None, activeWeaponSet=1,
+        nodes=[1, 2], attributeChoices={}, weaponSets={},
+        skills=[dict(gems=[dict(name="Arc"), dict(name="Heft")])],
+        mainSocketGroup=1, config={"enemyIsBoss": "Pinnacle"},
+    )
+    tree_a = dict(base_spec, nodes=[1, 3])
+    tree_b = dict(base_spec, nodes=[1, 4])
+    choice_a = dict(base_spec, nodes=[1, 5], attributeChoices={"5": 9})
+    affix_a = dict(base_spec, items=[dict(slot="Ring 1", raw="Rarity: RARE\nNew")])
+    support_a = dict(base_spec, skills=[dict(gems=[dict(name="Arc"), dict(name="Controlled Destruction")])])
+
+    ev = NS(ok=True, stats=BuildStats.from_dict({}))
+    calls = []
+    worker = NS(
+        evaluate_spec=lambda spec: (calls.append("spec"), ev)[1],
+        evaluate_tree_fast=lambda *a, **k: (calls.append("tree_fast"), ev)[1],
+        evaluate_skills_fast=lambda *a, **k: (calls.append("skills_fast"), ev)[1],
+    )
+    done = dict(fitness=50., hc_stress_passed=False)
+    b = NS(tier=NS(max_divines=150., is_ssf=False), gem=None, asc=NS(name="Titan"), spec=base_spec,
+           encounter=None, report=None, mult=1., evaluation=ev, sim=NS(to_dict=dict))
+    fight = NS(granted=None, simulate=lambda **k: NS(combined_sim_score=50., hc_stress=None))
+    for name, fake in dict(
+        restore_priced_build=lambda *a: b, reprice_entry=lambda *a, **k: (done, None),
+        scored_evaluation=lambda ev, *a: (ev, 1.), shifted=lambda *a: fight,
+        _entry_with=lambda *a: entry(TRAP), _wither_aura=lambda *a: None,
+        _choice_edits=lambda *a: [("AscA > AscB", choice_a)],
+        _affix_edits=lambda *a: [(1., "affix", "Ring 1: a > b", affix_a, 0.)],
+        _anoint_edits=lambda *a: [], _coin_edits=lambda *a: [],
+        _tree_edits=lambda *a: [(2., "tree", "3-2", tree_a, 0.), (1., "tree", "4-2", tree_b, 0.)],
+        _support_edits=lambda *a, **k: [(1., "support", "Heft > Controlled Destruction", support_a, 0.)],
+        _spare_skills=lambda *a: [],
+        score_evaluation=lambda *a, **k: NS(overall=50., violations=[]),
+    ).items():
+        monkeypatch.setattr(tune_search, name, fake)
+
+    tune_search.tune_entry(worker, gd, None, entry(TRAP).to_dict(), seed=1, boss_runs=1, map_runs=1, depth=0)
+    assert calls.count("tree_fast") >= 3  # ascendancy choice + both tree swaps
+    assert calls.count("skills_fast") >= 1  # support swap
+    assert "spec" in calls  # initial baseline load + affix item edit
+
+
+def test_two_stage_screening_rejects_weak_candidates_and_promotes_competitive_ones(gd, monkeypatch):  # noqa: F811
+    base_spec = dict(classId=2, ascendancyId=1, nodes=[1], skills=[], items=[])
+    weak_spec = dict(base_spec, nodes=[2])
+    borderline_spec = dict(base_spec, nodes=[3])
+    strong_spec = dict(base_spec, nodes=[4])
+    tag_by_node = {1: "base", 2: "weak", 3: "borderline", 4: "strong"}
+    score_by_tag = {
+        "base": (50.0, 50.0),
+        "weak": (50.0 - tune_search.ROUGH_MARGIN - 2.0, 50.0 - tune_search.ROUGH_MARGIN - 2.0),
+        "borderline": (50.0 - tune_search.ROUGH_MARGIN + 0.5, 49.5),
+        "strong": (53.0, 53.0),
+    }
+
+    sim_budgets: dict[str, list[tuple[int, int]]] = {k: [] for k in score_by_tag}
+    reprice_budgets: list[tuple[int, int]] = []
+
+    def eval_spec(spec):
+        tag = tag_by_node[spec["nodes"][0]]
+        return NS(ok=True, tag=tag, stats=BuildStats.from_dict({}))
+
+    def make_fight(enc, before, after):
+        tag = current_tag[0]
+        def sim_fn(*, seed, boss_runs, map_runs):
+            sim_budgets[tag].append((boss_runs, map_runs))
+            rough = (boss_runs == tune_search.ROUGH_SCREEN_RUNS["boss_runs"]
+                     and map_runs == tune_search.ROUGH_SCREEN_RUNS["map_runs"])
+            return NS(combined_sim_score=score_by_tag[tag][0 if rough else 1], hc_stress=None)
+        return NS(granted=NS(tag=tag), simulate=sim_fn)
+
+    current_tag = ["base"]
+
+    def fake_eval(spec):
+        current_tag[0] = tag_by_node[spec["nodes"][0]]
+        return eval_spec(spec)
+
+    def fake_reprice(*a, **k):
+        reprice_budgets.append((k["boss_runs"], k["map_runs"]))
+        fit = 50.0 if len(reprice_budgets) == 1 else 54.0
+        return dict(fitness=fit, hc_stress_passed=False), None
+
+    b = NS(tier=NS(max_divines=150., is_ssf=False), gem=None, asc=NS(name="Titan"), spec=base_spec,
+           encounter=None, report=None, mult=1., evaluation=NS(ok=True, stats=BuildStats.from_dict({})),
+           sim=NS(to_dict=dict))
+    for name, fake in dict(
+        restore_priced_build=lambda *a: b, reprice_entry=fake_reprice,
+        scored_evaluation=lambda ev, *a: (ev, 1.), shifted=make_fight,
+        _entry_with=lambda *a: entry(TRAP), _wither_aura=lambda *a: None,
+        _choice_edits=lambda *a: [("weak", weak_spec), ("borderline", borderline_spec), ("strong", strong_spec)],
+        _affix_edits=lambda *a: [], _anoint_edits=lambda *a: [], _coin_edits=lambda *a: [],
+        _tree_edits=lambda *a: [], _support_edits=lambda *a, **k: [], _spare_skills=lambda *a: [],
+        score_evaluation=lambda ev, *a, **k: NS(overall=score_by_tag[ev.tag][1], violations=[]),
+    ).items():
+        monkeypatch.setattr(tune_search, name, fake)
+
+    rough = (tune_search.ROUGH_SCREEN_RUNS["boss_runs"], tune_search.ROUGH_SCREEN_RUNS["map_runs"])
+    full = (tune_search.SCREEN_RUNS["boss_runs"], tune_search.SCREEN_RUNS["map_runs"])
+    best, meta = tune_search.tune_entry(
+        NS(evaluate_spec=fake_eval), gd, None, entry(TRAP).to_dict(), seed=1, boss_runs=600, map_runs=420, depth=0,
+    )
+    # Weak candidate rejected at rough stage without running full 400/280 screen!
+    assert sim_budgets["weak"] == [rough]
+    # Borderline (within ROUGH_MARGIN) and strong candidates promoted to full 400/280 screen!
+    assert sim_budgets["borderline"] == [rough, full]
+    assert sim_budgets["strong"] == [rough, full]
+    # Settle still prices winning build at full caller boss_runs/map_runs!
+    assert meta["rounds"][0]["steps"] == ["strong"] and meta["rounds"][0]["status"] == "kept"
+    assert reprice_budgets == [(600, 420), (600, 420)]
+    assert best["fitness"] == 54.0

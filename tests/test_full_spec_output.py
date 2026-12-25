@@ -16,9 +16,17 @@ def test_full_spec_rebuild_matches_redundant_passes(tmp_path, exports):
     end = source.index("function ENGINE_EVAL_SPEC(", start)
     body = source[start:end]
     guard = "if not revision or build.outputRevision == revision or build.buildFlag then"
-    # One before the equipment. The other is the short pass of a trial that writes no file.
-    assert body.count(guard) == 1 and body.count("probeCandidateOutput()") == 2
-    body = body.replace(guard, "do").replace("probeCandidateOutput()", "build.calcsTab:BuildOutput()")
+    # Pre-item probes (unslotted item + Weapon 2 rule check) and the short pass of a trial that writes no file.
+    assert body.count(guard) == 1 and body.count("probeCandidateOutput()") == 3
+    body = (
+        body.replace(
+            "build.configTab:BuildModList()",
+            "build.configTab:BuildModList()\n\tbuild.buildFlag = true\n\tbuild.calcsTab:BuildOutput()",
+            1,
+        )
+        .replace(guard, "do")
+        .replace("probeCandidateOutput()", "build.calcsTab:BuildOutput()")
+    )
     reference = tmp_path / "full.lua"
     reference.write_text(source[:start] + body + source[end:], encoding="utf8")
 

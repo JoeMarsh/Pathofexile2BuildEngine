@@ -21,6 +21,7 @@ Design Principles:
 from __future__ import annotations
 
 import copy
+import inspect as _inspect
 import math
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -804,6 +805,7 @@ def verify_build_spec(
     inspect_roundtrip_xml: bool = False,
     inspection_evidence: dict | None = None,
     rotation_witness: dict | None = None,
+    loaded: bool = False,
 ) -> VerificationReport:
     """Run full PoB2-witnessed mechanical verification, duty-cycle scoring, optional ablation & XML round-trip."""
     import re
@@ -839,12 +841,63 @@ def verify_build_spec(
         work_spec["skills"][idx]["enabled"] = False
     suspended_marks = suspend_mark_buffs(work_spec.get("skills") or [])
 
-    ev0 = worker.evaluate_spec(work_spec)
+    if loaded and hasattr(worker, "evaluate_skills_fast") and work_spec.get("skills"):
+        ev0 = worker.evaluate_skills_fast(
+            work_spec["skills"],
+            int(work_spec.get("mainSocketGroup", 1) or 1),
+            config=neutral_cfg,
+            include_group_witness=True,
+            include_exports=False,
+        )
+    else:
+        ev0 = worker.evaluate_spec(work_spec)
     if not ev0.ok:
         return VerificationReport(
             valid=False,
             hard_violations=[f"pob_eval_failed:{ev0.error or 'unknown'}"],
         )
+    # Tree, items, jewels, and activeWeaponSet are now loaded; subsequent probes that only
+    # mutate skills/config can use evaluate_skills_fast unless ev0 reported disabled slots
+    # (which ENGINE_EVAL_SPEC augments from requested weapon slots).
+    can_fast = bool(hasattr(worker, "evaluate_skills_fast") and not ev0.stats.disabled_item_slots)
+    fast_accepts_kw = False
+    fast_params: set[str] = set()
+    if can_fast:
+        try:
+            _sig_params = _inspect.signature(worker.evaluate_skills_fast).parameters
+            fast_params = set(_sig_params)
+            fast_accepts_kw = any(p.kind is _inspect.Parameter.VAR_KEYWORD for p in _sig_params.values())
+        except (TypeError, ValueError):
+            can_fast = False
+    loaded_cfg: dict[str, Any] | None = dict(neutral_cfg) if can_fast else None
+
+    def _eval_work(
+        target_spec: dict[str, Any],
+        *,
+        include_exports: bool = False,
+        include_group_witness: bool | None = None,
+    ) -> EvaluationResult:
+        nonlocal loaded_cfg
+        gw = bool(target_spec.get("includeGroupWitness", True)) if include_group_witness is None else include_group_witness
+        if can_fast and target_spec.get("skills") and (not include_exports or fast_accepts_kw or "include_exports" in fast_params):
+            cfg = target_spec.get("config")
+            send_cfg = None if (loaded_cfg is not None and cfg == loaded_cfg) else cfg
+            fast_kwargs: dict[str, Any] = {"config": send_cfg}
+            if fast_accepts_kw or "include_exports" in fast_params:
+                fast_kwargs["include_exports"] = include_exports
+            if fast_accepts_kw or "include_group_witness" in fast_params:
+                fast_kwargs["include_group_witness"] = gw
+            res = worker.evaluate_skills_fast(
+                target_spec["skills"],
+                int(target_spec.get("mainSocketGroup", 1) or 1),
+                **fast_kwargs,
+            )
+            if send_cfg is not None:
+                loaded_cfg = dict(send_cfg)
+            return res
+        res = worker.evaluate_spec(dict(target_spec, includeExports=include_exports, includeGroupWitness=gw))
+        loaded_cfg = dict(target_spec.get("config") or {}) if (can_fast and res.ok) else None
+        return res
 
     # Collect main supports, spirit gems & utility groups from spec["skills"]
     skills_list = work_spec.get("skills") or []
@@ -934,7 +987,7 @@ def verify_build_spec(
         if main_grp["gems"][0].get("statSet") == parts[1] and active:
             probe = copy.deepcopy(work_spec)
             probe["skills"][main_idx]["gems"][0]["statSet"] = parts[0]
-            cloud = worker.evaluate_spec(probe)
+            cloud = _eval_work(probe, include_exports=False)
             duration = next((w.duration for w in cloud.group_witnesses if w.gem_name == main_gem.name
                              and w.weapon_set == ev0.active_weapon_set), 0)
             for w in cloud.group_witnesses:
@@ -951,7 +1004,7 @@ def verify_build_spec(
             witnessed_cfg["ascDetonatedByDetonator"] = True
 
     work_spec["includeExports"] = bool(inspect_roundtrip_xml)
-    ev = worker.evaluate_spec(work_spec)
+    ev = _eval_work(work_spec, include_exports=False)
     if not ev.ok:
         return VerificationReport(
             valid=False,
@@ -979,7 +1032,7 @@ def verify_build_spec(
         witnessed_cfg["multiplierMinionRage"] = final_minion
         if affinity is not None:
             witnessed_cfg["configResonanceCount"] = affinity
-        ev = worker.evaluate_spec(work_spec)
+        ev = _eval_work(work_spec, include_exports=False)
         if not ev.ok:
             return VerificationReport(valid=False, hard_violations=["pob_rage_snapshot_failed"])
 
@@ -990,7 +1043,7 @@ def verify_build_spec(
             ev.stats, boss_witnesses(list(ev.group_witnesses or ()), one_button)):
         witnessed_cfg["conditionEnemyShocked"] = True
         _sync_conditional_stat_set(main_grp, witnessed_cfg, util_groups)
-        shocked = worker.evaluate_spec(work_spec)
+        shocked = _eval_work(work_spec, include_exports=False)
         if shocked.ok and main_grp["gems"][0].get("statSet") == part:
             ev = shocked
         else:
@@ -1006,12 +1059,17 @@ def verify_build_spec(
         # Compare movement against the cloud even when the cloud alone
         # deals zero DPS. Export the winning PoB part, simulate its paid rate.
         main_grp["gems"][0]["statSet"] = parts[1]
-        blast = worker.evaluate_spec(work_spec)
+        blast = _eval_work(work_spec, include_exports=False)
         paid, note = paid_ground_stats(game_data, main_gem, ev, ev, blast, copies=not one_button)
         if note:
             ev, cycle, cycle_note = blast, paid, note
         else:
             main_grp["gems"][0]["statSet"] = parts[0]
+    if inspect_roundtrip_xml:
+        ev_xml = _eval_work(work_spec, include_exports=True, include_group_witness=False)
+        if ev_xml.ok and ev_xml.pob_xml:
+            from dataclasses import replace as _dc_replace
+            ev = _dc_replace(ev, pob_xml=ev_xml.pob_xml, poe2_build_json=ev_xml.poe2_build_json)
     # The cycle already includes one release per cloud. Avoid also charging
     # the generic four-second partner refresh.
     groups = [w for w in ev.group_witnesses if not detonation or w.index != detonation[0].index]
@@ -1340,8 +1398,10 @@ def verify_build_spec(
     if has_unfunded_life_cost_drain(st):
         _add_violation("unfunded_life_cost_drain", "add_life_recovery_or_remove_life_cost")
     from .rage_pricing import price_spec
-    rage = price_spec(worker, game_data, main_gem, main_sup_gems, work_spec, ev, one_button=one_button)
+    rage = price_spec(worker, game_data, main_gem, main_sup_gems, work_spec, ev,
+                      one_button=one_button, loaded=can_fast)
     if rage:
+        loaded_cfg = None
         if getattr(rage, "rejection", ""):
             _add_violation("unpayable_rotation", "repair_resource_costs")
             warnings.append(rage.rejection)
@@ -1360,6 +1420,7 @@ def verify_build_spec(
     if charge_payment:
         from .charge_cycle import setup_crit_buff
         buff = setup_crit_buff(worker, work_spec, ev, charge_payment)
+        loaded_cfg = None
         if buff.get("error"):
             _add_violation(buff["error"], "verify_supported_skill")
         elif buff:
@@ -1368,6 +1429,7 @@ def verify_build_spec(
     if charge_payment and st.vampiric_support_interval:
         from .charge_cycle import timed_support
         boost = timed_support(worker, work_spec, ev, charge_payment)
+        loaded_cfg = None
         if boost.get("error"):
             _add_violation(boost["error"], "verify_supported_skill")
         elif boost:
@@ -1383,7 +1445,7 @@ def verify_build_spec(
         abl_util = [g for g in util_groups if g is not skills_list[combo_grp_idx]]
         _sync_conditional_stat_set(abl_spec["skills"][main_idx], neutral_cfg, abl_util)
         abl_marks = suspend_mark_buffs(abl_spec["skills"])
-        ev_abl0 = worker.evaluate_spec(abl_spec)
+        ev_abl0 = _eval_work(abl_spec, include_exports=False)
         if ev_abl0.ok:
             abl_cfg, abl_dc = witness_earned_config(
                 HONEST_BOSS_CONFIG, main_gem, spirit_gems, abl_util, ev_abl0.stats,
@@ -1393,7 +1455,7 @@ def verify_build_spec(
             abl_spec["config"] = abl_cfg
             restore_earned_mark_buffs(abl_marks, abl_dc, ev_abl0, one_button)
             _sync_conditional_stat_set(abl_spec["skills"][main_idx], abl_cfg, abl_util)
-            ev_abl = worker.evaluate_spec(abl_spec)
+            ev_abl = _eval_work(abl_spec, include_exports=False)
             if ev_abl.ok:
                 abl_dc2 = compute_freeze_duty_cycle(
                     main_gem, main_sup_gems, ev_abl.stats, ev_abl.group_witnesses,
@@ -1406,7 +1468,7 @@ def verify_build_spec(
                     else (ev_abl.stats.effective_dps * abl_dc2.duty_cycle_mult),
                 )
                 abl_rage = price_spec(worker, game_data, main_gem, main_sup_gems, abl_spec, ev_abl,
-                                      one_button=one_button)
+                                      one_button=one_button, loaded=can_fast)
                 if abl_rage:
                     without_dps = max(1.0, without_dps * abl_rage.factor)
                 partner_lift = round(((witnessed_dps - without_dps) / without_dps) * 100.0, 2)
@@ -1422,7 +1484,11 @@ def verify_build_spec(
     dropped_nodes: list[int] = []
     if inspect_roundtrip_xml and ev.pob_xml:
         xml_checked = True
-        insp_res = worker.inspect_xml(ev.pob_xml)
+        import inspect
+        if "include_group_witness" in inspect.signature(worker.inspect_xml).parameters:
+            insp_res = worker.inspect_xml(ev.pob_xml, include_group_witness=False)
+        else:
+            insp_res = worker.inspect_xml(ev.pob_xml)
         if not insp_res.get("ok"):
             xml_ok = False
             _add_violation("xml_roundtrip_eval_failed", "rebuild_xml")

@@ -1253,7 +1253,9 @@ function ENGINE_INIT()
 	if jit and jit.opt then
 		jit.opt.start("hotloop=500", "hotexit=200")
 	end
-	collectgarbage("setpause", 250)
+	collectgarbage("setpause", 115)
+	collectgarbage("setstepmul", 400)
+	collectgarbage("collect")
 	_initialized = true
 	return dkjson.encode({
 		ok = true,
@@ -4701,11 +4703,13 @@ end
 -- A file from before the change carries no such passive. Until now it had the rewards unless it switched them off.
 local function allocateQuestPassivesOfOldFile()
 	for _, id in pairs(questNodesOf(build.spec.tree)) do
-		if build.spec.allocNodes[id] then return end
+		if build.spec.allocNodes[id] then return false end
 	end
 	if takeQuestPassives(build.configTab.input) or next(_questPassives) then
 		allocateQuestPassives()
+		return true
 	end
+	return false
 end
 
 local function buildAttributeHashOverrides(attributeChoices, nodeList)
@@ -4909,6 +4913,40 @@ local function deferMiscCalculator()
 	end })
 end
 
+local function probeMainWithCharms(validateWeaponSets)
+	local tab = build.calcsTab
+	if not (build.skillsTab.ReconcileSocketGroupWeaponSets and tab.calcs and tab.calcs.buildOutput) then
+		return tab:BuildOutput(validateWeaponSets)
+	end
+	tab.powerBuildFlag = true
+	for _, node in pairs(build.spec.nodes) do
+		node.finalModList = node.modList
+	end
+	tab.mainEnv = tab.calcs.buildOutput(build, "MAIN")
+	local charmsChanged = build.itemsTab and build.itemsTab.ReconcileCharmSlots
+		and build.itemsTab:ReconcileCharmSlots(tab.mainEnv.player.output.CharmLimit) or false
+	if build.skillsTab:ReconcileSocketGroupWeaponSets(tab.mainEnv, validateWeaponSets) or charmsChanged then
+		wipeGlobalCache()
+		tab.mainEnv = tab.calcs.buildOutput(build, "MAIN")
+		build.skillsTab:CacheSocketGroupWeaponSetValidity(tab.mainEnv)
+	end
+	tab.mainOutput = tab.mainEnv.player.output
+end
+
+local function buildMainOutputDeferred()
+	local tab = build.calcsTab
+	if build.skillsTab.ReconcileSocketGroupWeaponSets
+			and tab.calcs and tab.calcs.buildOutput and tab.calcs.getMiscCalculator then
+		probeCandidateOutput()
+		deferMiscCalculator()
+	else
+		tab:BuildOutput()
+	end
+end
+
+local _WEAPON_FLAGS_NONE = { giantsBlood = false, instrumentsOfPower = false, lordOfTheWilds = false, arcaneArchery = false }
+local _WEAPON_FLAGS_ALL = { giantsBlood = true, instrumentsOfPower = true, lordOfTheWilds = true, arcaneArchery = true }
+
 local function applyBuildSpec(spec)
 	newBuildWithDefaults()
 	_searchedPayoff = searchedPayoffOf(spec.skills)
@@ -4989,14 +5027,9 @@ local function applyBuildSpec(spec)
 	useLadderBossResists(build.configTab.input)
 	build.configTab:BuildModList()
 
-	-- Pre-build calcs modDB from passive tree + config so slot-unlocking keystones
-	-- (Giant's Blood, Instruments of Power, Lord of the Wilds, AdditionalRingSlot)
-	-- are live in mainEnv.modDB BEFORE ItemsTab:PopulateSlots() validates Weapon 2 / Ring 3!
-	build.buildFlag = true
-	probeCandidateOutput()
-
 	-- 4. Items
 	if spec.items then
+		local preProbed = false
 		for _, itemSpec in ipairs(spec.items) do
 			if not socketed[itemSpec] and itemSpec.raw and #itemSpec.raw > 0 then
 				local okItem, item = pcall(function() return new("Item"):Item(itemSpec.raw) end)
@@ -5016,9 +5049,50 @@ local function applyBuildSpec(spec)
 							end
 						end
 					else
+						if not preProbed then
+							build.buildFlag = true
+							probeCandidateOutput()
+							preProbed = true
+						end
 						build.itemsTab:AddItem(item, false)
 					end
 				end
+			end
+		end
+		-- Only pre-build mainEnv.modDB before PopulateSlots() when an equipped Weapon 2
+		-- depends on a weapon-rule keystone/ascendancy (Giant's Blood, Instruments of Power,
+		-- Lord of the Wilds, Arcane Archery). Ordinary 1H+Shield, Bow+Quiver, Wand+Focus,
+		-- 2H-only, and Ring 3 builds do not depend on mainEnv during PopulateSlots().
+		if not preProbed and build.itemsTab and build.itemsTab.slots then
+			local needWeaponPreProbe = false
+			local canCompareFlags = (type(baseWeaponSlotName) == "function")
+				and (type(build.itemsTab.CollectItemWeaponFlags) == "function")
+			for slotName, slot in pairs(build.itemsTab.slots) do
+				if slot.selItemId and slot.selItemId > 0 then
+					local isW2 = canCompareFlags
+						and (baseWeaponSlotName(slotName) == "Weapon 2")
+						or (not canCompareFlags and slotName:match("^Weapon 2") ~= nil)
+					if isW2 then
+						if not canCompareFlags then
+							needWeaponPreProbe = true
+							break
+						end
+						local item = build.itemsTab.items[slot.selItemId]
+						if item then
+							local vNone = build.itemsTab:IsItemValidForSlot(item, slotName, nil, _WEAPON_FLAGS_NONE) == true
+							local vAll = build.itemsTab:IsItemValidForSlot(item, slotName, nil, _WEAPON_FLAGS_ALL) == true
+							if vNone ~= vAll then
+								needWeaponPreProbe = true
+								break
+							end
+						end
+					end
+				end
+			end
+			if needWeaponPreProbe then
+				build.buildFlag = true
+				probeCandidateOutput()
+				preProbed = true
 			end
 		end
 		build.itemsTab:PopulateSlots()
@@ -5509,9 +5583,18 @@ function ENGINE_SKILL_INSTANCES()
 	return dkjson.encode({ ok = true, instances = instances })
 end
 
-function ENGINE_INSPECT_XML(xmlText)
+function ENGINE_INSPECT_XML(arg)
 	if not _initialized then
 		ENGINE_INIT()
+	end
+	local xmlText = arg
+	local includeGroupWitness = true
+	if type(arg) == "string" and arg:match("^%s*{") then
+		local decoded = dkjson.decode(arg)
+		if type(decoded) == "table" and type(decoded.xml) == "string" then
+			xmlText = decoded.xml
+			includeGroupWitness = (decoded.includeGroupWitness ~= false)
+		end
 	end
 	-- Pre-parse expected equipped slots and passive nodes from raw XML before import so dropped items/nodes are witnessed!
 	local expectedSlots = {}
@@ -5537,17 +5620,70 @@ function ENGINE_INSPECT_XML(xmlText)
 		end
 	end
 	local ok, err = pcall(function()
-		openBuildXML(xmlText, "Audited Build")
-		allocateQuestPassivesOfOldFile()
-		build.buildFlag = true
-		runCallback("OnFrame")
-		build.calcsTab:BuildOutput()
+		if GlobalCache and GlobalCache.cachedData then
+			wipeGlobalCache()
+		end
+		local mainOnly = (not includeGroupWitness) and _skipScreenWork
+		if mainOnly then
+			local calcsCls = common.classes.CalcsTab
+			local origBuildOutput = calcsCls.BuildOutput
+			local origRefresh = build and build.RefreshStatList
+			calcsCls.BuildOutput = function(self, validateWeaponSets)
+				if self.build and self.build.viewMode ~= "CALCS"
+						and self.build.skillsTab and self.build.skillsTab.ReconcileSocketGroupWeaponSets
+						and self.calcs and self.calcs.buildOutput and self.calcs.getMiscCalculator then
+					local prevBuild = build
+					build = self.build
+					probeMainWithCharms(validateWeaponSets)
+					deferMiscCalculator()
+					build = prevBuild
+				else
+					return origBuildOutput(self, validateWeaponSets)
+				end
+			end
+			if origRefresh then
+				build.RefreshStatList = function() end
+			end
+			local openOk, openErr = pcall(openBuildXML, xmlText, "Audited Build")
+			calcsCls.BuildOutput = origBuildOutput
+			if origRefresh then
+				build.RefreshStatList = origRefresh
+			end
+			if not openOk then error(openErr, 0) end
+		else
+			openBuildXML(xmlText, "Audited Build")
+		end
+		local questChanged = allocateQuestPassivesOfOldFile()
+		local needCalc = questChanged or build.buildFlag
+			or not (build.calcsTab and build.calcsTab.mainOutput)
+			or (includeGroupWitness and not (build.calcsTab and build.calcsTab.calcsOutput))
+		if needCalc then
+			if mainOnly and build.skillsTab and build.skillsTab.ReconcileSocketGroupWeaponSets
+					and build.calcsTab and build.calcsTab.calcs
+					and build.calcsTab.calcs.buildOutput and build.calcsTab.calcs.getMiscCalculator then
+				wipeGlobalCache()
+				build.buildFlag = false
+				probeMainWithCharms()
+				deferMiscCalculator()
+			else
+				build.buildFlag = true
+				local revision = build.outputRevision
+				runCallback("OnFrame")
+				if not revision or build.outputRevision == revision or build.buildFlag then
+					build.calcsTab:BuildOutput()
+				end
+			end
+		end
 	end)
 	if not ok then
 		return dkjson.encode({ ok = false, error = "XML inspect failed: " .. tostring(err) })
 	end
 	local res = collectBuildMetrics(false, nil)
-	res.groupWitnesses = collectGroupWitnesses()
+	if includeGroupWitness then
+		res.groupWitnesses = collectGroupWitnesses()
+	else
+		res.groupWitnesses = {}
+	end
 
 	local droppedSlots = {}
 	for sname, _ in pairs(expectedSlots) do
@@ -6608,7 +6744,7 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 		end
 
 		build.buildFlag = true
-		build.calcsTab:BuildOutput()
+		buildMainOutputDeferred()
 		baseMetrics = collectBuildMetrics(false, nil).stats
 
 		-- Collect active effects in target socket group for PoB2 native legality gate
@@ -6753,7 +6889,7 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 			pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
 		end
 		build.buildFlag = true
-		build.calcsTab:BuildOutput()
+		buildMainOutputDeferred()
 	end)
 
 	if not ok then

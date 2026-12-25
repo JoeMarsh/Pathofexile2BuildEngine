@@ -68,10 +68,76 @@ def pack_pattern(geometry, scale=1.0):
     return pattern
 
 
-def paired_score(encounter, calculation, *, seed, boss_runs, map_runs):
+# Tier-2 assumptions that can fire during simulate_pinnacle_suite / simulate_boss_encounter,
+# mapped to the lowercase active_buffs entries that guard them in sim.py and scoring.py.
+_BOSS_SIM_BUFF_ASSUMPTIONS: dict[str, tuple[str, ...]] = {
+    "ghost_dance_shroud_recovery": ("ghost dance",),
+    "blink_roll_availability": ("blink",),
+    "mirage_archer_uptime_credit": ("mirage archer", "projected mirage"),
+    "mirage_deadeye_uptime_credit": ("mirage deadeye",),
+    "fire_spell_on_hit_trigger_credit": ("fire spell on hit",),
+    "shard_scavenger_reload_lift": ("shard scavenger",),
+}
+# Tier-2 assumptions that are provably unreachable inside simulate_build_suite's boss and HC stress
+# phase: either map-only (sim.py map suite / pack_pattern) or verifier/pricing-only.
+_NON_BOSS_SIM_ASSUMPTIONS: frozenset[str] = frozenset({
+    "waystone_adjacent_pack_exposure",
+    "sunder_cascade_contact",
+    "shield_wall_blast_shape",
+    "infusion_remnant_supply_rates",
+    "blazing_vortex_copies",
+    "charged_mark_shocked_ground",
+    "item_granted_main_skill",
+    "critical_weakness_from_mark",
+    "armour_between_consumptions",
+    "withering_presence_boss_contact",
+    "ignited_ground_gas_explosion",
+})
+
+
+def _boss_assumptions_may_apply(encounter) -> bool:
+    """Return True unless every boss-capable Tier-2 assumption is provably inapplicable."""
+    known = _NON_BOSS_SIM_ASSUMPTIONS | frozenset(_BOSS_SIM_BUFF_ASSUMPTIONS)
+    if any(key not in known for key in ASSUMPTIONS):
+        return True
+    boss_eval = getattr(encounter, "boss_for_sim", None)
+    boss_stats = getattr(boss_eval, "stats", None)
+    if boss_stats is None:
+        return True
+    buffs_low = {str(b).lower() for b in (getattr(boss_stats, "active_buffs", None) or ())}
+    for key, trigger_buffs in _BOSS_SIM_BUFF_ASSUMPTIONS.items():
+        if key in ASSUMPTIONS and any(b in buffs_low for b in trigger_buffs):
+            return True
+    return False
+
+
+def _can_reuse_official_boss(encounter, official_sim, boss_runs: int) -> bool:
+    if official_sim is None:
+        return False
+    pinnacle = getattr(official_sim, "pinnacle_boss", None)
+    hc_stress = getattr(official_sim, "hc_stress", None)
+    if pinnacle is None or hc_stress is None:
+        return False
+    if _boss_assumptions_may_apply(encounter):
+        return False
+    from .sim import PINNACLE_SUITE_KEYS, QUALIFYING_MINIMUM
+    tkey = str(getattr(encounter, "budget_name", "endgame") or "endgame").lower()
+    expected_runs = max(len(PINNACLE_SUITE_KEYS), boss_runs) if tkey in QUALIFYING_MINIMUM else max(1, boss_runs)
+    if int(getattr(pinnacle, "runs", -1)) != expected_runs:
+        return False
+    import inspect
+    sim_fn = getattr(encounter, "simulate", None)
+    return callable(sim_fn) and "reuse_boss" in inspect.signature(sim_fn).parameters
+
+
+def paired_score(encounter, calculation, *, seed, boss_runs, map_runs, official_sim=None):
     from .scoring import joint_fitness
+    reuse = official_sim if _can_reuse_official_boss(encounter, official_sim, boss_runs) else None
     with experiment() as applied:
-        report = encounter.simulate(seed=seed, boss_runs=boss_runs, map_runs=map_runs)
+        if reuse is not None:
+            report = encounter.simulate(seed=seed, boss_runs=boss_runs, map_runs=map_runs, reuse_boss=reuse)
+        else:
+            report = encounter.simulate(seed=seed, boss_runs=boss_runs, map_runs=map_runs)
     if not applied:
         return None, []
     return joint_fitness(calculation, report.combined_sim_score, valid=True), sorted(applied)

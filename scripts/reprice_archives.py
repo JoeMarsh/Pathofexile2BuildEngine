@@ -207,6 +207,19 @@ def execute(row):
     return record
 
 
+def _worker_cap(out_dir: Path, max_workers: int) -> int:
+    """Read optional `WORKERS` control file to cap active in-flight tasks without tearing down the pool."""
+    control = out_dir / "WORKERS"
+    try:
+        if control.is_file():
+            raw = control.read_text(encoding="utf-8-sig").strip()
+            if raw:
+                return max(1, min(max_workers, int(raw)))
+    except (OSError, ValueError):
+        pass
+    return max_workers
+
+
 def run(args):
     rows = read_inputs(args.input)
     args.out.mkdir(exist_ok=True, parents=True)
@@ -238,13 +251,40 @@ def run(args):
         ) as pool:
             while dispatched < len(rows) or pending:
                 paused = (args.out / "PAUSE").exists()
-                while not paused and dispatched < len(rows) and len(pending) < args.workers and free_gb() >= args.min_free_gb:
+                cap = _worker_cap(args.out, args.workers)
+                while not paused and dispatched < len(rows) and len(pending) < cap and free_gb() >= args.min_free_gb:
                     pending.add(pool.submit(execute, next(remaining)))
                     dispatched += 1
                 if not pending:
                     if paused:
                         progress()
-                        return 75
+                        return LOW_MEMORY
+                    if dispatched >= len(rows):
+                        break
+                    if getattr(args, "dynamic_throttle", True):
+                        grace = max(0.0, float(getattr(args, "low_ram_grace_seconds", 30.0)))
+                        poll = max(0.05, float(getattr(args, "low_ram_poll_seconds", 3.0)))
+                        critical_gb = (
+                            max(4.0, float(args.min_free_gb) - 4.0)
+                            if float(args.min_free_gb) > 4.0
+                            else float(args.min_free_gb) * 0.5
+                        )
+                        deadline = time.monotonic() + grace
+                        recovered = False
+                        while True:
+                            if (args.out / "PAUSE").exists():
+                                progress()
+                                return LOW_MEMORY
+                            avail = free_gb()
+                            if avail >= args.min_free_gb:
+                                recovered = True
+                                break
+                            if avail < critical_gb or time.monotonic() >= deadline:
+                                break
+                            remaining_wait = deadline - time.monotonic()
+                            time.sleep(min(poll, max(0.0, remaining_wait)))
+                        if recovered:
+                            continue
                     # The workers themselves can hold the machine below the reserve.
                     # Exit the pool so a smaller resume can actually make progress.
                     progress()
@@ -273,6 +313,12 @@ def main():
     parser.add_argument("--cache-dir", type=Path, default=ROOT / "data/cache")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--min-free-gb", type=float, default=10)
+    parser.add_argument("--dynamic-throttle", action=argparse.BooleanOptionalAction, default=True,
+                        help="Wait through transient low-RAM spikes before releasing the worker pool")
+    parser.add_argument("--low-ram-grace-seconds", type=float, default=30.0,
+                        help="Grace window (seconds) before exiting when RAM stays below --min-free-gb")
+    parser.add_argument("--low-ram-poll-seconds", type=float, default=3.0,
+                        help="Polling interval (seconds) during the low-RAM grace window")
     parser.add_argument("--seed", type=int, default=1701)
     parser.add_argument("--boss-runs", type=int, default=24)
     parser.add_argument("--map-runs", type=int, default=24)

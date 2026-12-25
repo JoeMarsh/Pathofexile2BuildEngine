@@ -190,7 +190,7 @@ class ContactPrice:
                     payment=p)
 
 
-def price_spec(worker, gd, gem, supports, spec, ev, *, one_button=False, pack=False, restore=False):
+def price_spec(worker, gd, gem, supports, spec, ev, *, one_button=False, pack=False, restore=False, loaded=False):
     """Use the event clock for linked detonations, even when neither action spends Rage."""
     if (ev.ok and not pack and not one_button and getattr(ev.stats, "wall_limit", 0)
             and spec.get("skills") and int(spec.get("mainSocketGroup", 1)) == 1):
@@ -198,7 +198,10 @@ def price_spec(worker, gd, gem, supports, spec, ev, *, one_button=False, pack=Fa
         if paid.shatter_group_index:
             from .rotation_payments import replay_rotation
             try:
-                result = replay_rotation(worker, gd, spec, trials=16)
+                result = replay_rotation(
+                    worker, gd, spec, trials=16,
+                    loaded=bool(loaded and hasattr(worker, "evaluate_skills_fast")),
+                )
                 if not result or not result["cycles"] or result["stalled_fraction"]:
                     raise ValueError("No sustainable payment sequence")
             except ValueError as exc:
@@ -212,7 +215,7 @@ def price_spec(worker, gd, gem, supports, spec, ev, *, one_button=False, pack=Fa
     if not ev.ok or not has_rage(ev.stats, ev.group_witnesses):
         return None
 
-    primed = False
+    primed = bool(loaded)
 
     def probe(n):
         nonlocal primed

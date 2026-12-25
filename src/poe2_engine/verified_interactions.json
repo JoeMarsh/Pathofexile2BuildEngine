@@ -1178,7 +1178,7 @@
           "optimizer": {
             "state": "partial",
             "note": "Partner discovery selected Lightning Rod for Lightning Arrow. Rotation timing and support-dependent counts remain open.",
-            "test": "tests/test_engine.py::test_synergy_graph_ascendancy_skills_affinity_and_one_button"
+            "test": "tests/test_engine_mechanics.py::test_synergy_graph_ascendancy_skills_affinity_and_one_button"
           },
           "combat_lab": {
             "state": "missing",
@@ -1365,7 +1365,7 @@
           "optimizer": {
             "state": "partial",
             "note": "Partner discovery selects a warcry. Paid placement count and overlap need an imported build comparison.",
-            "test": "tests/test_engine.py::test_wave4_synergies_non_linear_armour_and_cc_window"
+            "test": "tests/test_engine_mechanics.py::test_wave4_synergies_non_linear_armour_and_cc_window"
           },
           "combat_lab": {
             "state": "missing",
