@@ -604,6 +604,17 @@ local function compoundIgnites()
 			return calcs -- every new build gets the same table
 		end
 		calcs.compoundsIgnites = true
+		-- Which skill fills the Energy of a triggered spell, and whether nothing does. Preview then shows the spell as if
+		-- it were cast by hand, but a spell in an Energy gem cannot be.
+		local triggers = calcs.triggers
+		function calcs.triggers(env, actor)
+			triggers(env, actor)
+			local skill = actor.mainSkill
+			if skill and skill.skillData then
+				actor.output.TriggerSource = skill.skillData.triggerSourceUUID
+				actor.output.NeverTriggered = skill.triggeredBy and skill.infoMessage2 == "DPS reported assuming Self-Cast" or nil
+			end
+		end
 		-- 1.0.0 notes: the scaling meant for the base Physical Attack Damage of a Spectre or Tamed Beast "were instead
 		-- applying to all of their damage". Fixed, Spells and flat added damage lose about 25% at gem level 10, 55% at 20
 		-- and 70% at 30, which is the ratio of the ally and the monster damage table that Preview still pays on
@@ -2340,6 +2351,13 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local sharedPassives = math.max(0, (rawPassives or 0) - ws1Used - ws2Used - ws3Used)
 	local usedPassives = sharedPassives + math.max(ws1Used, ws2Used, ws3Used)
 	local totalDps, totalDotDps, combinedDps, fullDps = resolveChannelAdjustedDps(out)
+	if out.NeverTriggered then
+		local mainGrp = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
+		if mainGrp and mainGrp.includeInFullDPS == true then
+			fullDps = math.max(0, fullDps - math.max(combinedDps, totalDps + totalDotDps))
+		end
+		totalDps, totalDotDps, combinedDps = 0, 0, 0
+	end
 	local ailmentDps, firstAilmentDps, ailmentSeconds = ailmentsOfOneUse(out)
 	-- Burn per second that one more point of unmitigated Fire damage of the Hit would add to its Ignite.
 	local ignitePerDamage = 0
@@ -2949,6 +2967,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			areaOfEffectMod = aoeMod,
 			secondaryAreaRadiusM = safeNum(out.AreaOfEffectRadiusSecondaryMetres),
 			projectileCount = safeNum(out.ProjectileCount),
+			projectileSpeedMod = safeNum(out.ProjectileSpeedMod or 1),
 			chainCount = safeNum(out.ChainMax),
 			chainedDamage = laterHitShare(mainSkill, "Chain"),
 			forkedDamage = laterHitShare(mainSkill, "ForkedCount"),
@@ -3460,9 +3479,19 @@ local function collectGroupWitnesses()
 			elseif (witherPeriod > 0 or (not isReservation) or isMinion or isMeta or (isHerald and grp.source)) then
 				local cf = ensureCalcFunc()
 				if cf then
+					local savedActive, savedCalcs = grp.mainActiveSkill, grp.mainActiveSkillCalcs
+					local hostName = (gd and gd.name) or g1.nameSpec or ""
+					local switchedMeta = isMeta and (hostName == "Cast on Elemental Ailment" or hostName == "Cast on Critical")
+						and (tonumber(grp.mainActiveSkill) or 1) <= 1 and #grp.gemList >= 2
+					if switchedMeta then
+						grp.mainActiveSkill, grp.mainActiveSkillCalcs = 2, 2
+					end
 					local okG, oTry = pcall(function()
 						return cf({ mainSocketGroup = gIdx }, false, nil, true)
 					end)
+					if switchedMeta then
+						grp.mainActiveSkill, grp.mainActiveSkillCalcs = savedActive, savedCalcs
+					end
 					if okG and oTry then
 						gOut = oTry
 					end
@@ -3799,6 +3828,7 @@ local function collectGroupWitnesses()
 				curseDelay = safeNum(gOut and gOut.CurseDelay),
 				impalesPerHit = safeNum(gOut and gOut.ImpalesPerHit),
 				triggerRate = safeNum(gOut and gOut.SkillTriggerRate),
+				triggerSource = gOut and safeNum(gOut.SkillTriggerRate) > 0 and gOut.TriggerSource or nil,
 			castRepeats = safeNum(gOut and gOut.Repeats),
 				actionRate = safeNum(gOut and (gOut.CastRate or gOut.TrapThrowingSpeed or (gOut.MainHand and gOut.MainHand.CastRate))),
 				maxStages = safeNum(maxStages),
@@ -3895,6 +3925,7 @@ local function collectGroupWitnesses()
 				manaPerSecondCost = mCostPerSec,
 				lifePerSecondCost = lCostPerSec,
 				projectileCount = projCnt,
+				projectileSpeedMod = safeNum(gOut and (gOut.ProjectileSpeedMod or 1)),
 				merging = isMerging,
 				canShotgun = gwCanShotgun,
 				projectilesNotFired = gwProjNotFired,

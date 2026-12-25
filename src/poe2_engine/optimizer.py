@@ -2848,15 +2848,12 @@ def infer_earned_config(
         channelled = burgeon_seconds(support_names | equipped_names, release)
         if channelled is not None:
             cfg["multiplierChannelling"] = channelled
-    if _is_meta_trigger(main_gem) and not main_has_ele_focus:
-        cfg["conditionEnemyShocked"] = True
-        cfg["conditionEnemyChilled"] = True
     shock_up = _probabilistic_uptime(getattr(eval_stats, "shock_chance", 0.0), hit_speed, 8.0) if eval_stats else 0.0
     ignite_up = _probabilistic_uptime(getattr(eval_stats, "ignite_chance", 0.0), hit_speed, 4.0) if eval_stats else 0.0
     bleed_up = _probabilistic_uptime(getattr(eval_stats, "bleed_chance", 0.0), hit_speed, 5.0) if eval_stats else 0.0
     poison_up = _probabilistic_uptime(getattr(eval_stats, "poison_chance", 0.0), hit_speed, 2.0) if eval_stats else 0.0
 
-    if non_main_shock or (not main_has_ele_focus and (shock_up >= 0.70 or ("lightning" in tags and not eval_stats))):
+    if non_main_shock or (not main_has_ele_focus and (shock_up >= 0.70 or ("lightning" in tags and not eval_stats and not _is_meta_trigger(main_gem)))):
         cfg["conditionEnemyShocked"] = True
     elif main_has_ele_focus:
         cfg.pop("conditionEnemyShocked", None)
@@ -2865,7 +2862,7 @@ def infer_earned_config(
     if non_main_chill or (
         not main_has_ele_focus
         and (
-            "cold" in tags
+            ("cold" in tags and not _is_meta_trigger(main_gem))
             or (eval_stats is not None and float(getattr(eval_stats, "freeze_buildup_avg", 0.0) or 0.0) >= 5.0)
         )
     ):

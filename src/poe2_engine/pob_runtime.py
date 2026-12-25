@@ -131,6 +131,7 @@ class BuildStats:
     area_of_effect_mod: float = 1.0
     secondary_area_radius_m: float = 0.0  # with gem quality, which the static geometry does not know
     projectile_count: float = 1.0
+    projectile_speed_mod: float = 1.0
     chain_count: float = 0.0
     pierce_count: float = 0.0
     fork_count: float = 0.0
@@ -498,6 +499,7 @@ class BuildStats:
             area_of_effect_mod=float(d.get("areaOfEffectMod", 1.0) or 1.0),
             secondary_area_radius_m=float(d.get("secondaryAreaRadiusM", 0.0) or 0.0),
             projectile_count=max(1.0, float(d.get("projectileCount", 1.0) or 1.0)),
+            projectile_speed_mod=max(0.1, float(d.get("projectileSpeedMod", 1.0) or 1.0)),
             chain_count=max(0.0, float(d.get("chainCount", 0.0) or 0.0)),
             pierce_count=max(0.0, float(d.get("pierceCount", 0.0) or 0.0)),
             fork_count=max(0.0, float(d.get("forkCount", 0.0) or 0.0)),
@@ -701,6 +703,7 @@ class GroupWitness:
     mana_per_second_cost: float = 0.0
     life_per_second_cost: float = 0.0
     projectile_count: float = 1.0
+    projectile_speed_mod: float = 1.0
     merging: bool = False
     can_shotgun: bool = False
     projectiles_not_fired: bool = False
@@ -798,6 +801,7 @@ class GroupWitness:
     curse_delay: float = 0.0
     impales_per_hit: float = 0.0
     trigger_rate: float = 0.0
+    trigger_source: str = ""
     cast_repeats: float = 1.0
     action_rate: float = 0.0
     max_stages: int = 0
@@ -881,6 +885,7 @@ class GroupWitness:
             impales_per_hit=max(0.0, float(d.get("impalesPerHit") or 0)),
             cast_repeats=max(1.0, float(d.get("castRepeats") or 1)),
             trigger_rate=max(0.0, float(d.get("triggerRate") or 0)),
+            trigger_source=str(d.get("triggerSource") or ""),
             action_rate=max(0.0, float(d.get("actionRate") or 0)),
             max_stages=max(0, int(d.get("maxStages") or 0)),
             channel_time=max(0.0, float(d.get("channelTime") or 0)),
@@ -976,6 +981,7 @@ class GroupWitness:
             mana_per_second_cost=max(0.0, float(d.get("manaPerSecondCost", 0.0) or 0.0)),
             life_per_second_cost=max(0.0, float(d.get("lifePerSecondCost", 0.0) or 0.0)),
             projectile_count=max(1.0, float(d.get("projectileCount", 1.0) or 1.0)),
+            projectile_speed_mod=max(0.1, float(d.get("projectileSpeedMod", 1.0) or 1.0)),
             merging=bool(d.get("merging", False)),
             can_shotgun=bool(d.get("canShotgun", False)) or bool(d.get("merging", False)),
             projectiles_not_fired=bool(d.get("projectilesNotFired", False)),

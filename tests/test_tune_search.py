@@ -167,7 +167,7 @@ def test_a_second_skill_can_be_left_out(gd):  # noqa: F811
         g["gems"][0]["name"] for g in found[0][1]["skills"]]
 
 
-def _fake_tuner(monkeypatch, gd, **fakes):
+def _fake_tuner(monkeypatch, gd, depth=0, **fakes):
     """`tune_entry` without a calculator. Every full pricing gives 50 points unless `reprice_entry` is given."""
     ev = NS(ok=True, stats=BuildStats.from_dict({}))
     done = dict(fitness=50., hc_stress_passed=False)
@@ -180,7 +180,18 @@ def _fake_tuner(monkeypatch, gd, **fakes):
             _affix_edits=lambda *a: [], _anoint_edits=lambda *a: [], _coin_edits=lambda *a: [], _tree_edits=lambda *a: [], _support_edits=lambda *a: [],
             _spare_skills=lambda *a: []), **fakes}.items():
         monkeypatch.setattr(tune_search, name, fake)
-    return tune_search.tune_entry(NS(evaluate_spec=lambda s: ev), gd, None, entry(TRAP).to_dict(), seed=1, boss_runs=1, map_runs=1)[1]["rounds"]
+    return tune_search.tune_entry(NS(evaluate_spec=lambda s: ev), gd, None, entry(TRAP).to_dict(), seed=1, boss_runs=1, map_runs=1, depth=depth)[1]["rounds"]
+
+
+def test_a_triggered_spell_waits_for_the_small_edits_and_is_priced_in_full(gd, monkeypatch):  # noqa: F811
+    lane = NS(HOSTS=("Cast on Critical",), trials=lambda *a, **k: [("Comet by Cast on Critical", {"skills": []})])
+    better = lambda: iter([50., 53.])
+    for depth, steps in ((0, []), (1, [["with Comet by Cast on Critical"]]), (2, [])):
+        fitness = better()
+        rounds = _fake_tuner(monkeypatch, gd, depth, energy_trigger=lane, score_evaluation=lambda *a, **k: NS(overall=50., violations=[]),
+                             reprice_entry=lambda *a, **k: (dict(fitness=next(fitness), hc_stress_passed=False), None))
+        found = [r for r in rounds if r["family"] == "trigger"]
+        assert [r["steps"] for r in found] == steps and all(r["status"] == "kept" and r["fitness"] == 53. for r in found)
 
 
 def test_a_support_that_the_estimate_overrates_is_priced_once(gd, monkeypatch):  # noqa: F811

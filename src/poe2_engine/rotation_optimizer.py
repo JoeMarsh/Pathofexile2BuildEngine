@@ -1006,10 +1006,11 @@ def _paid_boss_cycle(
             continue  # Switched off by `verifier.idle_warcries`: no bonus and no cast.
         # Triggers are automatic. Paid setup and projectile-copy actions
         # already contribute their own cast time to the rotation.
-        if lbl_low.startswith(("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (", "trigger activator")):
+        if lbl_low.startswith(("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (", "trigger activator", "trigger (")):
             continue
         if gw.is_meta or gw_low in ("hand of chayula", "weaver's trap"):
-            if gw_low not in ("called shots", "mirage deadeye", "mirage archer", "projected mirage", "fire spell on hit"):
+            if gw_low not in ("called shots", "mirage deadeye", "mirage archer", "projected mirage", "fire spell on hit",
+                              "cast on elemental ailment", "cast on critical"):
                 n_meta_wrappers += 1
             continue
         if gw.is_curse:
@@ -1089,14 +1090,20 @@ def _paid_boss_cycle(
 
     can_freeze = best_rate >= MIN_PINNACLE_FREEZE_RATE_PCT_PER_SEC and (best_gw is not None or not group_witnesses)
     is_xbow_main = bool(stats.skill_flags.get("crossbow") or stats.reload_time > 0.0 or "ammunition" in set(main_gem.tags))
-    # In a Cast on ... build the player casts the activator. The triggered main skill is paid with its energy.
+    # In a Cast on ... build the player casts the activator AND each trigger pays the socketed spell's Mana.
     activator = next((g for g in group_witnesses or () if g.index != 1 and not one_button
                       and g.label.lower().startswith("trigger activator")), None)
-    eta_mana_solo, _ = mana_sustainability_factor(
-        activator.mana_cost if activator else stats.mana_cost,
-        max(0.25, activator.speed if activator else stats.speed),
-        stats,
-    )
+    if activator:
+        act_speed = max(0.25, activator.speed)
+        trig_rate = max(0.0, float(stats.skill_trigger_rate or 0.0))
+        combined_mana = activator.mana_cost + (stats.mana_cost * trig_rate / act_speed)
+        eta_mana_solo, _ = mana_sustainability_factor(combined_mana, act_speed, stats)
+    else:
+        eta_mana_solo, _ = mana_sustainability_factor(
+            stats.mana_cost,
+            max(0.25, stats.speed),
+            stats,
+        )
 
     from .charge_cycle import (
         cycle as charge_cycle, found_charge_gain, independent_source, may_spend_frenzy, needs_frenzy, single_charge_source,

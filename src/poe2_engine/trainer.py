@@ -5342,6 +5342,26 @@ def _run_loadout(
             final_spec, ver_rep = cheaper
             supports = [game_data.find_gem(g["name"]) for g in final_spec["skills"][0]["gems"][1:]]
             tree_sol.ws2_evaluation = None
+        if ver_rep.valid and not blueprint and not preserve_slots:
+            from . import energy_trigger
+            triggered = energy_trigger.try_fresh_trigger(
+                worker, game_data, gem, tier, final_spec, ver_rep,
+                one_button=one_button,
+                locked_spirit_gems=bp_locked_spirit_gems,
+                run_partner_ablation=bool(combo_pair is not None and not one_button),
+            )
+            if triggered:
+                final_spec, ver_rep = triggered
+                supports = [game_data.find_gem(g["name"]) for g in final_spec["skills"][0]["gems"][1:]
+                            if game_data.find_gem(g["name"]) is not None]
+                heads = {g["gems"][0]["name"] for g in final_spec["skills"] if g.get("gems")}
+                spirit_gems = [s for s in spirit_gems if s.name in heads]
+                for h_name in energy_trigger.HOSTS:
+                    if h_name in heads and all(s.name != h_name for s in spirit_gems):
+                        h_gem = game_data.gems_by_name.get(h_name)
+                        if h_gem is not None:
+                            spirit_gems.append(h_gem)
+                tree_sol.ws2_evaluation = None
     if selection is not None:
         from .discovery_trace import item_snapshots
         selection["final_items"] = item_snapshots(final_spec["items"])

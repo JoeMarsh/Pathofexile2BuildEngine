@@ -40,6 +40,13 @@ def _compatible(ev, name):
 def triggered_stats(gd, gem, ev, evaluate, *, one_button=False, pack=False, payoff_probes=()):
     """Return adjusted stats and a diagnostic on a single, witnessed main skill."""
     st, note = _triggered(gd, gem, ev, evaluate, one_button, pack, payoff_probes)
+    if ev.ok and not note and not pack:
+        from .energy_trigger import paid_stats
+        from .spark_hits import paid_spark_stats
+
+        st, spark_note = paid_spark_stats(gem, ev, st)
+        st, trig_note = paid_stats(gd, gem, ev, st)
+        note = ", ".join(filter(None, (spark_note, trig_note)))
     main = _compatible(ev, gem.name) if ev.ok and not pack else []
     if len(main) == 1 and _rate(main[0]) > 0 and st.effective_dps > 0:
         from .hazard_rotation import missed_burns
@@ -151,9 +158,12 @@ def apply_granted_rotation(worker, gd, gem, spec, ev, *, one_button=False, pack=
     from copy import deepcopy
     from .gas_rotation import gas_parts, has_ignited_trail, paid_ground_stats
 
-    if not ("trap" in gem.tags and "hazard" in gem.tags) and not any(
-        g.get("grantNode") or g.get("grantSlot") for g in spec["skills"]
-    ):
+    from .energy_trigger import trigger_group
+
+    if (not ("trap" in gem.tags and "hazard" in gem.tags)
+            and not (gem.name == "Spark" and not pack)
+            and not (trigger_group(spec) and not pack)
+            and not any(g.get("grantNode") or g.get("grantSlot") for g in spec["skills"])):
         return ev, ""
     if not ev.group_witnesses or pack:
         observed = worker.evaluate_spec(dict(spec, includeGroupWitness=True))

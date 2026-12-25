@@ -16,7 +16,7 @@ from typing import Any
 
 import networkx as nx
 
-from . import coins, mark_search, sim, trainer
+from . import coins, energy_trigger, mark_search, sim, trainer
 from .archive_reprice import Rejected, reprice_entry, restore_priced_build
 from .boss_states import boss_in_presence
 from .dependency_search import alternatives, variant_trials
@@ -59,12 +59,14 @@ def _entry_with(gd, entry, spec, asc_name, extra_divines=0.0, before=None):
         supports=[g["name"] for g in spec["skills"][index]["gems"][1:]],
         estimated_divines=round(entry.estimated_divines + extra_divines, 6),
     )
-    if before is not None and len(spec["skills"]) != len(before["skills"]):  # Tuning adds only the Withering aura.
-        names = {g["gems"][0]["name"] for g in spec["skills"] if g.get("gems")}
-        gone = {g["gems"][0]["name"] for g in before["skills"] if g.get("gems")} - names
+    heads = lambda s: {g["gems"][0]["name"] for g in s["skills"] if g.get("gems")}
+    if before is not None and heads(spec) != heads(before):  # Tuning adds the Withering aura or a triggered spell.
+        names = heads(spec)
+        gone = heads(before) - names
         out.spirit_gems = [n for n in entry.spirit_gems if n not in gone]
-        if WITHER in names and WITHER not in out.spirit_gems:
-            out.spirit_gems.append(WITHER)
+        for added_sp in (WITHER, *energy_trigger.HOSTS):
+            if added_sp in names and added_sp not in out.spirit_gems:
+                out.spirit_gems.append(added_sp)
         if entry.combo_partner in gone:
             out.combo_partner, out.combo_mechanic, out.partner_supports = "", "", []
         if entry.mark_herald_groups is not None:
@@ -386,6 +388,14 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
         row = dict(family="spirit", tried=1, steps=[f"with {WITHER}"])
         log.append(row)
         settle(trial, spent, [("with", WITHER)], row)
+    # This takes about half of the time, so it waits until the small edits have found nothing on this loadout.
+    if depth == 1 and not locks & {n.casefold() for n in energy_trigger.HOSTS}:
+        for name, trial in energy_trigger.trials(worker, gd, b, b.spec, locked_spirit_gems=locks):
+            if left() < FULL_PRICE + 5:
+                break
+            row = dict(family="trigger", tried=1, steps=[f"with {name}"])
+            log.append(row)
+            settle(trial, spent, [("with", name)], row)
     if not depth and (choices := list(_choice_edits(gd, b.asc.name, b.spec, locks))):
         now, ev = estimate(b.spec, 0.0, None)
         row = dict(family="ascendancy", estimate=now, tried=0, steps=[])

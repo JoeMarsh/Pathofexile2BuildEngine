@@ -15678,6 +15678,258 @@
         "score_effect": "Between -1.7 and +1.4 points on six Eviscerate builds.",
         "overturned_by": "Film that times both ways of crossing a map."
       }
+    },
+    {
+      "id": "energy_triggered_spell",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Cast on Elemental Ailment"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "damage of a triggered spell"
+      },
+      "summary": "The hits of the main skill fill the Energy of Cast on Elemental Ailment or Cast on Critical, which then casts the socketed spell. The engine pays the average hit of that spell at the cautious rate Preview calculates for one hit per use (or Spark's verified bounded-arena repeat-hit count when Spark is the source), and charges its Mana and Life for every trigger. Spell Cascade side impacts stay unpaid.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0.1 ActiveSkills 682/687, GrantedEffects 226/278/281/289/292 (CostMultiplier=100), GrantedEffectStatSets 274/349/352/360, KeywordPopups 153/196/581 (triggered hits generate no Energy), and Patch 1.0 single-boss footage (41yG1cO4m6w, B3SowxFTZvo, mCcafGD2t5E).",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "energy_generated_+%",
+          "generic_ongoing_trigger_triggers_at_maximum_energy"
+        ],
+        "validation": "First audit (work-ct) and adversarial second audit (work-ct-second) confirmed Energy per Ailment/Crit, 240 max Energy for Comet, full Mana cost per trigger (client CostMultiplier=100 and unobstructed live Mana globe drops of -375, -457, -404 Mana on trigger frames), and zero Energy from triggered hits (KeywordPopups 153). Three Patch 1.0 L82 boss fights showed 0.31-0.80 triggers/s without refuting Preview's conservative 1-hit/use floor. Spell Cascade overlap stayed unresolved (only 1 cleanly separated 3-ring frame)."
+      },
+      "parts": {
+        "energy_and_maximum": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "PoE2 1.0.1, both Energy gems at level 20, Unique enemies with a Power of 20, CostMultiplier=100, zero Energy from triggered hits",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27643583",
+              "patch": "poe2_1.0"
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27615557",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 153",
+              "text": "Energy cannot be gained from direct effects of Triggered Skills."
+            }
+          ]
+        },
+        "one_hit_per_use": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "Triggers per second against a single boss at Preview's conservative one-hit-per-use floor (with m_ceil excess-Energy discard) and full triggered Mana/Life cost charged per trigger",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27643583",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 349, 352, 360"
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=41yG1cO4m6w",
+              "conditions": "0:52.5-1:27.0 (25.5 s active) solo L82 Arbiter of Divinity, CoEA + Comet alone: >=8 triggers (>=0.31/s), -375 and -457 Mana globe drops on triggers, flat Energy during intermission."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=B3SowxFTZvo",
+              "conditions": "1:13.5-1:32.0 (18.5 s) solo L82 The Bodach, CoEA + Snap + Comet (maxEnergy 315): 6 triggers (0.32/s overall, 0.63/s burst)."
+            }
+          ]
+        },
+        "cascade_impacts": {
+          "kind": "benefit",
+          "state": "unresolved",
+          "scope": "The two side impacts of Spell Cascade on a single boss, each with 30% less damage; only 1 clearly separated 3-ring frame observed across 3 videos",
+          "evidence": [],
+          "next": "Count 10+ clearly separated Spell Cascade Comet triggers on a single boss without Firestorm/Delirium VFX."
+        }
+      },
+      "verification_questions": [
+        "On a single boss with visible sheet Shock chance and no Freeze/secondary skills, does CoEA trigger below casts * hit_chance * shock_chance * energy_per_shock / 240?",
+        "Of the three impacts of a triggered Comet with Spell Cascade, how many hit a single boss across 10+ clearly separated triggers?"
+      ],
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-25",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27643583: ActiveSkills 682/687, GrantedEffects 226/278/281/289/292, GrantedEffectStatSets 274/349/352/360; KeywordPopups 153/196/581 (build 27615557)",
+          "https://www.youtube.com/watch?v=41yG1cO4m6w (0:52.5-1:27.0 solo Arbiter of Divinity, >=8 triggers, -375/-457 Mana drops)",
+          "https://www.youtube.com/watch?v=B3SowxFTZvo (1:13.5-1:32.0 solo The Bodach, 6 triggers at maxEnergy 315)",
+          "https://www.youtube.com/watch?v=mCcafGD2t5E (4:10.5-4:15.5 solo Hask, 3-4 triggers, -404/-270/-282 Mana drops)"
+        ],
+        "checked_by": "ct-second",
+        "refutation": "Checked client CostMultiplier (100, full Mana cost), KeywordPopups 153 (zero Energy from triggered hits), Preview CalcTriggers.lua (m_ceil excess discard is conservative), and three Patch 1.0 L82 boss fights (0.31-0.80 triggers/s; sheet Shock chance not visible so exact single-ailment floor was not isolated, but nothing contradicted one_hit_per_use). Kept cascade_impacts closed (only 1 separated 3-ring read). Fixed 5 ct.patch defects in v3.36.",
+        "score_effect": "Closed: 27/27 saved builds unchanged (except unfed triggers now deal 0). Open at 1-hit/use floor: Stormweaver Arc 56.68 to 58.28 (59.38 tuned), Spark 35.09 to 36.50, Ice Nova 46.14 to 46.55.",
+        "overturned_by": "A 20 s single-boss fight with visible sheet Shock chance and no Freeze/secondary skills that triggers below Preview's one_hit_per_use rate, or a patch removing triggered Mana costs or changing Energy thresholds.",
+        "rate": {
+          "value": 1.0,
+          "unit": "hits per use of the triggering skill feeding Preview's Energy formula (plus full triggered Mana/Life cost per trigger)",
+          "basis": "Cautious 1-hit/use floor with Preview's m_ceil excess-Energy discard; supported by client Energy/cost tables and 0.31-0.80/s triggers on three Patch 1.0 L82 boss fights."
+        }
+      },
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "trigger_rotation.triggered_stats pays the triggered spell via energy_trigger.paid_stats with full Mana/Life costs; rotation_optimizer charges triggered Mana on legacy CoEA/CoC main builds and skips manual meta overhead; unfed triggers deal 0.",
+            "test": "tests/test_energy_trigger.py::test_open_rule_pays_the_hit_at_the_calculated_rate_and_its_mana",
+            "patch": "poe2_1.0"
+          },
+          "trainer": {
+            "state": "tested",
+            "note": "Both fresh Stage 2/3 search (energy_trigger.try_fresh_trigger) and tune_search try Energy-triggered payloads and sync spirit_gems cleanly.",
+            "test": "tests/test_tune_search.py::test_a_triggered_spell_waits_for_the_small_edits_and_is_priced_in_full",
+            "patch": "poe2_1.0"
+          },
+          "optimizer": {
+            "state": "tested",
+            "note": "optimizer.infer_earned_config no longer grants unchecked Shocked/Chilled to meta triggers; pob_optimizer prices imported CoEA/CoC builds through triggered_stats without label prefix dependency.",
+            "test": "tests/test_energy_trigger.py::test_meta_trigger_gets_no_unchecked_shocked_or_chilled",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "tested",
+            "note": "Preview calculates Energy and trigger rate. Bridge zeros NeverTriggered self-cast DPS (guarding FullDPS) and evaluates imported CoEA/CoC witness groups even when mainActiveSkill defaults to 1.",
+            "test": "tests/test_energy_trigger.py::test_a_payload_without_a_source_deals_no_damage",
+            "patch": "poe2_1.0"
+          }
+        },
+        "next": "Count 10+ clearly separated Spell Cascade Comet triggers on a single boss without Firestorm/Delirium VFX."
+      }
+    },
+    {
+      "id": "spark_repeat_hits",
+      "status": "verified",
+      "producer": {
+        "kind": "skill",
+        "name": "Spark"
+      },
+      "consumer": {
+        "kind": "state",
+        "name": "boss repeat hits per Spark cast"
+      },
+      "summary": "Spark projectiles last 2.0 s base and projectiles from the same cast can hit the same target at most once every 1.0 s. Because PoE2 pinnacle boss platforms reflect Sparks inward at their outer rim (10-18 m radius), casts with sufficient duration and projectile speed score repeat hits on bosses via a cautious bounded-arena (R=13 m, no_pierce_vanish) renewal curve. Bosses only; packs stay unchanged.",
+      "pricing_constraints": {
+        "interaction_mode": "conditional_state"
+      },
+      "evidence": {
+        "source": "PoE2 1.0.1 ActiveSkills 49, GrantedEffects 38, GrantedEffectStatSets 42/43 (base_skill_effect_duration=2000 ms, spark_min_time_between_target_clearing_ms=1000 ms, 9 proj at L20), Projectiles 16 (speed_mps=9.2, collision_radius_m=0.1), KeywordPopups 67/76, Patch 1.0 Pinnacle boundary footage (i_rAtOEB9oQ), and 2D bounded-arena simulation (work-spark/arena_sim.py).",
+        "patch": "poe2_1.0",
+        "stat_ids": [
+          "base_skill_effect_duration",
+          "spark_min_time_between_target_clearing_ms"
+        ],
+        "validation": "Client 27643583 and poe2db confirm 2.0 s base duration, 1.0 s per-cast re-hit lockout, 9.2 m/s base speed, and 0.1 m collision radius. Direct 0.25x footage of Arbiter of Ash (10-12 m), Xesht (10-12 m), and Arbiter of Divinity (14-18 m) in i_rAtOEB9oQ confirmed that even floating pinnacle platforms reflect Sparks inward at their rim (no unbounded 'no walls' boss arena exists). Public 1.0 boss videos could not isolate raw Spark hit counts due to concurrent DoTs/secondary skills (confirmed by independent second auditor work-spark/SECOND-AUDIT.md), so the owner approved paying the cautious R=13 m no_pierce_vanish renewal curve (1.00x base L20 -> 1.26x 2.0s+Vilenta's -> 1.68x 3.5s+Vilenta's -> 2.15x 5.16s+Vilenta's) anchored strictly below simulated R=13 m hits."
+      },
+      "parts": {
+        "duration_and_lockout": {
+          "kind": "fixed_value",
+          "state": "supported",
+          "scope": "PoE2 1.0.1 Spark base duration 2000 ms, per-cast re-hit lockout 1000 ms, base speed 9.2 m/s, collision radius 0.1 m",
+          "evidence": [
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27643583",
+              "patch": "poe2_1.0",
+              "row": "GrantedEffectStatSets 42, Projectiles 16"
+            }
+          ]
+        },
+        "boss_repeat_hits": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "Cautious bounded-arena (R=13 m, no_pierce_vanish) effective boss hits per Spark cast as a function of real Preview duration, projectileSpeedMod, and projectileCount; scales Spark boss hit DPS and CoEA/CoC Energy rate when Spark is the trigger source (Ignite DoT and packs untouched)",
+          "evidence": [
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=i_rAtOEB9oQ",
+              "conditions": "0:04-0:13 Arbiter of Ash (~10-12 m), 0:53-0:59 Arbiter of Divinity (~14-18 m), 3:20-3:26 Xesht (~10-12 m): Sparks visibly bounce/reflect back inward off all three outer platform rims."
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27643583",
+              "patch": "poe2_1.0",
+              "row": "Projectiles 16, GrantedEffectStatSets 42"
+            }
+          ]
+        }
+      },
+      "verification_questions": [
+        "In a controlled Spark-only non-crit test on Arbiter of Ash (no DoT or secondary skills), do measured hits per cast match or exceed the cautious R=13 m renewal curve?",
+        "Do non-piercing Sparks contacting a boss inside the 1.0 s per-cast lockout vanish on contact or pass through?"
+      ],
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-25",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27643583: ActiveSkills 49, GrantedEffects 38, GrantedEffectStatSets 42/43, Projectiles 16; poe2db.tw/us/Spark",
+          "https://www.youtube.com/watch?v=i_rAtOEB9oQ (0:04-0:13 Arbiter of Ash, 0:53-0:59 Arbiter of Divinity, 3:20-3:26 Xesht platform rim reflection)",
+          "work-spark/arena_sim.py and arena_sim_results.md (N=2000 casts/cell 2D bounded-arena simulation across 5 arena sizes; owner-approved official cautious R=13 m curve)"
+        ],
+        "checked_by": "spark-a2-independent",
+        "refutation": "First auditor and blind independent second auditor (SECOND-AUDIT.md) confirmed 0/3 public 1.0 boss videos could isolate Spark-only hits due to concurrent skills/DoTs, and flagged ceiling boundary, Pierce III -20% penalty, Cold-Infused 360-deg nova, and open vs walled arena differences. Direct pinnacle footage confirmed all 3 pinnacle platforms bounce Sparks inward (10-18 m). Owner explicitly approved paying the cautious R=13 m no_pierce_vanish renewal curve officially, anchored 0.12-0.30 hits/cast below simulated R=13 m hits and paying 1.00x when speed*duration cannot cross the arena.",
+        "score_effect": "Base L20 Spark without speed/duration investment: 1.00-1.02x (no free lift). Endgame Spark with Vilenta's Propulsion + 2.0-3.5 s duration: 1.26-1.68x boss hit DPS and CoEA/CoC Energy rate (work-ct estimated +5.9 points on Stormweaver Spark+Comet at 2x; full v3.36 rescore pending).",
+        "overturned_by": "A controlled Spark-only test on Arbiter of Ash showing fewer hits per cast than the cautious R=13 m renewal curve, or a patch changing Spark's 1.0 s lockout or wall bounce behavior.",
+        "rate": {
+          "value": 1.26,
+          "unit": "cautious boss hits per Spark cast at 2.0 s duration and +150% projectile speed (scales 1.00x base to 1.68x at 3.5 s and 2.15x at 5.16 s via bounded R=13 m renewal formula)",
+          "basis": "Strictly below cautious R=13 m no_pierce_vanish 2D simulation (1.47x at 2.0 s, 1.95x at 3.5 s, 2.40x at 5.16 s) using client 27643583 projectile constants and filmed pinnacle platform bounds; owner-approved."
+        }
+      },
+      "coverage": {
+        "priority": 1,
+        "systems": {
+          "engine": {
+            "state": "tested",
+            "note": "spark_hits.paid_spark_stats scales Spark boss hit DPS (excluding Ignite DoT and packs) and energy_trigger.paid_stats scales Spark-driven CoEA/CoC trigger rate and Mana/Life costs via the cautious R=13 m renewal formula.",
+            "test": "tests/test_spark_repeat_hits.py::test_spark_repeat_hits_applies_to_boss_hit_dps_only_and_never_packs",
+            "patch": "poe2_1.0"
+          },
+          "pob2": {
+            "state": "tested",
+            "note": "engine_bridge.lua exports out.ProjectileSpeedMod on BuildStats and GroupWitness alongside skillDuration and projectileCount.",
+            "test": "tests/test_spark_repeat_hits.py::test_bridge_exports_projectile_speed_mod_for_spark",
+            "patch": "poe2_1.0"
+          },
+          "trainer": {
+            "state": "tested",
+            "note": "apply_granted_rotation includes Spark boss builds and energy_trigger._value incorporates Spark repeat hits during search and tuning.",
+            "test": "tests/test_spark_repeat_hits.py::test_spark_repeat_hits_scales_coea_trigger_rate_and_mana",
+            "patch": "poe2_1.0"
+          },
+          "optimizer": {
+            "state": "tested",
+            "note": "pob_optimizer shares trigger_rotation.triggered_stats for imported Spark boss evaluations while keeping packs unchanged.",
+            "test": "tests/test_spark_repeat_hits.py::test_non_spark_skill_and_closed_rule_earn_no_spark_repeat_credit",
+            "patch": "poe2_1.0"
+          }
+        },
+        "next": "Recheck against a controlled Spark-only non-crit test on Arbiter of Ash when available."
+      }
     }
   ]
 }
