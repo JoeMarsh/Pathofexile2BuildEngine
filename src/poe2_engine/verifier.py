@@ -477,7 +477,10 @@ def witness_earned_config(
         from .optimizer import engage_distance
         cfg["enemyDistance"] = engage_distance(main_gem)
     elif "projectile" in tags or "grenade" in tags or bool(skill_flags.get("projectile")):
-        cfg["enemyDistance"] = max(35, int((base_config or {}).get("enemyDistance") or 35))
+        cfg["enemyDistance"] = 35  # never the distance of an earlier state of the build
+    from .boss_states import distance_for_presence
+
+    distance_for_presence(cfg, main_gem, stats)
 
     witnesses = [
         gw
@@ -734,7 +737,7 @@ def witness_earned_config(
         cfg["conditionCritRecently"] = True
 
     asc_notables = {str(x).lower() for x in (stats.allocated_asc_notables or [])}
-    boss_states(cfg, main_gem, stats, active_witnesses, hit_speed)
+    boss_states(cfg, main_gem, stats, active_witnesses, hit_speed, group_witnesses)
     if "refracted infusion" in asc_notables and bool(
         equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
     ):

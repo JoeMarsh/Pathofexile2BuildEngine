@@ -5,19 +5,28 @@ The final price and the search ask the same questions here. Anything the numbers
 from __future__ import annotations
 
 import math
+from collections.abc import Collection
+from typing import NamedTuple
 
 from .official_credit import allowed, cautious_rate
 from .verifier import _probabilistic_uptime
 
 # Each support inflicts Exposure for 8 seconds when the linked skill inflicts its Ailment.
-# Client: GrantedEffectStatSets 8920 to 8922 and GemEffects 585 to 587.
+# Client: GrantedEffectStatSets 8929 to 8931 and GemEffects 585 to 587.
 EXPOSURE_SUPPORTS = {"fire exposure": "ignite_chance", "lightning exposure": "shock_chance", "cold exposure": ""}
 EXPOSURE_SECONDS = SHOCK_SECONDS = CRITICAL_WEAKNESS_SECONDS = 8.0
+EXPOSING_CRY_SECONDS = 5.0  # for each warcry that hits, GrantedEffectStatSets 1649
 PRESENCE_METRES = 4.0
 # Share of the 6 seconds after a point in a 1.0 boss fight that the boss spends within 2.3 metres of where it stood.
 # Films: 41.75 of 103.5 s against ranged players and 62 of 124 s against melee players, 40% and 50%.
 # These are the low ends when the windows are drawn again at random (5% of the draws are lower).
 BOSS_ON_GROUND = {"ranged": .28, "melee": .42}
+
+
+class GemsOnly(NamedTuple):
+    """A group of which only the gems are known."""
+
+    gems: Collection[str]
 
 
 def two_active(chance: float, hits_per_second: float, seconds: float) -> float:
@@ -28,20 +37,26 @@ def two_active(chance: float, hits_per_second: float, seconds: float) -> float:
     return max(0.0, 1 - (1 - p)**n - n * p * (1 - p)**(n - 1))
 
 
-def exposure_lasts(element: str, witnesses) -> bool:
-    """May the enemy count as Exposed to this element? Preview's flag only says that some skill could inflict it.
+def exposure_lasts(witnesses, every=None) -> bool:
+    """May the enemy count as Exposed? Preview's flags only say that some skill could inflict it.
 
-    Without the support of this element the source is a hit or the ground of a skill, and the flag counts. A linked
-    support needs its rule, because no film shows how long it keeps a boss Exposed.
+    One Exposure lowers all Elemental Resistances (KeywordPopups 152), so each source raises the flags of every element
+    and they share one answer. A linked support needs its rule, because no film shows how long it keeps a boss Exposed.
+    Exposing Cry pays for its casts and has to be ready again in time. Without either, a hit of a skill is the source.
+    Frost Bomb, a staff that Exposes and Exposure in the Presence need no flag, Preview counts them by itself.
+    `witnesses` act on a boss. `every` adds the groups that do not, so that their flag pays nothing.
     """
     from .combat_mechanics import freeze_uptime
+    from .rotation_optimizer import warcry_period
 
-    support = f"{element.lower()} exposure"
-    linked = [(w, name) for w in witnesses for name in EXPOSURE_SUPPORTS
-              if name == support and name in {g.lower() for g in w.gems}]
-    if not linked or element == "Cold" and any(w.gem_name == "Frost Bomb" for w in witnesses):
+    links = [(w, name) for w in witnesses for name in {g.lower() for g in w.gems}]
+    if any(name == "exposing cry" and w.average_damage > 0 and 0 < .70 * warcry_period(w) <= EXPOSING_CRY_SECONDS
+           for w, name in links):
         return True
-    if not allowed("exposure_support_ailment", "own_ailment_uptime"):
+    if not any(g.lower() in (*EXPOSURE_SUPPORTS, "exposing cry") for w in (every or witnesses) for g in w.gems):
+        return True
+    linked = [(w, name) for w, name in links if name in EXPOSURE_SUPPORTS]
+    if not linked or not allowed("exposure_support_ailment", "own_ailment_uptime"):
         return False
     for w, name in linked:
         chance = EXPOSURE_SUPPORTS[name]
@@ -67,6 +82,17 @@ def boss_in_presence(main_gem, stats) -> bool:
             "melee" in (main_gem.tags or ()) or "around you" in text or "in front of you" in text):
         return True
     return allowed("withering_presence_boss_contact", "ranged_contact")
+
+
+def distance_for_presence(cfg, main_gem, stats) -> None:
+    """Turning of the Seasons Exposes enemies in the Presence. Preview decides by the distance alone, and its 3.5 metres
+    for ranged skills would pay it all fight. Unless the skill or the rule keeps the boss inside, it stands just outside,
+    however large the passives make the Presence."""
+    inside = ("turning of the seasons" not in {str(n).lower() for n in getattr(stats, "allocated_asc_notables", None) or ()}
+              or boss_in_presence(main_gem, stats))
+    if not inside:
+        radius = max(10 * PRESENCE_METRES, getattr(stats, "presence_radius", 0.0))
+        cfg["enemyDistance"] = max(int(radius) + 1, cfg.get("enemyDistance") or 0)
 
 
 def shocked_ground_share(main_gem, stats) -> float:
@@ -139,12 +165,12 @@ def tailwind_stacks(stats, uses_per_second: float) -> int:
     return min(int(cautious_rate("tailwind_between_hits")), int(uses_per_second / hits * -math.expm1(-10 * hits / uses_per_second)))
 
 
-def boss_states(cfg, main_gem, stats, witnesses, uses_per_second: float) -> None:
+def boss_states(cfg, main_gem, stats, witnesses, uses_per_second: float, every=None) -> None:
     """Fill in the states of Exposure, Critical Weakness, Armour Break and the ascendancies."""
     notables = {str(x).lower() for x in stats.allocated_asc_notables or ()}
-    for element in ("Fire", "Cold", "Lightning"):
-        if getattr(stats, f"can_apply_{element.lower()}_exposure") and exposure_lasts(element, witnesses):
-            cfg[f"conditionEnemy{element}Exposure"] = True
+    exposed = [e for e in ("Fire", "Cold", "Lightning") if getattr(stats, f"can_apply_{e.lower()}_exposure")]
+    if exposed and exposure_lasts(witnesses, every):
+        cfg.update({f"conditionEnemy{element}Exposure": True for element in exposed})
     if stats.can_apply_critical_weakness and (
             "bullseye" not in notables or allowed("critical_weakness_from_mark", "mark_consumed")):
         # One stack for each hit unless a Mark has to be consumed for them.

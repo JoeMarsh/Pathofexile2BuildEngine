@@ -201,6 +201,7 @@ class BuildStats:
     blood_loss_leech_duration: float = 0.0
     reservation_dps_multiplier: float = 1.0
     moving_skill_speed: float = 0.0
+    presence_radius: float = 0.0  # tenths of a metre
     area_radius: float = 0.0
     skill_duration: float = 0.0
     storm_seconds: float = 0.0  # one use of a falling storm lasts this long, shared by the storms allowed at once
@@ -565,6 +566,7 @@ class BuildStats:
             blood_loss_leech_duration=float(d.get("bloodLossLeechDuration") or 0),
             reservation_dps_multiplier=float(d.get("reservationDpsMultiplier") or 1),
             moving_skill_speed=max(0.0, float(d.get("movingSkillSpeed") or 0)),
+            presence_radius=max(0.0, float(d.get("presenceRadius") or 0)),
             area_radius=max(0.0, float(d.get("areaRadius") or 0)),
             skill_duration=max(0.0, float(d.get("skillDuration") or 0)),
             storm_seconds=max(0.0, float(d.get("stormSeconds") or 0)),

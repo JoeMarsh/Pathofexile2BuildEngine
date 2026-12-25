@@ -2652,7 +2652,7 @@ def infer_earned_config(
 
     tags = set(main_gem.tags)
     from .armour_cycle import sustained_minion_break
-    from .boss_states import armour_stays_broken, boss_in_presence, boss_states
+    from .boss_states import GemsOnly, armour_stays_broken, boss_in_presence, boss_states, distance_for_presence
 
     # The player's capability flag cannot witness a summoned actor's hits,
     # boss armour threshold, or a consuming link's reapplication cycle.
@@ -2721,6 +2721,8 @@ def infer_earned_config(
         cfg["conditionAtCloseRange"] = cfg["enemyDistance"] == 10
     elif "projectile" in tags or "grenade" in tags or bool(skill_flags.get("projectile")):
         cfg.setdefault("enemyDistance", 35)
+    if eval_stats:
+        distance_for_presence(cfg, main_gem, eval_stats)
     if "sigil of power" in equipped_names:
         cfg["sigilOfPowerStages"] = 3
     if not one_button and "whirling slash" in equipped_names:
@@ -3141,7 +3143,8 @@ def infer_earned_config(
 
         # 5. Earned Ascendancy Notable Configs (STRICTLY gated on live allocated ascendancy notables!)
         asc_notables = {str(x).lower() for x in (getattr(eval_stats, "allocated_asc_notables", None) or [])}
-        boss_states(cfg, main_gem, eval_stats, group_witnesses or (), hit_speed)
+        # Trials of partners bring no witnesses. The names still say that an Exposure support may be the source of the flag.
+        boss_states(cfg, main_gem, eval_stats, group_witnesses or (), hit_speed, group_witnesses or (GemsOnly(equipped_names | support_names),))
         if "refracted infusion" in asc_notables and bool(
             equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
         ):

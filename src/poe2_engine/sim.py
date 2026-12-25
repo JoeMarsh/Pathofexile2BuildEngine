@@ -26,8 +26,8 @@ from .skill_geometry import AIMED_BURSTS, AROUND_PLAYER, LEAPS_TO_A_PLACE, PACK_
 from poe2_engine.scoring import delivery_buffs, honest_meta_dps_multiplier, lasting_share, normalize_playstyle, realized_cycle_dps_multiplier
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.33"
-ENCOUNTER_RULES_VERSION = "v3.33"
+SIM_VERSION = "v3.34"
+ENCOUNTER_RULES_VERSION = "v3.34"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,

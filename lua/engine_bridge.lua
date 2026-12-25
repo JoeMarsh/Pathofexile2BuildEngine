@@ -3039,6 +3039,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			bloodLossLeechDuration = safeNum(out.PhysicalHitBloodLoss) > 0 and safeNum(out.LifeLeechDuration) or 0,
 			reservationDpsMultiplier = safeNum(out.ReservationDpsMultiplier or 1),
 			movingSkillSpeed = safeNum(out.MovementSpeedWhileUsingSkill),
+			presenceRadius = safeNum(out.PresenceRadius),
 			areaRadius = safeNum(out.AreaOfEffectRadius),
 			skillDuration = safeNum(out.Duration),
 			stormSeconds = stormSeconds(mainSkill, out),

@@ -12908,7 +12908,7 @@
         "kind": "state",
         "name": "Exposure"
       },
-      "summary": "The three supports inflict Exposure for 8 seconds when the linked skill itself inflicts Ignite, Shock or Freeze. The engine counted all three elements for the whole fight as soon as one was linked.",
+      "summary": "The three supports inflict Exposure for 8 seconds when the linked skill itself inflicts Ignite, Shock or Freeze. One Exposure lowers all three elemental Resistances. The engine asked this rule only for the element in the name of the support, so a linked Cold Exposure still paid Lightning builds. Since v3.34 every element asks it, in the search too. Exposing Cry counts only if it hits and is ready again in time.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -12927,11 +12927,17 @@
       ],
       "coverage": {
         "priority": 1,
-        "next": "A boss film with a linked support and the Exposure icon.",
+        "next": "Films of three players who link Fire Exposure to Flame Wall, with no other source of Exposure in the build.",
         "systems": {
           "trainer": {
             "state": "tested",
-            "note": "A linked support pays nothing while the rule is open. Exposure from a skill itself is untouched.",
+            "note": "A linked support pays nothing for any element while the rule is open, also when a trial brings no witnesses. Exposure from a hit of a skill is untouched.",
+            "test": "tests/test_boss_states.py::test_the_search_gives_an_unproven_exposure_support_no_credit",
+            "patch": "poe2_1.0"
+          },
+          "engine": {
+            "state": "tested",
+            "note": "One answer for all elements. Exposing Cry needs a hit and 5 of 7.1 seconds. Groups that never meet the boss pay nothing.",
             "test": "tests/test_boss_states.py::test_a_linked_exposure_needs_its_ailment",
             "patch": "poe2_1.0"
           }
@@ -12992,19 +12998,20 @@
           "state": "unresolved",
           "scope": "How long a boss stays Exposed by a linked support.",
           "evidence": [],
-          "next": "A boss film with a linked support and the Exposure icon."
+          "next": "Films of three players who link Fire Exposure to Flame Wall, with no other source of Exposure in the build."
         }
       },
       "validation": {
         "level": "weak",
-        "checked": "2026-12-24",
+        "checked": "2026-12-25",
         "patch": "poe2_1.0",
         "sources": [
-          "client build 27491293, GrantedEffectStatSets 8920 to 8922"
+          "client build 27643583 (1.0.1), GrantedEffectStatSets 8929 to 8931 and GemEffects 585 to 587",
+          "The three supports are the same in 1.0.0 and 1.0.1"
         ],
-        "checked_by": "two auditors",
-        "refutation": "The second auditor agrees that nothing shows the uptime.",
-        "score_effect": "Four leading builds lose 1.7 points on average without it, 3.6 at most. 40 of 201 leading and popular builds link one.",
+        "checked_by": "two auditors in December, two more on 25 December for the side door",
+        "refutation": "Nothing shows the uptime. The second auditor of the side door confirmed it and removed two exemptions of the first patch.",
+        "score_effect": "Closing the side door costs 12 of 40 linked builds 0.02 to 1.86 points. Five Earthshatter builds with Exposing Cry on Infernal Cry, which never hits, lose 0.21 to 0.54. Opened, the rule would add 1.3 points on average to 17 Flame Wall builds, 3.65 at most.",
         "overturned_by": "A boss film with a linked support on which the Exposure icon stays."
       }
     },
@@ -13167,7 +13174,7 @@
         "kind": "state",
         "name": "Withered"
       },
-      "summary": "The aura gives one Withered every 1.4 to 1.8 seconds to enemies in the Presence, 4 metres around the player. The engine counted the boss inside it for the whole fight with every skill.",
+      "summary": "The aura gives one Withered every 1.4 to 1.8 seconds to enemies in the Presence, 4 metres around the player. The engine counted the boss inside it for the whole fight with every skill. Since v3.34 the notable Turning of the Seasons asks the same question: it Exposes enemies in the Presence, and Path of Building counted ranged players as 3.5 metres away for the whole fight.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -13187,12 +13194,18 @@
       ],
       "coverage": {
         "priority": 2,
-        "next": "Decide on 0.62 for ranged players. Film shows melee players outside for a part of the fight too, 4 of 7 seconds in one short fight.",
+        "next": "A second auditor for ranged_contact alone at 0.62, for effects that need no stacks such as Turning of the Seasons. Then decide on Withered.",
         "systems": {
           "trainer": {
             "state": "partial",
             "note": "Paid for melee skills and for skills around or in front of the player that reach 4 metres at most.",
             "test": "tests/test_boss_states.py::test_withering_presence_needs_a_skill_that_ends_within_four_metres",
+            "patch": "poe2_1.0"
+          },
+          "engine": {
+            "state": "partial",
+            "note": "A ranged or Minion build with Turning of the Seasons stands just outside its Presence, also when passives enlarge it. The unique talisman with the same line is not covered.",
+            "test": "tests/test_boss_states.py::test_exposure_in_the_presence_needs_the_boss_inside",
             "patch": "poe2_1.0"
           }
         }

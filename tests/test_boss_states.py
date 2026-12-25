@@ -6,6 +6,7 @@ import pytest
 from poe2_engine import official_credit
 from poe2_engine.boss_states import armour_stays_broken, exposure_lasts, smelting_stacks, two_active
 from poe2_engine.data_extractor import load_game_data
+from poe2_engine.optimizer import infer_earned_config
 from poe2_engine.pob_runtime import BuildStats, GroupWitness, PoBWorker
 from poe2_engine.sim import simulate_boss_encounter
 from poe2_engine.verifier import witness_earned_config
@@ -81,18 +82,94 @@ def test_styrns_ferocity_breaks_ten_percent_of_physical_damage(worker_groups):
     assert linked.armour_break_per_hit == pytest.approx(.1 * landed), "all of it is Physical here"
 
 
-def test_a_linked_exposure_needs_its_ailment(monkeypatch):
+EXPOSABLE = {f"canApply{e}Exposure": True for e in ("Fire", "Cold", "Lightning")}
+
+
+def exposed(cfg):
+    return {k[14:-8] for k, v in cfg.items() if k.startswith("conditionEnemy") and k.endswith("Exposure") and v}
+
+
+def test_a_linked_exposure_needs_its_ailment(gd, monkeypatch):
     burning = group("Flame Wall", "Fire Exposure", ignite_chance=60.0)
-    assert exposure_lasts("Cold", [group("Frost Bomb")]), "no support, so the flag of the skill counts"
-    assert not exposure_lasts("Fire", [burning]), "the rule of the supports is open"
-    assert exposure_lasts("Cold", [burning]), "the support of another element"
+    assert exposure_lasts([group("Molten Blast")]), "no support, so the flag of the skill counts"
+    assert not exposure_lasts([burning]), "the rule of the supports is open"
+    assert not exposure_lasts([burning, group("Frost Bomb")]), "Preview pays the bomb by itself, without a flag"
+    cfg, rules = earned(gd, "Arc", stats(**EXPOSABLE), group("Skeletal Frost Mage", "Cold Exposure"))
+    assert not exposed(cfg) and "exposure_support_ailment" in rules, "one Exposure lowers all three, so no way round"
     with monkeypatch.context() as m:
         m.setattr("poe2_engine.boss_states.allowed", lambda *_: True)
-        assert exposure_lasts("Fire", [burning])
-        assert not exposure_lasts("Lightning", [group("Orb of Storms", "Lightning Exposure", shock_chance=5.0)])
-        assert exposure_lasts("Cold", [group("Comet", "Cold Exposure", freeze_buildup_per_use=200.0)])
-        assert not exposure_lasts("Cold", [group("Eye of Winter", "Cold Exposure", freeze_buildup_per_use=.02),
-                                           group("Comet", index=1, freeze_buildup_per_use=200.0)]), "the linked skill has to Freeze"
+        assert exposed(earned(gd, "Arc", stats(**EXPOSABLE), burning)[0]) == {"Fire", "Cold", "Lightning"}
+        assert not exposure_lasts([group("Orb of Storms", "Lightning Exposure", shock_chance=5.0)])
+        assert exposure_lasts([group("Comet", "Cold Exposure", freeze_buildup_per_use=200.0)])
+        assert not exposure_lasts([group("Eye of Winter", "Cold Exposure", freeze_buildup_per_use=.02),
+                                   group("Comet", index=1, freeze_buildup_per_use=200.0)]), "the linked skill has to Freeze"
+
+
+def test_exposure_of_a_skill_that_never_meets_the_boss_pays_nothing(gd, monkeypatch):
+    monkeypatch.setattr("poe2_engine.boss_states.allowed", lambda *_: True)
+    wall = group("Flame Wall", "Fire Exposure", ignite_chance=60.0)
+    assert exposed(earned(gd, "Arc", stats(**EXPOSABLE), wall)[0])
+    assert not exposed(earned(gd, "Arc", stats(**EXPOSABLE), replace(wall, label="Clear (Flame Wall)"))[0])
+    assert not exposed(earned(gd, "Arc", stats(**EXPOSABLE), replace(wall, is_herald=True))[0])
+    cfg, _ = witness_earned_config({}, gd.find_gem("Arc"), [], [], stats(**EXPOSABLE), group_witnesses=[wall],
+                                   one_button=True, game_data=gd)
+    assert not exposed(cfg), "one button never casts the wall"
+
+
+def test_the_search_gives_an_unproven_exposure_support_no_credit(gd):
+    flags = stats(**EXPOSABLE)
+    config = lambda **more: infer_earned_config({}, gd.find_gem("Arc"), [], eval_stats=flags, **more)
+    linked = [{"gems": [{"name": "Skeletal Frost Mage"}, {"name": "Cold Exposure"}]}]
+    assert exposed(config())
+    assert not exposed(config(utility_groups=linked)), "a trial of a partner has no witnesses"
+    assert not exposed(config(supports=["Lightning Exposure"]))
+
+
+def test_exposure_in_the_presence_needs_the_boss_inside(gd):
+    distance = lambda skill, *notables, base=None, **values: witness_earned_config(
+        base or {}, gd.find_gem(skill), [], [], stats(allocatedAscNotables=[*notables], **values), group_witnesses=[],
+        game_data=gd)[0].get("enemyDistance")
+    season = "Turning of the Seasons"
+    assert distance("Rapid Shot") == 35
+    assert distance("Rapid Shot", season) == distance("Skeletal Storm Mage", season) == 41, "the Presence ends at 40"
+    assert distance("Rapid Shot", season, presenceRadius=47.0) == 48, "a larger Presence brings nothing back"
+    assert distance("Maul", season) == distance("Maul") == 10, "a melee skill keeps the boss inside"
+    assert distance("Rapid Shot", base={"enemyDistance": 48}) == 35, "nothing stays after the notable is gone"
+    searched = infer_earned_config({}, gd.find_gem("Rapid Shot"), [], eval_stats=stats(
+        allocatedAscNotables=[season], presenceRadius=47.0))
+    assert searched["enemyDistance"] == 48, "the search stands where the final price does"
+
+
+def test_path_of_building_reports_the_presence_and_pays_the_exposure_only_inside():
+    """40% more area makes the Presence larger than the 41 tenths that would do without it."""
+    larger = {"slot": "Amulet", "raw": "Rarity: RARE\nTest Charm\nStellar Amulet\n--------\nImplicits: 0\n"
+                                       "40% increased Presence Area of Effect\n"}
+    worker = PoBWorker()
+
+    def price(distance, *items):
+        result = worker.evaluate_spec(dict(
+            classId=11, ascendancyId=2, level=90, nodes=[28022, 62523], items=[*items], mainSocketGroup=1,
+            config={"enemyIsBoss": "Pinnacle", "enemyDistance": distance},
+            skills=[{"gems": [{"name": "Arc", "level": 20, "quality": 0}], "includeInFullDPS": True}]))
+        assert result.ok, result.error
+        return result.stats
+    try:
+        plain, large = price(41), price(41, larger)
+        assert plain.presence_radius == 40 and large.presence_radius == 47
+        assert large.effective_dps > 1.1 * plain.effective_dps, "41 is inside the larger Presence"
+        assert price(48, larger).effective_dps == pytest.approx(plain.effective_dps, rel=.01)
+    finally:
+        worker.close()
+
+
+def test_exposing_cry_has_to_be_ready_before_its_five_seconds_end():
+    cry = lambda **values: group("Seismic Cry", "Exposing Cry", **{
+        **dict(warcry_cast_time=.8, average_damage=70.0, cooldown=6.0), **values})
+    assert exposure_lasts([cry()]), "5 of 6.8 seconds"
+    assert not exposure_lasts([cry(cooldown=8.0)]), "5 of 8.8 seconds"
+    assert not exposure_lasts([cry(average_damage=0.0)]), "it Exposes on Hit"
+    assert not exposure_lasts([cry(cooldown=0.0)]), "nobody knows how often it is shouted"
+    assert exposure_lasts([cry(), group("Flame Wall", "Fire Exposure")]), "a source of its own next to the open rule"
 
 
 def test_tailwind_grows_between_hits(gd):

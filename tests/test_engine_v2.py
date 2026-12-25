@@ -136,11 +136,11 @@ def test_pob2_native_discovery_fragmentation_rounds_and_leveling_roadmap() -> No
         w.evaluate_spec(base_spec)
         gear, _ = optimize_weapon_base_pob(w, gd, gear, tier.character_level)
 
-        # 4. Universal partner support discovery finds Cold Exposure and/or Breachlord's Rift on Permafrost Bolts
+        # 4. The partner is there to Freeze. Its search leaves out Cold Exposure while exposure_support_ailment is unproven.
         p_sups, u_groups, ev_p = optimize_partner_supports(
             w, gd, cls, asc, fg, sups, sp_gems, gear, [cls.start_node_id], {}, tier, cpair, cfg, u_groups,
         )
-        assert ("Cold Exposure" in p_sups) or ("Breachlord's Rift" in p_sups)
+        assert "Freeze" in p_sups and "Cold Exposure" not in p_sups
 
         # 5. PoE2 1.0 Version: Current formatting on The Pandemonius + live penetration isolation on Leopold's Applause.
         pand = next((u for u in gd.uniques if u.get("name") == "The Pandemonius"), None)
