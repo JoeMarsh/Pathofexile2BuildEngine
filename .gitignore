@@ -23,3 +23,17 @@ src/poe2_engine/_sim_kernel.dylib
 src/poe2_engine/_sim_kernel.obj
 src/poe2_engine/_sim_kernel.exp
 src/poe2_engine/_sim_kernel.lib
+src/poe2_engine/poe2_accel.dll
+src/poe2_engine/poe2_accel.so
+src/poe2_engine/poe2_accel.dylib
+src/poe2_engine/poe2_accel.exp
+src/poe2_engine/poe2_accel.lib
+src/poe2_engine/poe2_accel.pdb
+native/poe2_accel/target/
+native/poe2_accel/**/*.dll
+native/poe2_accel/**/*.so
+native/poe2_accel/**/*.dylib
+native/poe2_accel/**/*.lib
+native/poe2_accel/**/*.exp
+native/poe2_accel/**/*.pdb
+
