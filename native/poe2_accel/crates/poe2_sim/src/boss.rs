@@ -413,7 +413,6 @@ pub fn boss_trial_loop(
     let pool = p.pool;
     let mom_frac = p.mom_frac;
     let chaos_es_mult = p.chaos_es_mult;
-    const ALCHEMISTS_BOON_CHARGES: f64 = 40.0 / 60.0;
 
     let mut uclock = UseClockState {
         rate: p.use_rate,
@@ -662,17 +661,12 @@ pub fn boss_trial_loop(
                 }
             }
 
-            if p.has_alchemist_boon != 0 || p.lf_regen != 0.0 || p.mf_regen != 0.0 {
-                let charge_gain = if p.has_alchemist_boon != 0 {
-                    ALCHEMISTS_BOON_CHARGES * dt
-                } else {
-                    0.0
-                };
+            if p.lf_regen != 0.0 || p.mf_regen != 0.0 {
                 if p.no_life_flask_recovery == 0 {
-                    let nc = life_flask_charges + p.lf_gain * charge_gain + p.lf_regen * dt;
+                    let nc = life_flask_charges + p.lf_regen * dt;
                     life_flask_charges = if p.lf_capacity < nc { p.lf_capacity } else { nc };
                 }
-                let nmc = mana_flask_charges + p.mf_gain * charge_gain + p.mf_regen * dt;
+                let nmc = mana_flask_charges + p.mf_regen * dt;
                 mana_flask_charges = if p.mf_capacity < nmc { p.mf_capacity } else { nmc };
             }
 

@@ -243,6 +243,8 @@ class BuildStats:
     clip_bonus: float = 0.0  # damage from bolts reloaded lately, at steady fire
     clip_parts: list[list[float]] = field(default_factory=list)  # seconds a reloaded bolt counts, percent more per bolt
     blink_cooldown: float = 0.0
+    blink_cast_time: float = 0.0
+    blink_travel_distance: float = 0.0
     vampiric_support_interval: float = 0.0
     maximum_rage: float = 30.0
     current_rage: float = 0.0
@@ -605,6 +607,8 @@ class BuildStats:
             clip_bonus=max(0.0, float((d.get("clipBonus") or [0.0])[0] or 0.0)),
             clip_parts=[[float(s), float(p)] for s, p in (d.get("clipBonus") or [0, []])[1] or ()],
             blink_cooldown=max(0.0, float(d.get("blinkCooldown", 0.0) or 0.0)),
+            blink_cast_time=max(0.0, float(d.get("blinkCastTime", 0.0) or 0.0)),
+            blink_travel_distance=max(0.0, float(d.get("blinkTravelDistance", 0.0) or 0.0)),
             vampiric_support_interval=max(0.0, float(d.get("vampiricSupportInterval") or 0)),
             maximum_rage=max(0.0, float(d.get("maximumRage", 30.0) or 0)),
             current_rage=max(0.0, float(d.get("currentRage", 0) or 0)),
@@ -681,6 +685,7 @@ class GroupWitness:
     label: str
     gem_name: str
     gem_id: str = ""
+    granted_effect_id: str = ""
     gems: list[str] = field(default_factory=list)
     own_dps: float = 0.0
     average_damage: float = 0.0
@@ -854,6 +859,7 @@ class GroupWitness:
             minion_area_radius=max(0.0, float(d.get("minionAreaRadius") or 0)),
             nested_hazards=[cls.from_dict(w) for w in d.get("nestedHazards") or () if isinstance(w, dict)],
             gem_id=str(d.get("gemId", "") or ""),
+            granted_effect_id=str(d.get("grantedEffectId", "") or ""),
             gems=[str(x) for x in (d.get("gems") or [])],
             included_in_full_dps=bool(d.get("includedInFullDPS", False)),
             weapon_set=max(0, int(d.get("weaponSet") or 0)),

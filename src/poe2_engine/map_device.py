@@ -71,6 +71,17 @@ def _label(row):
     return name
 
 
+def _scale_tablet_value(value: int | float, scale: float) -> int:
+    """Scale a Tablet explicit modifier value under PoE2 1.0.1 City reduced-effect rounding.
+
+    Patch 1.0.1: "x% reduced Effect of Tablet Explicit Modifiers stats now round up."
+    """
+    if scale == 1 or value == 0:
+        return int(value)
+    rounded = math.ceil(abs(value) * scale - 1e-12)
+    return -rounded if value < 0 else rounded
+
+
 def _resolve(rows, tablets, scale):
     # Resolve the same inputs for the simulator and the browser. Never count
     # item rarity, currency or XP as increased damage.
@@ -80,7 +91,7 @@ def _resolve(rows, tablets, scale):
         v.update(row["stats"])
     for tab in tablets:
         for row in tab["mods"]:
-            v[row["id"]] += math.trunc(next(iter(row["stats"].values())) * scale)
+            v[row["id"]] += _scale_tablet_value(next(iter(row["stats"].values())), scale)
     pct = lambda k: v[k] / 100
     return dict(
         pack=(1 + pct("map_pack_size_+%_final_from_map")) * (1 + pct("TowerPackSizeIncrease1")),
@@ -134,8 +145,11 @@ def generate_map(preset="juiced", seed=0, city=False, tablet_types=None):
     scale = .75 if city else 1
     bonus = []
     for tab in tabs:
-        if any(m["id"] == "TowerMapAdditionalModifier" for m in tab["mods"]) and scale == 1:
-            bonus += _roll(rng, "T15", rng.choice(((1, 0), (0, 1))), exclude=[r["id"] for r in rows + bonus])
+        for m in tab["mods"]:
+            if m["id"] == "TowerMapAdditionalModifier":
+                extra_mods = _scale_tablet_value(next(iter(m["stats"].values())), scale)
+                for _ in range(max(0, extra_mods)):
+                    bonus += _roll(rng, "T15", rng.choice(((1, 0), (0, 1))), exclude=[r["id"] for r in rows + bonus])
     e = _resolve(rows + bonus, tabs, scale)
     atlas = ["Divine Power", "Environment of the Exceptional"] if heavy else []
     if city:

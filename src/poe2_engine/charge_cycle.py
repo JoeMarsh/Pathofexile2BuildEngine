@@ -54,15 +54,83 @@ def charged_gain(main):
         main and main.charged_part_damage > main.average_damage > 0) else 1.
 
 
-def found_charge_gain(main, uses_per_second, seconds_between_freezes):
+_RIVAL_FRENZY_CONSUMERS: frozenset[str] = frozenset({
+    "ferocity",
+    "tumult",
+    "charge regulation",
+    "barrage",
+})
+
+
+def has_rival_frenzy_consumer(
+    main,
+    *,
+    stats=None,
+    supports=(),
+    groups=None,
+    game_data=None,
+) -> bool:
+    """Return True if another support, buff, or active group competes for Combat Frenzy's Frenzy Charges."""
+    main_name = str(getattr(main, "gem_name", "") or "").strip().lower()
+    main_idx = getattr(main, "index", 1)
+    for g in getattr(main, "gems", None) or ():
+        gl = str(g or "").strip().lower()
+        if gl and gl != main_name and gl in _RIVAL_FRENZY_CONSUMERS:
+            return True
+    for s in supports or ():
+        sname = (s if isinstance(s, str) else getattr(s, "name", "")) or ""
+        if sname.strip().lower() in _RIVAL_FRENZY_CONSUMERS:
+            return True
+        if game_data is not None:
+            gobj = game_data.gems_by_name.get(sname) if isinstance(s, str) else s
+            if gobj is not None and game_data.gem_has_skill_type(gobj, "SkillConsumesFrenzyChargesOnUse"):
+                return True
+    if stats is not None:
+        for b in getattr(stats, "active_buffs", None) or ():
+            if str(b or "").strip().lower() in _RIVAL_FRENZY_CONSUMERS:
+                return True
+    for grp in groups or ():
+        if getattr(grp, "index", None) == main_idx:
+            continue
+        if getattr(grp, "enabled", True) is False:
+            continue
+        gname = str(getattr(grp, "gem_name", "") or "").strip().lower()
+        if gname in _RIVAL_FRENZY_CONSUMERS:
+            return True
+        for gg in getattr(grp, "gems", None) or ():
+            if str(gg or "").strip().lower() in _RIVAL_FRENZY_CONSUMERS:
+                return True
+        if game_data is not None and gname:
+            gobj = game_data.gems_by_name.get(getattr(grp, "gem_name", ""))
+            if gobj is not None and game_data.gem_has_skill_type(gobj, "SkillConsumesFrenzyChargesOnUse"):
+                return True
+    return False
+
+
+def found_charge_gain(
+    main,
+    uses_per_second,
+    seconds_between_freezes,
+    *,
+    stats=None,
+    supports=(),
+    groups=None,
+    game_data=None,
+):
     """Factor on the damage of a skill that takes a Frenzy Charge whenever Combat Frenzy has granted one.
 
     A Freeze grants one charge, at most one per cooldown. The use that takes it is paid its stronger part in place of
     the plain one. Electrocute and Pin grant charges as well, but their rate on a boss is not known.
+    Returns 1.0 when Resonance redirects Frenzy Charges into Power Charges, or when a rival consumer
+    (Ferocity, Tumult, Charge Regulation, Barrage) competes for the same Frenzy pool.
     """
     from .official_credit import allowed
 
     if not main or main.frenzy_cooldown <= 0 or uses_per_second <= 0:
+        return 1.
+    if stats is not None and getattr(stats, "resonance_keystone", False):
+        return 1.
+    if has_rival_frenzy_consumer(main, stats=stats, supports=supports, groups=groups, game_data=game_data):
         return 1.
     share = min(1., 1 / (max(main.frenzy_cooldown, seconds_between_freezes) * uses_per_second))
     gain = 1 + share * (charged_gain(main) - 1)

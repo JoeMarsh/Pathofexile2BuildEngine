@@ -409,7 +409,7 @@ def test_boss_sim_separates_evasive_mobility_from_offensive_melee_travel():
 
     gd = _load_gd()
     st = _base_stats(speed=1.35, move_speed_mod=1.20)
-    st_blink = replace(st, active_buffs=["Blink"])
+    st_blink = replace(st, active_buffs=["Blink"], blink_cooldown=3.5)
 
     stampede = gd.find_gem("Stampede")
     shield_charge = gd.find_gem("Shield Charge")

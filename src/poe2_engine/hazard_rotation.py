@@ -7,6 +7,7 @@ from math import floor
 from .pob_runtime import GroupWitness
 
 ARMING = 0.4  # Seconds from landing to armed, client constant TrapBaseArmingTimeMs.
+DEFAULT_REARM_TIME = 0.75  # Conservative non-zero fallback rearm delay when PoB has no TrapRearmTime override (0.70-0.75s on 1.0 film OlPTnWOs61w).
 IN_TURN = "several_traps_in_turn"
 WAIT = 1.0  # Seconds until a boss sets off a trap, with the arming. Films show 0.45 to 1.6.
 THROWS = 0.9  # Throws per second of all trap skills together, from the slowest of three filmed players.
@@ -29,25 +30,44 @@ def _listed(w: GroupWitness) -> float:
     return max(_rate(w), w.speed) if w.trap_batch > 1 else _rate(w)
 
 
+def _rearm_time(w: GroupWitness) -> float:
+    """Rearm delay in seconds. Supplies conservative DEFAULT_REARM_TIME when rearm chance > 0 without override."""
+    if w.hazard_rearm_time > 0:
+        return float(w.hazard_rearm_time)
+    return DEFAULT_REARM_TIME if w.hazard_rearm_chance > 0 else 0.0
+
+
+def _rearm_boss_decay(rearm_time: float) -> float:
+    """Moving-boss decay for delayed rearms (e.g., Heavy Trap's 4.0s rearm override decays as WAIT / rearm_time)."""
+    if rearm_time <= WAIT:
+        return 1.0
+    return WAIT / rearm_time
+
+
 def _events(w, throws, pack, room=None):
-    # Use the same one-second pack contact window as moving attacks. When
-    # PoB has no interval, keep its activation estimate. Sustained encounters
-    # keep the steady-state rate since successive throws can overlap.
+    # Use the same one-second pack contact window as moving attacks. Supply
+    # DEFAULT_REARM_TIME when PoB reports no override so pack and trap-limit caps still apply.
+    # Sustained encounters keep the steady-state rate since successive throws can overlap.
     repeats = w.hazard_rearm_chance / 100
-    if pack and w.hazard_rearm_time > 0:
-        repeats = min(repeats, floor(1.0 / w.hazard_rearm_time))
-    elif room is not None and throws > 0 and w.hazard_rearm_time > 0:
+    rearm_time = _rearm_time(w)
+    if pack and rearm_time > 0:
+        repeats = min(repeats, floor(1.0 / rearm_time))
+    elif room is not None and throws > 0 and rearm_time > 0:
         # A trap above the limit removes the oldest one, which still waits to rearm.
-        repeats = min(repeats, max(0.0, (room / throws - ARMING) / w.hazard_rearm_time))
+        repeats = min(repeats, max(0.0, (room / throws - ARMING) / rearm_time))
     return throws * (1 + repeats)
 
 
 def boss_share(gd, w):
-    """Share of the throws that hit a lone boss. Traps miss it when it walks on, other hazards are not counted."""
+    """Share of throws/hazards that hit a lone boss. Stationary traps and ground hazards miss when a boss moves."""
     from .official_credit import cautious_rate
 
-    skill = gd.gems_by_name.get(w.gem_name)
-    return cautious_rate(IN_TURN) if skill and {"trap", "hazard"} <= set(skill.tags) else 1.0
+    skill = gd.gems_by_name.get(w.gem_name) if gd is not None else None
+    if skill and "hazard" in set(skill.tags):
+        return cautious_rate(IN_TURN)
+    if str(getattr(w, "gem_name", "") or "").strip().lower() in ("spearfield", "bonespear field"):
+        return cautious_rate(IN_TURN)
+    return 1.0
 
 
 def missed_burns(gd, main, witnesses, effective_dps):
@@ -86,8 +106,12 @@ def pack_hazard_stats(st, main, pack=True, share=1.0):
 
     Of the traps of one throw, which land far apart, only those count that hit the same enemy. `share` of them hit.
     """
-    return _without(st, main, _events(main, _listed(main), False) - share * traps_on_boss(main) * _events(
-        main, _rate(main), pack, _room(main)))
+    base_rate = _rate(main)
+    total_ev = _events(main, base_rate, pack, _room(main))
+    if not pack:
+        rearm_decay = _rearm_boss_decay(_rearm_time(main))
+        total_ev = base_rate + (total_ev - base_rate) * rearm_decay
+    return _without(st, main, _events(main, _listed(main), False) - share * traps_on_boss(main) * total_ev)
 
 
 def _room(main):
@@ -189,12 +213,13 @@ def traps_in_turn(gd, main, ev, one_button):
     # Above the limit the oldest trap goes, no matter which skill threw it, and it still waits to rearm. Every trap of
     # a throw takes a place, whether it can hit the boss or not.
     lying = [(w, n * max(1, w.trap_batch)) for w, n in ((main, _rate(main)), *plan)]
-    waiting = sum((_events(w, n, False) - n) * w.hazard_rearm_time for w, n in lying)
+    waiting = sum((_events(w, n, False) - n) * _rearm_time(w) for w, n in lying)
     room = main.trap_limit - WAIT * sum(n for _, n in lying)
     kept = min(1.0, max(0.0, room / waiting)) if main.trap_limit and waiting > 0 else 1.0
     repeats = _events(main, _rate(main), False) - _rate(main)
+    rearm_decay = _rearm_boss_decay(_rearm_time(main))
     share = cautious_rate(IN_TURN)
-    hits = share * traps_on_boss(main) * (_rate(main) + repeats * kept)
+    hits = share * traps_on_boss(main) * (_rate(main) + repeats * kept * rearm_decay)
     return (_without(st, main, _events(main, _listed(main), False) - hits), plan,
             [(main, hits), *((w, n * share * traps_on_boss(w)) for w, n in plan)])
 
@@ -245,9 +270,15 @@ def paid_hazards(gd, main, grant, ev, evaluate, one_button, *, pack=False):
     # Throwing a second trap is the claim of several_traps_in_turn, on a lone boss. Without that rule, and on a pack,
     # only the main trap is thrown: the others deal no damage, fire no darts and leave no Impales.
     share = 1.0 if pack else boss_share(gd, main)
+    if pack:
+        main_ev = _events(main, _rate(main), True, _room(main))
+    else:
+        base_rate = _rate(main)
+        raw_ev = _events(main, base_rate, False, _room(main))
+        main_ev = base_rate + (raw_ev - base_rate) * _rearm_boss_decay(_rearm_time(main))
     st, actions, events = (None if pack else traps_in_turn(gd, main, ev, one_button)) or (
         pack_hazard_stats(ev.stats, main, pack, share), [],
-        [(main, share * traps_on_boss(main) * _events(main, _rate(main), pack, _room(main)))])
+        [(main, share * traps_on_boss(main) * main_ev)])
     # Whether a rearmed hazard fires the triggered skill again is a claim of its own.
     rearmed = allowed("dart_traps_on_hazards", "rearm", actor=grant.gem_name, action=main.gem_name,
                       source="hazard_rotation")

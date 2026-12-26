@@ -90,7 +90,8 @@ def test_short_pack_omits_late_rearms_from_hits_and_trigger_supply_only():
     # 235 from hits, plus 10 from another source that cannot be scaled by rearms.
     st = BuildStats.from_dict({"speed": 1, "totalDPS": 235, "effectiveDPS": 245, "manaCost": 5})
     ev = SimpleNamespace(ok=True, active_weapon_set=1, group_witnesses=[main, proc], stats=st)
-    assert pack_hazard_stats(st, replace(main, hazard_rearm_time=0)) is st
+    # When hazard_rearm_time == 0 with rearm chance > 0, DEFAULT_REARM_TIME (0.75s) caps pack repeats to floor(1/0.75)=1.
+    assert pack_hazard_stats(st, replace(main, hazard_rearm_time=0)).effective_dps == pytest.approx(210)
     assert pack_hazard_stats(st, replace(main, hazard_rearm_time=0.8)).effective_dps == pytest.approx(210)
     assert pack_hazard_stats(st, main).effective_dps == pytest.approx(110)
 
@@ -108,10 +109,13 @@ def test_short_pack_omits_late_rearms_from_hits_and_trigger_supply_only():
 def test_the_limit_removes_the_oldest_trap_of_the_main_skill(monkeypatch):
     main = hazard("main", speed=2, action_rate=4, average_damage=100, hazard_rearm_chance=100, hazard_rearm_time=4)
     st = BuildStats.from_dict({"speed": 2, "totalDPS": 400, "effectiveDPS": 410})
-    # Two throws a second lie 2 x (0.4 + 4) = 8.8 traps. Five leave 4.2 / 8 of the repeats.
-    assert pack_hazard_stats(st, replace(main, trap_limit=5), False).effective_dps == pytest.approx(410 - 200 * (1 - 4.2 / 8))
-    assert pack_hazard_stats(st, replace(main, trap_limit=9), False) is st
-    assert pack_hazard_stats(st, main, False) is st, "control: no known limit"
+    # Two throws a second lie 2 x (0.4 + 4) = 8.8 traps. Five leave 4.2 / 8 of the repeats,
+    # and Heavy Trap's 4.0s rearm delay decays moving-boss contact by WAIT / 4.0 = 0.25.
+    assert pack_hazard_stats(st, replace(main, trap_limit=5), False).effective_dps == pytest.approx(
+        410 - 200 * (1 - 0.25 * 4.2 / 8))
+    assert pack_hazard_stats(st, replace(main, trap_limit=9), False).effective_dps == pytest.approx(
+        410 - 200 * (1 - 0.25))
+    assert pack_hazard_stats(st, main, False).effective_dps == pytest.approx(410 - 200 * (1 - 0.25))
     other = hazard("d", speed=1, cooldown=1, action_rate=4, average_damage=10, hazard_rearm_chance=100, hazard_rearm_time=4)
     gd = SimpleNamespace(gems_by_name={"d": SimpleNamespace(tags={"trap", "hazard"})})
     proc, seen = hazard("dart", own_dps=1, trigger_rate=1), []
@@ -121,7 +125,7 @@ def test_the_limit_removes_the_oldest_trap_of_the_main_skill(monkeypatch):
             replace(main, trap_limit=limit), other, proc])
         paid_hazards(gd, ev.group_witnesses[0], proc, ev, lambda c, a: seen.append(c["hazardTriggersPerSecond"]) or ev, False)
     # The second trap is not thrown: its rule asks for a Trap weapon and leaves it no time beside two throws a second.
-    assert seen == pytest.approx([2 + 4.2 / 4, 4, 4])
+    assert seen == pytest.approx([2 + 0.25 * 4.2 / 4, 2 + 0.25 * 2, 2 + 0.25 * 2])
 
 
 def test_preview_knows_the_trap_limit():
@@ -195,5 +199,6 @@ def test_rearmed_hazards_need_their_own_part_to_feed_the_triggered_skill(monkeyp
         monkeypatch.setattr("poe2_engine.official_credit.allowed",
                             lambda rule, part, supported=supported, **_: part in supported)
         stats, _ = paid_hazards(SimpleNamespace(gems_by_name={}), main, proc, ev, observe, True)
-        assert stats.effective_dps == pytest.approx(215)
-    assert seen == [2, 1]
+        # Heavy Trap 4.0s rearm decays moving-boss rearm hit rate by WAIT / 4.0 = 0.25 (100 + 25 + 15 = 140).
+        assert stats.effective_dps == pytest.approx(140)
+    assert seen == pytest.approx([1.25, 1.0])

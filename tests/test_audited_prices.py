@@ -411,7 +411,7 @@ def test_a_buried_blade_is_not_paid_on_every_use(worker, gd, monkeypatch):
     """It erupts where a fissure ends and can miss a lone boss. Its rule pays the share that films show, none for Earthrend."""
     from poe2_engine import official_credit
     sword = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Sword\nCorroded Longsword\nImplicits: 0\nAdds 50 to 90 Physical Damage"}
-    for name, part, share in (("Earthrend", "earthrend", 0.), ("Blade Plunge", "blade_plunge", .3)):
+    for name, part, share in (("Earthrend", "earthrend", 0.), ("Blade Plunge", "blade_plunge", .277)):
         ev = price(worker, group(name), items=[sword])
         main = next(g for g in worker.witness_groups() if g.index == 1)
         assert any(i["name"] == "Buried Blade" for i in worker.skill_instances()), name
@@ -1504,8 +1504,8 @@ def test_the_first_slam_of_rolling_slam_waits_for_its_rule(gd, monkeypatch):
     assert [(d.rule_id, d.allowed) for d in asked if d.rule_id == "own_parts_at_once"] == [("own_parts_at_once", False)]
     monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "own_parts_at_once")
     both = pay()
-    assert both.realized_paid_dps == pytest.approx(1.5 * one.realized_paid_dps)
-    assert both.duty_cycle_mult == pytest.approx(1.5 * one.duty_cycle_mult, abs=1e-4)
+    assert both.realized_paid_dps == pytest.approx(1.214 * one.realized_paid_dps)
+    assert both.duty_cycle_mult == pytest.approx(1.214 * one.duty_cycle_mult, abs=1e-4)
     assert pay(g=replace(main, stat_set=2)).realized_paid_dps == one.realized_paid_dps, "only next to the second slam"
     assert pay(replace(st, ignite_dps=1e6)).realized_paid_dps == one.realized_paid_dps, "two slams leave one Ignite"
     comet = GroupWitness(index=1, label="Main", gem_name="Comet", speed=2., stat_set=3)
@@ -1519,7 +1519,7 @@ def test_the_series_of_tempest_flurry_waits_for_its_rule(gd, monkeypatch):
     one = pay()
     assert one <= stats().effective_dps
     monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "own_parts_at_once")
-    assert pay() == pytest.approx(1.54 * one) and pay(replace(main, stat_set=2)) == one
+    assert pay() == pytest.approx(1.25 * one) and pay(replace(main, stat_set=2)) == one
 
 
 def test_the_final_spike_of_glacial_cascade_waits_for_its_rule(gd, monkeypatch):
@@ -1552,9 +1552,9 @@ def test_the_other_hits_of_a_use_reach_the_fight_and_the_score(gd, monkeypatch):
         ev, gem, boss_runs=4, map_runs=1, seed=5, combo_rotation_mult=share, tier_name="league_start").pinnacle_boss
     score = lambda share: score_evaluation(ev, BUDGET_TIERS["league_start"], gem, 50., combo_rotation_mult=share).bosser
     shown, one = score(1.), fight(1.).avg_ttk_seconds
-    assert score(1.54) == shown and fight(1.54).avg_ttk_seconds == one, "closed, nothing changes"
+    assert score(1.25) == shown and fight(1.25).avg_ttk_seconds == one, "closed, nothing changes"
     monkeypatch.setattr(official_credit, "allowed", lambda rule, *_, **__: rule == "own_parts_at_once")
-    assert score(1.) == shown < score(1.54) and fight(1.54).avg_ttk_seconds < .8 * one
+    assert score(1.) == shown < score(1.25) and fight(1.25).avg_ttk_seconds < .88 * one
 
 
 def test_the_slam_of_stampede_comes_once_per_charge(gd, monkeypatch):

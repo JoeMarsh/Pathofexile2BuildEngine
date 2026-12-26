@@ -201,7 +201,8 @@ def _run_boss_native_mirror(
     if stats.burn is None and min(stats.first_ailment_dps, stats.ailment_seconds) > 0 and stats.speed > 0.05:
         ailments = max(0.0, min(stats.ailment_dps, stats.total_dot_dps, stats.effective_dps))
     working = replace(stats, total_dot_dps=stats.total_dot_dps - ailments) if ailments else stats
-    has_blink = "blink" in {str(b).lower() for b in (stats.active_buffs or ())}
+    blink_cd = max(0.0, float(getattr(stats, "blink_cooldown", 0.0) or 0.0))
+    has_blink = ("blink" in {str(b).lower() for b in (stats.active_buffs or ())}) and blink_cd > 0.0
     slam_dodge_p, dodge_pause_s = sim._build_telegraph_dodge_profile(
         working, main_gem,
         execution_profile=execution_profile, geometry=main_geometry, partner_geometry=partner_geometry,
@@ -351,7 +352,7 @@ def _run_boss_native_mirror(
         kite_avoid_p=kite_avoid_p,
         slam_dodge_p=slam_dodge_p,
         dodge_pause_s=dodge_pause_s,
-        blink_cooldown=stats.blink_cooldown or sim.BLINK_COOLDOWN,
+        blink_cooldown=blink_cd,
         boss_interval_mult=boss_interval_mult,
         enfeeble_boss_dmg_mult=enfeeble_boss_dmg_mult,
         arena_dot_eff_ps=arena_dot_eff_ps,
@@ -505,7 +506,7 @@ def _run_map_native_mirror(
     conv = _convalescence_probe
     if conv is not None and not conv.available(stats):
         conv = None
-    has_blink = "blink" in buffs_low
+    has_blink = ("blink" in buffs_low) and float(getattr(stats, "blink_cooldown", 0.0) or 0.0) > 0.0
     has_time_of_need = "time of need" in buffs_low
 
     gc = sim._constants()
@@ -543,11 +544,14 @@ def _run_map_native_mirror(
     move_mps = max(2.0, base_move_speed * max(0.6, stats.move_speed_mod))
     p_name_low = pack_gem.name.strip().lower() if pack_gem is not None else ""
     from poe2_engine.official_credit import allowed
-    is_flicker_teleporter = p_name_low in ("flicker strike", "eviscerate") and allowed("teleport_strike_map_travel", "travel")
-    if pack_gem and ("travel" in pack_gem.tags or is_flicker_teleporter):
+    is_teleport_strike = p_name_low in ("flicker strike", "eviscerate")
+    teleport_travel_credited = is_teleport_strike and allowed("teleport_strike_map_travel", "travel")
+    if pack_gem and "travel" in pack_gem.tags:
         move_mps *= 1.12
-    if has_blink and sim._blink_credit("map_move_speed", 1.22):
-        move_mps *= 1.22
+    if has_blink:
+        _blink_mult = sim._blink_map_move_speed_mult(stats, base_move_speed=base_move_speed)
+        if _blink_mult > 1.0 and sim._blink_credit("map_move_speed", _blink_mult):
+            move_mps *= _blink_mult
 
     ptags_move = set(pack_gem.tags) if pack_gem is not None else set()
     is_ranged_clear = bool(ptags_move & {"projectile", "chaining", "minion", "totem"}) or (
@@ -555,10 +559,12 @@ def _run_map_native_mirror(
     )
     is_pure_melee = (
         "melee" in ptags_move and not (ptags_move & {"projectile", "travel", "slam"})
-        and "area" not in ptags_move and not is_flicker_teleporter
+        and "area" not in ptags_move and not teleport_travel_credited
     )
-    if is_ranged_clear or is_flicker_teleporter:
-        engage_dist_mult = 0.78 if (coverage >= 7.5 or is_flicker_teleporter) else 0.85
+    if is_teleport_strike:
+        engage_dist_mult = (0.92 if p_name_low == "eviscerate" else 0.85) if teleport_travel_credited else 1.04
+    elif is_ranged_clear:
+        engage_dist_mult = 0.78 if coverage >= 7.5 else 0.85
     elif is_pure_melee:
         engage_dist_mult = 1.04
     else:

@@ -285,6 +285,7 @@ def test_playstyles_and_map_clear_physics(tmp_path: Path, game_data) -> None:
         "life": 3500.0, "energyShield": 1000.0, "totalEHP": 35_000.0,
         "physMaxHit": 9000.0, "minEleMaxHit": 28_000.0, "moveSpeedMod": 1.30, "speed": 2.5,
         "projectileCount": 5.0, "chainCount": 2.0, "activeBuffs": ["Herald of Ice", "Blink"],
+        "blinkCooldown": 2.33, "blinkCastTime": 0.45,
     })
     rep_melee = simulate_map_run(bare_st, main_gem=melee, runs=4, seed=7)
     rep_bare = simulate_map_run(bare_st, main_gem=la, runs=4, seed=7)
@@ -298,8 +299,8 @@ def test_playstyles_and_map_clear_physics(tmp_path: Path, game_data) -> None:
         rep_zoom = simulate_map_run(zoom_st, main_gem=la, runs=4, seed=7)
     assert rep_bare.maps_per_hour > rep_melee.maps_per_hour
     assert rep_zoom.coverage_factor > rep_bare.coverage_factor
-    assert rep_zoom.maps_per_hour > rep_bare.maps_per_hour + 4.0
-    assert rep_zoom.map_score > rep_bare.map_score + 4.0
+    assert rep_zoom.maps_per_hour > rep_bare.maps_per_hour + 3.0
+    assert rep_zoom.map_score > rep_bare.map_score + 3.0
     assert rep_zoom.maps_per_hour > 25.0  # Uncapped past old 25 maps/hr ceiling!
 
     # 3. Softcore 1-portal forgiveness vs Hardcore strict death penalty in full sim suite

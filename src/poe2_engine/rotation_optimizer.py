@@ -775,16 +775,16 @@ def overlap_gain(stats: BuildStats, overlap: float) -> float:
 
 
 # Hits of the same use on the same enemy next to the part that is paid: rule part, paid stat set, their base damage
-# relative to that part. The client keeps the first slam at half of the second on every level.
-# Tempest Flurry strikes 1, 1, 3 and 1 times in four uses. The last has 4.52 against 1.4 of base damage. The third and
-# fourth run at 65% and 55% of the speed.
-# The blade at the end of Earthrend's fissure deals 0.55 of the fissure. How often it hits is not known, the counted player
-# has two of them. Blade Plunge
-# sends its three fissures to three sides. Its blade deals 0.89 of the plunge and hit a boss of human size in 2 of 6 uses.
-# The final spike of Glacial Cascade has 3.74 against 1.25 of base damage and hit a lone boss next to the wave in 4 of 7
-# uses of patch 1.0, low end 0.23, with the player about 5 m away.
-PARTS_AT_ONCE = {"Rolling Slam": ("rolling_slam", 3, 0.5), "Tempest Flurry": ("tempest_flurry", 1, 0.54),
-                 "Earthrend": ("earthrend", 1, 0.0), "Blade Plunge": ("blade_plunge", 1, 0.3),
+# relative to that part.
+# Rolling Slam: client First/Second base ratio is 272/543 = 0.5009, but 1.0 film (3qHs9wkLvRk) landed both slams on
+# only 3 of 7 uses (and Heavy Stun dilutes First/Second to 0.3339), bounding experimental extra at 3/7 * 0.5009 = 0.214.
+# Tempest Flurry: theoretical uninterrupted 4-use sequence assumes unverified SS#419 inheritance and zero dodge/Bell
+# resets; conservatively bounded at 0.25 until a 1.0 lone-boss damage counter is filmed.
+# Earthrend: Buried Blade deals 78/94 = 0.830 of the fissure; share without Upheaval is unknown (0.0).
+# Blade Plunge: 1.0.1 Buried Blade / Plunge ratio is 78/94 = 0.830 (1/3 * 0.830 = 0.277; 2 of 6 uses in film).
+# Glacial Cascade: final spike has 3.74 against 1.25 of base damage and hit in 4 of 7 1.0 uses (low end 0.23).
+PARTS_AT_ONCE = {"Rolling Slam": ("rolling_slam", 3, 0.214), "Tempest Flurry": ("tempest_flurry", 1, 0.25),
+                 "Earthrend": ("earthrend", 1, 0.0), "Blade Plunge": ("blade_plunge", 1, 0.277),
                  "Glacial Cascade": ("glacial_cascade", 1, 0.7)}
 
 
@@ -846,8 +846,12 @@ def with_all_parts(stats: BuildStats, main_gem: GemInfo | None, group_witnesses,
     if main_gem is None or share <= 1.0:
         return stats, share
     own = next((g for g in group_witnesses or () if g.index == 1), None)
+    can_own_freeze = (not stats.cannot_freeze) and (
+        bool(own and own.freeze_buildup_per_use > 0) or float(getattr(stats, "freeze_chance", 0.0) or 0.0) > 0
+    )
     more = share if (discharge.blasts(main_gem.name, stats, group_witnesses)
-                     or frozen_snipe(main_gem, group_witnesses) or found_charge_gain(own, stats.speed, 0.0) > 1
+                     or frozen_snipe(main_gem, group_witnesses)
+                     or (can_own_freeze and found_charge_gain(own, stats.speed, 0.0, stats=stats, groups=group_witnesses) > 1)
                      or charged_gain(own) > 1 and independent_source(group_witnesses)) else min(
         share, parts_at_once(main_gem, stats, group_witnesses))
     return (replace(stats, effective_dps=stats.effective_dps * more), 1.0) if more > 1.0 else (stats, share)
@@ -1295,7 +1299,35 @@ def _paid_boss_cycle(
             priced = next((g.stat_set for g in group_witnesses or () if g.index == 1), 0)
             # The uninfused part is already the price of a cast without an Infusion.
             if m_prof.payoff_condition == "infusion" and priced == m_prof.best.stat_set:
-                fire_payoff = "fire" in (m_prof.best.stat_set_label or "").lower()
+                from poe2_engine.optimizer import consumed_infusion_elements
+
+                best_lbl = (m_prof.best.stat_set_label or "").lower()
+                fire_payoff = "fire" in best_lbl
+                needed_elems = {e for e in ("fire", "cold", "lightning") if e in best_lbl} or set(consumed_infusion_elements(main_gem))
+                has_ee = any(str(k or "").strip().lower() == "elemental equilibrium" for k in (stats.allocated_keystones or ()))
+                main_sup_low = {
+                    (s if isinstance(s, str) else str(getattr(s, "name", "") or "")).strip().lower()
+                    for s in (main_supports or ())
+                }
+                has_ele_focus = "elemental focus" in main_sup_low
+                other_active_w = [
+                    w for w in (group_witnesses or ())
+                    if w.index != 1 and str(w.gem_name or "").strip().lower() != "snap"
+                    and not (w.is_reservation or w.is_curse or w.is_mark)
+                ]
+                can_freeze_inf = (
+                    (not has_ele_focus and not stats.cannot_freeze and not (stats.cold_cannot_freeze and not stats.lightning_can_freeze)
+                     and float(getattr(stats, "freeze_chance", 0.0) or 0.0) > 0.0)
+                    or any(float(getattr(w, "freeze_buildup_per_use", 0.0) or 0.0) > 0.0 for w in other_active_w)
+                )
+                can_ignite_inf = (
+                    (not has_ele_focus and not stats.cannot_ignite and float(getattr(stats, "ignite_chance", 0.0) or 0.0) > 0.0)
+                    or any(float(getattr(w, "ignite_chance", 0.0) or 0.0) > 0.0 for w in other_active_w)
+                )
+                can_shock_inf = (
+                    (not has_ele_focus and not stats.cannot_shock and float(getattr(stats, "shock_chance", 0.0) or 0.0) > 0.0)
+                    or any(float(getattr(w, "shock_chance", 0.0) or 0.0) > 0.0 for w in other_active_w)
+                )
                 inf_supply_per_s = 0.0
                 inf_weave_dt = 0.0
                 supply_denied = False
@@ -1308,26 +1340,58 @@ def _paid_boss_cycle(
                     if fire_payoff:
                         # No verified pickup sequence on legacy snapshots.
                         continue
-                    if gwl in ("siphon elements", "orb of storms", "frost bomb", "snap") and not _credit(
+                    if gwl in ("siphon elements", "orb of storms", "frost bomb", "snap"):
+                        if not _credit(
                             "infusion_remnant_supply_rates", "supply_rate", actor=str(gw.gem_name),
-                            action=main_gem.name, amount=1.0, unit="remnants_per_s", source="rotation_optimizer"):
-                        # The per-skill remnant rates below are estimates keyed on a gem name. Until the
-                        # rule is verified an enabled supplier supplies nothing: every cast is uninfused.
-                        supply_denied = True
-                        continue
-                    if gwl == "siphon elements":
-                        ail_p = min(1.0, (max(0.0, stats.shock_chance) + max(0.0, stats.ignite_chance)) / 100.0)
-                        inf_supply_per_s += min(0.32, max(0.08, ail_p * max(0.35, stats.speed) * 0.22))
-                    elif not one_button:
-                        if gwl == "orb of storms":
-                            inf_supply_per_s += 0.35
-                            inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
-                        elif gwl == "frost bomb":
-                            inf_supply_per_s += 0.28
-                            inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
-                        elif gwl == "snap":
-                            inf_supply_per_s += 0.32
-                            inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
+                            action=main_gem.name, amount=1.0, unit="remnants_per_s", source="rotation_optimizer",
+                        ):
+                            # Until the rule is verified an enabled supplier supplies nothing: every cast is uninfused.
+                            supply_denied = True
+                            continue
+                        if gwl == "siphon elements":
+                            # 1.0.1 Siphon Elements: 5% base proc on matching inflicted ailment (0 if Elemental Focus blocks ailments).
+                            ail_terms: list[float] = []
+                            if ("cold" in needed_elems or has_ee) and can_freeze_inf:
+                                ail_terms.append(max(0.0, float(stats.freeze_chance or 0.0)) / 100.0)
+                            if ("fire" in needed_elems or has_ee) and can_ignite_inf:
+                                ail_terms.append(max(0.0, float(stats.ignite_chance or 0.0)) / 100.0)
+                            if ("lightning" in needed_elems or has_ee) and can_shock_inf:
+                                ail_terms.append(max(0.0, float(stats.shock_chance or 0.0)) / 100.0)
+                            ail_p = min(1.0, sum(ail_terms))
+                            if ail_p > 0.0:
+                                inf_supply_per_s += min(0.15, ail_p * max(0.35, stats.speed) * 0.05)
+                            else:
+                                supply_denied = True
+                        elif not one_button:
+                            if gwl == "orb of storms":
+                                # 1.0.1 Orb of Storms: Lightning Infusion ONLY (unless Elemental Equilibrium); passive expiry <= 1/12.0s.
+                                if "lightning" in needed_elems or has_ee:
+                                    oos_dur = max(12.0, float(getattr(gw, "duration", 0.0) or 12.0))
+                                    inf_supply_per_s += 1.0 / oos_dur
+                                    inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
+                                else:
+                                    supply_denied = True
+                            elif gwl == "frost bomb":
+                                # 1.0.1 Frost Bomb: Cold Infusion ONLY (unless Elemental Equilibrium); 6.0s cooldown ceiling.
+                                if "cold" in needed_elems or has_ee:
+                                    fb_cd = max(6.0, float(getattr(gw, "cooldown", 0.0) or 6.0))
+                                    inf_supply_per_s += 1.0 / fb_cd
+                                    inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
+                                else:
+                                    supply_denied = True
+                            elif gwl == "snap":
+                                # 1.0.1 Snap: requires consuming a matching ailment from another skill (never_freeze/shock/ignite on Snap;
+                                # blocked by Elemental Focus / cannot_freeze on the primer).
+                                snap_ok = (
+                                    (("cold" in needed_elems or has_ee) and can_freeze_inf)
+                                    or (("fire" in needed_elems or has_ee) and can_ignite_inf)
+                                    or (("lightning" in needed_elems or has_ee) and can_shock_inf)
+                                )
+                                if snap_ok:
+                                    inf_supply_per_s += 0.20
+                                    inf_weave_dt = max(inf_weave_dt, 1.0 / max(0.45, float(gw.speed or 1.1)))
+                                else:
+                                    supply_denied = True
                 if fire_payoff or supply_denied or inf_supply_per_s > 0.0:
                     spd_inf = max(0.25, float(stats.speed or 1.0))
                     f_inf = min(1.0, inf_supply_per_s / spd_inf)
@@ -1426,7 +1490,10 @@ def _paid_boss_cycle(
         realized *= parts
         # The skill takes the charges that its own Freezes grant.
         busy = eta_mana_solo * (1.0 - util_overhead)
-        found = found_charge_gain(main_group, stats.speed * busy, freeze_interval(own_rate * busy)) if can_freeze else 1.0
+        found = found_charge_gain(
+            main_group, stats.speed * busy, freeze_interval(own_rate * busy),
+            stats=stats, supports=main_supports, groups=group_witnesses, game_data=game_data,
+        ) if can_freeze else 1.0
         charged, charged_dps = None, 0.0
         if pair and shatter_alt_base_dps is None:
             # Uses in threes: a refill brings the charges, and its time, Life and Mana replace the plain share above.
@@ -1763,7 +1830,7 @@ def rare_rotation_stats(
             stats.projectiles_not_fired, stats.spread_std_dev, main_gem=main_gem,
         )
         dps = overlapped_dps(stats, overlap) * max(0.0, min(1.0, combo_rotation_mult))
-    dps *= honest_meta_dps_multiplier(main_gem, stats)
+    dps *= honest_meta_dps_multiplier(main_gem, stats, for_pack=True)
     dps *= realized_cycle_dps_multiplier(main_gem, stats.speed, lasting_share(stats))
     return replace(stats, effective_dps=dps * stats.pack_share, pack_share=1.0)  # what only a lone boss takes stays out
 
@@ -1980,6 +2047,7 @@ def optimize_clear_rotation(
             nodes, tree_sol.attribute_choices, tier.gem_level, tier.gem_quality,
             config, active_weapon_set=active_ws,
             utility_groups=[], game_data=game_data, main_count=1, one_button=True,
+            for_pack=True,
         )
         for group in spec["skills"][1:]:  # with their own links, and without the bonus of an unearned Mark
             if group["gems"][0]["name"] in auras:
@@ -2084,7 +2152,10 @@ def optimize_clear_rotation(
         if paid:
             refilled = replace(ev_main_pack, stats=paid)  # the maps decide between this and the plain use
         frozen, _ = frozen_shares(st, main_gem.tags)
-        gain = found_charge_gain(own, st.speed, own.frenzy_cooldown / frozen) if own and frozen else 1.0
+        gain = found_charge_gain(
+            own, st.speed, own.frenzy_cooldown / frozen,
+            stats=st, supports=main_supports, groups=groups, game_data=game_data,
+        ) if own and frozen else 1.0
         ev_main_pack = replace(ev_main_pack, stats=replace(st, effective_dps=st.effective_dps * gain)) if gain > 1 else ev_main_pack
     best_score = score_pack_clear_capability(main_gem, ev_main_pack, game_data)
     also = [(score_pack_clear_capability(main_gem, refilled, game_data), None, refilled, False)] if refilled else []

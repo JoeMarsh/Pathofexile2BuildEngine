@@ -600,12 +600,18 @@ def test_wave1_integrity_ci_mom_bases_qstaff_supports_meta(game_data, economy, p
     coc = gd.find_gem("Cast on Critical")
     low_crit = BuildStats(**{**mom_stats.__dict__, "crit_chance": 5.0})
     assert honest_meta_dps_multiplier(coc, low_crit) <= 0.25
-    # Mirage Archer uptime is `mirage_archer_uptime_credit`, an unverified hypothesis: 1.0 officially.
-    mirage = BuildStats(**{**mom_stats.__dict__, "active_buffs": ["Mirage Archer"]})
-    assert honest_meta_dps_multiplier(la, mirage) == 1.0
+    # Mirage Archer uptime is `mirage_archer_uptime_credit`, an unverified hypothesis: 1.0 officially,
+    # and requires a non-empty secondary-skill witness in experiment mode (0 on empty group).
+    from poe2_engine.pob_runtime import GroupWitness
+    mirage = BuildStats(**{**mom_stats.__dict__, "active_buffs": ["Projected Mirage"]})
+    mirage_w = [GroupWitness(index=2, label="Projected Mirage", gem_name="Projected Mirage",
+                             granted_effect_id="MetaMirageArcherPlayer", gems=["Projected Mirage", "Ice Shot"],
+                             own_dps=50_000.0, duration=6.0, cooldown=10.0)]
+    assert honest_meta_dps_multiplier(la, mirage, group_witnesses=mirage_w) == 1.0
     from poe2_engine.research_search import experiment as _experiment
     with _experiment({"mirage_archer_uptime_credit"}):
-        assert honest_meta_dps_multiplier(la, mirage) == 1.28
+        assert honest_meta_dps_multiplier(la, mirage) == 1.0, "empty mirage group pays nothing"
+        assert abs(honest_meta_dps_multiplier(la, mirage, group_witnesses=mirage_w) - (1.0 + 30_000.0 / 150_000.0)) < 1e-6
 
 
 def test_wave2_ascendancies_weapons_totems_and_dot(game_data, economy, pob_worker) -> None:

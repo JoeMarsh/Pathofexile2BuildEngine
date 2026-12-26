@@ -610,7 +610,15 @@ def witness_earned_config(
     )
     can_electrocute = best_elec_rate >= MIN_PINNACLE_ELECTROCUTE_RATE_PCT_PER_SEC
     can_pin = best_pin_rate >= MIN_PINNACLE_PIN_RATE_PCT_PER_SEC
-    can_proc_cf = "combat frenzy" in equipped_names and (freeze_dc.can_freeze_pinnacle or can_electrocute or can_pin)
+    from .official_credit import allowed as _credit_allowed
+    can_proc_cf = (
+        "combat frenzy" in equipped_names
+        and (freeze_dc.can_freeze_pinnacle or can_electrocute or can_pin)
+        and _credit_allowed(
+            "combat_frenzy_supply", "charged_share",
+            actor="Combat Frenzy", action=main_gem.name, source="verifier",
+        )
+    )
     crit_up_4s = _probabilistic_uptime(stats.crit_chance, hit_speed, 4.0)
     # snipers_mark_activation_reward cannot prove sustained charge supply.
     gen_frenzy = can_proc_cf

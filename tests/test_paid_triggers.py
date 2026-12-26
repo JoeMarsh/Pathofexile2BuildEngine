@@ -207,11 +207,10 @@ def test_a_second_slam_inside_blinks_cooldown_is_not_dodged(monkeypatch):
     monkeypatch.setitem(sim.BOSS_PROFILES, "pinnacle_arbiter", boss)
     rates = []
     for buffs, cooldown in ((), 3.5), (("Blink",), 0.), (("Blink",), 3.5), (("Blink",), 60.):
-        monkeypatch.setattr(sim, "BLINK_COOLDOWN", cooldown)
-        build = _make_stats(active_buffs=list(buffs), effective_dps=100_000)
+        build = _make_stats(active_buffs=list(buffs), blink_cooldown=cooldown, effective_dps=100_000)
         r = sim.simulate_boss_encounter(build, "pinnacle_arbiter", runs=60, seed=3)
         rates.append((r.survival_rate, r.avg_ttk_seconds))
-    assert rates[0] == rates[1], "Blink itself is neutral"
+    assert rates[0] == rates[1], "disabled Blink (blink_cooldown=0) is neutral"
     assert rates[3] != rates[1], "a used Blink cannot dodge again"
 
 

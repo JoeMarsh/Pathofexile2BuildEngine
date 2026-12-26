@@ -1438,7 +1438,6 @@ SIM_EXPORT int32_t boss_trial_loop_c(
     const double pool = p->pool;
     const double mom_frac = p->mom_frac;
     const double chaos_es_mult = p->chaos_es_mult;
-    const double ALCHEMISTS_BOON_CHARGES = 40.0 / 60.0;
 
     UseClockState uclock;
     UseRecentPair stack_recent[256];
@@ -1639,13 +1638,12 @@ SIM_EXPORT int32_t boss_trial_loop_c(
                 }
             }
 
-            if (p->has_alchemist_boon || p->lf_regen != 0.0 || p->mf_regen != 0.0) {
-                double charge_gain = p->has_alchemist_boon ? (ALCHEMISTS_BOON_CHARGES * dt) : 0.0;
+            if (p->lf_regen != 0.0 || p->mf_regen != 0.0) {
                 if (!p->no_life_flask_recovery) {
-                    double nc = life_flask_charges + p->lf_gain * charge_gain + p->lf_regen * dt;
+                    double nc = life_flask_charges + p->lf_regen * dt;
                     life_flask_charges = (p->lf_capacity < nc) ? p->lf_capacity : nc;
                 }
-                double nmc = mana_flask_charges + p->mf_gain * charge_gain + p->mf_regen * dt;
+                double nmc = mana_flask_charges + p->mf_regen * dt;
                 mana_flask_charges = (p->mf_capacity < nmc) ? p->mf_capacity : nmc;
             }
 

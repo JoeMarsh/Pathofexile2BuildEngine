@@ -36,8 +36,8 @@ from poe2_engine.scoring import (OIL_BARRAGE_START, delivery_buffs, honest_meta_
                                  normalize_playstyle, realized_cycle_dps_multiplier)
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.37"
-ENCOUNTER_RULES_VERSION = "v3.37"
+SIM_VERSION = "v3.38"
+ENCOUNTER_RULES_VERSION = "v3.38"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -820,7 +820,6 @@ def _additional_deflect_chance(stats: BuildStats) -> float:
 # whole Power for a magic one and twice its Power for rares and uniques. Magic counts Power twice, rare five times,
 # and a unique always has 20. The registry rule `recovery_flask_charge_income` holds the sources.
 FLASK_CHARGES = {"normal": 0.5, "magic": 2.0, "rare": 10.0, "unique": 40.0}
-ALCHEMISTS_BOON_CHARGES = 40.0 / 60.0  # Per second at gem level 20, for each flask.
 
 
 @dataclass(frozen=True)
@@ -831,8 +830,9 @@ class RecoveryFlask:
     amount: float
     gain: float
     instant: float = 0.
-    regen: float = 0.  # charges per second from belts and passives
+    regen: float = 0.  # verified charges per second from belts and passives (excludes Alchemist's Boon)
     lasts: bool = False  # keeps recovering after the resource is full
+    alchemists_boon_regen: float = 0.  # gem-scaled Alchemist's Boon charges/s (gated by alchemists_boon_passive_charge_income)
 
     def fraction(self, seconds):
         if seconds <= 0.0:
@@ -855,9 +855,10 @@ def _recovery_flask(stats, kind):
             or (kind == "life" and stats.no_life_flask_recovery)
             or (kind == "mana" and (stats.blood_magic or stats.has_infernal_flame))):
         return RecoveryFlask(0, math.inf, 3, 0, 0)
+    boon_regen = max(0.0, float(row.get("alchemistsBoonRegen", data.get("alchemistsBoonRegen", 0.0)) or 0.0))
     return RecoveryFlask(row["capacity"], row["cost"], max(.01, row["duration"]), amount,
                          row["gain"], min(1., row.get("instant", 0) / amount), max(0., row.get("regen", 0)),
-                         bool(row.get("lasts")))
+                         bool(row.get("lasts")), boon_regen)
 
 
 # Since 0.4.0 bosses take reduced damage once they turn on the player, and the reduction fades. GGG gave no numbers. On 1.0
@@ -1927,7 +1928,8 @@ def _single_skill_dodge_profile(
         is_evasive_backflip = (not is_off_travel) and backflip_m >= 0.8
         is_evasive_blink = (not is_off_travel) and (travel == "blink" and arch != "flicker_blink")
         is_evasive_leap = (not is_off_travel) and (arch == "leap_travel" or travel == "leap")
-        has_blink_buff = "blink" in buffs_low and _blink_credit("dodge_adjustment", 0.03)
+        blink_enabled = ("blink" in buffs_low) and float(getattr(stats, "blink_cooldown", 0.0) or 0.0) > 0.0
+        has_blink_buff = blink_enabled and _blink_credit("dodge_adjustment", 0.03)
 
         is_passive_dmg = (
             arch in ("minion_pack", "totem_summon")
@@ -2017,7 +2019,8 @@ def _single_skill_dodge_profile(
     # Offensive melee travel skills (e.g. Stampede, Shield Charge, Leap Slam, Flicker Strike)
     # do NOT skip melee exposure and do NOT receive evasive travel dodge credit.
     is_pure_melee = is_melee_travel or (("melee" in mg_tags) and not (mg_tags & {"projectile", "slam"}))
-    has_evasive_travel = (("blink" in buffs_low and _blink_credit("evasive_travel", 1.0))
+    blink_enabled = ("blink" in buffs_low) and float(getattr(stats, "blink_cooldown", 0.0) or 0.0) > 0.0
+    has_evasive_travel = ((blink_enabled and _blink_credit("evasive_travel", 1.0))
                           or (("travel" in mg_tags) and not is_melee_travel))
 
     # Dodging costs DPS uptime depending on whether the build keeps dealing damage while moving
@@ -2078,9 +2081,30 @@ def _build_telegraph_dodge_profile(
     return max(0.50, min(0.96, dodge_p)), dodge_pause_s
 
 
-# Blink replaces the dodge roll and has one use. This is its cooldown at gem level 20 without supports, for builds
-# measured before the bridge reported the real one.
+# PoE2 1.0.1 BlinkPlayer (GE#427, SS#536) Lv20 constants: 3.5s base CD, 4.9m distance, 0.70s base cast time.
 BLINK_COOLDOWN = 3.5
+BLINK_TRAVEL_DISTANCE_M = 4.9
+BLINK_BASE_CAST_TIME_S = 0.70
+
+
+def _blink_map_move_speed_mult(stats: BuildStats, base_move_speed: float = 3.7) -> float:
+    """PoE2 1.0.1 kinematic upper bound for Blink inter-pack traversal speed.
+
+    Post-cast cooldown cycle ratio: (d_blink + v * cd) / (v * (cd + t_cast)).
+    Returns 1.0 when Blink is disabled (blink_cooldown <= 0) or walking is at least as fast.
+    """
+    cd = float(getattr(stats, "blink_cooldown", 0.0) or 0.0)
+    if cd <= 0.0:
+        return 1.0
+    v = max(2.0, float(base_move_speed) * max(0.6, float(getattr(stats, "move_speed_mod", 1.0) or 1.0)))
+    t_cast = float(getattr(stats, "blink_cast_time", 0.0) or 0.0)
+    if t_cast <= 0.0:
+        t_cast = BLINK_BASE_CAST_TIME_S
+    d_blink = float(getattr(stats, "blink_travel_distance", 0.0) or 0.0)
+    if d_blink <= 0.0:
+        d_blink = BLINK_TRAVEL_DISTANCE_M
+    ratio = (d_blink + v * cd) / (v * (cd + t_cast))
+    return max(1.0, ratio)
 
 
 def _blink_credit(component: str, amount: float) -> bool:
@@ -2143,7 +2167,7 @@ class _PreparedBossSetup:
         "meta_dps_mult", "base_boss_interval_mult", "base_enfeeble_dmg_mult",
         "es_delay_cfg", "es_recharge_base", "life_recharge_base", "es_cap",
         "blood_magic", "eternal_life", "eternal_youth",
-        "lf", "mf", "life_flask_base", "mana_flask_total",
+        "lf", "mf", "lf_regen", "mf_regen", "life_flask_base", "mana_flask_total",
         "es_cost_drain_ps", "self_ignite_dps", "has_infernal_flame", "max_infernal_flame",
         "charged", "ailments", "has_blink", "blink_cd",
         "slam_dodge_p", "dodge_pause_s",
@@ -2173,6 +2197,7 @@ class _PreparedBossSetup:
         conv_probe: ConvalescenceProbe | None,
         main_geometry: Any | None,
         partner_geometry: Any | None,
+        group_witnesses: Any | None = None,
     ) -> None:
         self.stats = stats
         self.main_gem = main_gem
@@ -2231,9 +2256,7 @@ class _PreparedBossSetup:
         has_life_remnants = bool(has_life_remnants or "life remnants" in buffs_low)
         self.has_life_remnants = has_life_remnants
         self.has_time_of_need = "time of need" in buffs_low
-        self.has_alchemist_boon = "alchemist's boon" in buffs_low and _official_credit.allowed(
-            "alchemists_boon_passive_charge_income", "income")
-        meta_dps_mult = honest_meta_dps_multiplier(main_gem, stats)
+        meta_dps_mult = honest_meta_dps_multiplier(main_gem, stats, group_witnesses=group_witnesses)
         self.meta_dps_mult = meta_dps_mult
         boss_curse_up = (
             0.0
@@ -2263,6 +2286,11 @@ class _PreparedBossSetup:
         mf = _recovery_flask(stats, "mana")
         self.lf = lf
         self.mf = mf
+        boon_present = ("alchemist's boon" in buffs_low) or (lf.alchemists_boon_regen > 0.0) or (mf.alchemists_boon_regen > 0.0)
+        self.has_alchemist_boon = boon_present and _official_credit.allowed(
+            "alchemists_boon_passive_charge_income", "income")
+        self.lf_regen = lf.regen + (lf.alchemists_boon_regen if self.has_alchemist_boon else 0.0)
+        self.mf_regen = mf.regen + (mf.alchemists_boon_regen if self.has_alchemist_boon else 0.0)
         self.life_flask_base = lf.amount * (0.5 if eternal_youth else 1.0)
         self.mana_flask_total = mf.amount
         self.es_cost_drain_ps = stats.effective_es_drain_per_sec(max(0.2, stats.speed))
@@ -2284,8 +2312,8 @@ class _PreparedBossSetup:
         self.charged = charged
         self.ailments = ailments
         # Same competent player execution across SC & HC, adjusted by build mobility & attack commitment
-        self.has_blink = "blink" in {str(b).lower() for b in (stats.active_buffs or ())}
-        self.blink_cd = stats.blink_cooldown or BLINK_COOLDOWN
+        self.blink_cd = max(0.0, float(getattr(stats, "blink_cooldown", 0.0) or 0.0))
+        self.has_blink = ("blink" in {str(b).lower() for b in (stats.active_buffs or ())}) and self.blink_cd > 0.0
         self.slam_dodge_p, self.dodge_pause_s = _build_telegraph_dodge_profile(
             working, main_gem,
             execution_profile=execution_profile, geometry=main_geometry, partner_geometry=partner_geometry,
@@ -2524,6 +2552,7 @@ def simulate_boss_encounter(
     stop_on_death: bool = False,
     main_geometry: Any | None = None,
     partner_geometry: Any | None = None,
+    group_witnesses: Any | None = None,
     _prepared: _PreparedBossSetup | None = None,
     _native_ok: bool | None = None,
 ) -> BossSimReport:
@@ -2537,6 +2566,7 @@ def simulate_boss_encounter(
         prep = _PreparedBossSetup(
             stats, main_gem, combo_rotation_mult, ps, has_life_remnants,
             execution_profile, _convalescence_probe, main_geometry, partner_geometry,
+            group_witnesses=group_witnesses,
         )
     else:
         ps = prep.ps
@@ -2599,14 +2629,14 @@ def simulate_boss_encounter(
     lf_cost = lf.cost
     lf_duration = lf.duration
     lf_gain = lf.gain
-    lf_regen = lf.regen
+    lf_regen = prep.lf_regen
     lf_instant = lf.instant
     lf_lasts = lf.lasts
     mf_capacity = mf.capacity
     mf_cost = mf.cost
     mf_duration = mf.duration
     mf_gain = mf.gain
-    mf_regen = mf.regen
+    mf_regen = prep.mf_regen
     mf_instant = mf.instant
     mf_lasts = mf.lasts
     life_flask_total = prep.life_flask_base * rec_m
@@ -2642,11 +2672,10 @@ def simulate_boss_encounter(
     hit_dps_boss = prep.hit_dps_boss
     no_life_flask_recovery = prep.no_life_flask_recovery
     ton_heal = 628.0 * rec_m
-    has_flask_regen = bool(has_alchemist_boon or lf_regen or mf_regen)
+    has_flask_regen = bool(lf_regen or mf_regen)
     if has_flask_regen:
-        _cg = ALCHEMISTS_BOON_CHARGES * dt if has_alchemist_boon else 0.0
-        lf_tick_gain = lf_gain * _cg + lf_regen * dt
-        mf_tick_gain = mf_gain * _cg + mf_regen * dt
+        lf_tick_gain = lf_regen * dt
+        mf_tick_gain = mf_regen * dt
     else:
         lf_tick_gain = mf_tick_gain = 0.0
 
@@ -3683,6 +3712,7 @@ def simulate_pinnacle_suite(
     minimum_rungs: int = 2,
     main_geometry: Any | None = None,
     partner_geometry: Any | None = None,
+    group_witnesses: Any | None = None,
 ) -> BossSimReport:
     """Fight every rung of the boss ladder and report each one.
 
@@ -3699,6 +3729,7 @@ def simulate_pinnacle_suite(
         _PreparedBossSetup(
             stats, main_gem, combo_rotation_mult, ps, has_life_remnants,
             execution_profile, None, main_geometry, partner_geometry,
+            group_witnesses=group_witnesses,
         )
         if use_prepared
         else None
@@ -4170,7 +4201,7 @@ def _simulate_interleaved_waystone_route(
 
     buffs_low = delivery_buffs(stats)
     has_ghost_dance = "ghost dance" in buffs_low
-    has_blink = "blink" in buffs_low
+    has_blink = ("blink" in buffs_low) and float(getattr(stats, "blink_cooldown", 0.0) or 0.0) > 0.0
 
     gc = _constants()
     base_move_speed = max(1.0, float(gc.get("baseMoveSpeed", 3.7)))
@@ -4182,8 +4213,10 @@ def _simulate_interleaved_waystone_route(
     move_mps = max(2.0, base_move_speed * max(0.6, stats.move_speed_mod))
     if pack_gem and "travel" in pack_gem.tags:
         move_mps *= 1.12
-    if has_blink and _blink_credit("map_move_speed", 1.22):
-        move_mps *= 1.22
+    if has_blink:
+        _blink_mult = _blink_map_move_speed_mult(stats, base_move_speed=base_move_speed)
+        if _blink_mult > 1.0 and _blink_credit("map_move_speed", _blink_mult):
+            move_mps *= _blink_mult
 
     evade_p = _level_aware_evasion_avoid_prob(
         stats, eff_level, accuracy_base=acc_base, pob_evade_enemy_level=pob_evade_enemy_level
@@ -4217,6 +4250,10 @@ def _simulate_interleaved_waystone_route(
     )
     lf = _recovery_flask(stats, "life")
     mf = _recovery_flask(stats, "mana")
+    boon_present_route = ("alchemist's boon" in buffs_low) or (lf.alchemists_boon_regen > 0.0) or (mf.alchemists_boon_regen > 0.0)
+    has_alchemist_boon_route = boon_present_route and _official_credit.allowed("alchemists_boon_passive_charge_income", "income")
+    lf_regen_route = lf.regen + (lf.alchemists_boon_regen if has_alchemist_boon_route else 0.0)
+    mf_regen_route = mf.regen + (mf.alchemists_boon_regen if has_alchemist_boon_route else 0.0)
     life_flask_total = lf.amount * (0.5 if eternal_youth else 1.0) * player_rec_mult
     mana_flask_total = mf.amount
     blood_magic = bool(getattr(stats, "blood_magic", False))
@@ -4248,7 +4285,7 @@ def _simulate_interleaved_waystone_route(
     sk_up_pack = _skill_pack_uptime_factor(pack_gem, stats)
     if pack_gem is not None and "payoff" in set(pack_gem.tags) and sk_up_pack == 0.72 and not getattr(stats, "projectiles_not_fired", False):
         sk_up_pack = 1.0
-    meta_dps_pack = honest_meta_dps_multiplier(pack_gem, stats)
+    meta_dps_pack = honest_meta_dps_multiplier(pack_gem, stats, for_pack=True)
     _off_curses_map = {"despair", "elemental weakness", "vulnerability", "flammability", "conductivity", "hypothermia"}
     has_blasphemy_map = "blasphemy" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
     has_hoc_map = "hand of chayula" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
@@ -4655,7 +4692,7 @@ def _simulate_interleaved_waystone_route(
                         life = _with_life_remnants(life, max_life, remnants_ps, duration, enemy_count, player_rec_mult)
                     if not stats.no_life_flask_recovery:
                         charge_gain = sum(int(g["count"]) * FLASK_CHARGES.get(g["rarity"], 0.5) for g in groups)
-                        life_flask_charges = min(lf.capacity, life_flask_charges + lf.gain * charge_gain + lf.regen * duration)
+                        life_flask_charges = min(lf.capacity, life_flask_charges + lf.gain * charge_gain + lf_regen_route * duration)
                         if life < max_life * 0.65 and life_flask_charges >= lf.cost:
                             life_flask_charges -= lf.cost
                             life = min(max(max_life, life), life + life_flask_total * lf.fraction(duration + 1.5))
@@ -4669,7 +4706,7 @@ def _simulate_interleaved_waystone_route(
                 if max_mana > 0.0 and not blood_magic and not has_infernal_flame:
                     mana = min(max_mana, mana + max(0.0, stats.mana_on_kill) * enemy_count)
                     m_charge_gain = sum(int(g["count"]) * FLASK_CHARGES.get(g["rarity"], 0.5) for g in groups)
-                    mana_flask_charges = min(mf.capacity, mana_flask_charges + mf.gain * m_charge_gain + mf.regen * duration)
+                    mana_flask_charges = min(mf.capacity, mana_flask_charges + mf.gain * m_charge_gain + mf_regen_route * duration)
                     if mana < max_mana * 0.45 and mana_flask_charges >= mf.cost:
                         mana_flask_charges -= mf.cost
                         mana = min(max_mana, mana + mana_flask_total * mf.fraction(duration + 1.5))
@@ -4850,7 +4887,27 @@ def _compute_exposure_profile(
     if "slam" in tags or (phys_share >= 0.55 and ("melee" in tags or "area" in tags)):
         cc_pack_layers.append(0.40)
         cc_rare_layers.append(0.22)
-    if ("minion" in tags or "totem" in tags) and _official_credit.allowed("army_draws_pack_attacks", "share_of_attacks"):
+    _untargetable_minions = frozenset({"ravenous swarm", "mist raven"})
+    _single_stationary_totems = frozenset({"dark effigy", "mortar cannon", "spell totem"})
+    gem_name_low = str(getattr(pack_gem, "name", "") or "").strip().lower() if pack_gem is not None else ""
+    gem_stypes = set(getattr(pack_gem, "skill_types", ()) or ()) if pack_gem is not None else set()
+    is_untargetable_minion = (
+        gem_name_low in _untargetable_minions
+        or "MinionsAreUndamagable" in gem_stypes
+        or "untargetable" in desc_low
+        or "undamageable" in desc_low
+    )
+    has_totem_taunt = ("taunt" in desc_low) or any("taunt" in b for b in buffs_low)
+    is_single_non_taunting_totem = (
+        "totem" in tags
+        and not has_totem_taunt
+        and (gem_name_low in _single_stationary_totems or float(getattr(stats, "active_totem_limit", 0.0) or 0.0) <= 1.0)
+    )
+    eligible_meatshield_army = (
+        (("minion" in tags) and not is_untargetable_minion)
+        or (("totem" in tags) and not is_single_non_taunting_totem)
+    )
+    if eligible_meatshield_army and _official_credit.allowed("army_draws_pack_attacks", "share_of_attacks"):
         cc_pack_layers.append(0.50)
         cc_rare_layers.append(0.30)
 
@@ -5204,7 +5261,7 @@ def _prepare_clear_option(opt):
     sk_up = _skill_pack_uptime_factor(gem, st)
     if gem is not None and "payoff" in set(gem.tags) and sk_up == 0.72 and not getattr(st, "projectiles_not_fired", False):
         sk_up = 1.0
-    meta_m = honest_meta_dps_multiplier(gem, st)
+    meta_m = honest_meta_dps_multiplier(gem, st, for_pack=True)
     if st.skill_flags.get("paid_contact_cycle"):
         dps = max(1.0, st.effective_dps * meta_m)
     else:
@@ -5542,7 +5599,7 @@ class _PreparedMapOption:
 
     __slots__ = (
         "stats", "pack_gem", "pack_geometry", "selected_pack_mode", "selected_pack_skill",
-        "buffs_low", "has_ghost_dance", "conv", "has_blink", "has_time_of_need",
+        "buffs_low", "has_ghost_dance", "conv", "has_blink", "has_time_of_need", "has_alchemist_boon",
         "base_move_speed", "chaos_es_mult", "evade_cap", "map_acc",
         "coverage", "base_move_mps", "p_name_low", "engage_dist_mult",
         "max_life", "max_es", "mom_frac", "max_mana", "pool", "chaos_pool", "normal_chaos_es",
@@ -5550,7 +5607,7 @@ class _PreparedMapOption:
         "deflect_p", "deflect_mult", "base_rh_calm", "base_rh_hit",
         "evasion_after_share", "deflect_after_val", "dmg_taken_after_hit",
         "armour_ele_pct", "min_ele_res", "chaos_immune", "remnants_ps",
-        "eternal_life", "eternal_youth", "lf", "mf", "life_flask_total", "mana_flask_total",
+        "eternal_life", "eternal_youth", "lf", "mf", "lf_regen", "mf_regen", "life_flask_total", "mana_flask_total",
         "blood_magic", "has_infernal_flame", "es_delay_cfg", "es_recharge_map_ps",
         "life_recharge_map_ps", "es_cap", "meta_dps_mult",
         "phys_mh", "ele_mh", "chaos_mh", "phys_damage", "ele_damage", "chaos_damage", "life_only",
@@ -5609,7 +5666,7 @@ class _PreparedMapOption:
         if conv is not None and not conv.available(stats):
             conv = None
         self.conv = conv
-        has_blink = "blink" in buffs_low
+        has_blink = ("blink" in buffs_low) and float(getattr(stats, "blink_cooldown", 0.0) or 0.0) > 0.0
         self.has_blink = has_blink
         self.has_time_of_need = "time of need" in buffs_low
 
@@ -5639,20 +5696,31 @@ class _PreparedMapOption:
         move_mps = max(2.0, base_move_speed * max(0.6, stats.move_speed_mod))
         p_name_low = pack_gem.name.strip().lower() if pack_gem is not None else ""
         self.p_name_low = p_name_low
-        is_flicker_teleporter = p_name_low in ("flicker strike", "eviscerate") and _official_credit.allowed(
+        is_teleport_strike = p_name_low in ("flicker strike", "eviscerate")
+        teleport_travel_credited = is_teleport_strike and _official_credit.allowed(
             "teleport_strike_map_travel", "travel")
-        if pack_gem and ("travel" in pack_gem.tags or is_flicker_teleporter):
+        # Neither Eviscerate nor Flicker Strike carries the Travel tag in PoE2 1.0.1.
+        # Do NOT stack a 1.12x move-speed boost on top of engage_dist_mult for teleport strikes.
+        if pack_gem and "travel" in pack_gem.tags:
             move_mps *= 1.12
-        if has_blink and _blink_credit("map_move_speed", 1.22):
-            move_mps *= 1.22
+        if has_blink:
+            _blink_mult = _blink_map_move_speed_mult(stats, base_move_speed=base_move_speed)
+            if _blink_mult > 1.0 and _blink_credit("map_move_speed", _blink_mult):
+                move_mps *= _blink_mult
         self.base_move_mps = move_mps
 
         if pack_geometry is not None and str(getattr(pack_geometry, "archetype", "") or ""):
             p_arch = str(getattr(pack_geometry, "archetype", "") or "")
             p_travel = str(getattr(pack_geometry, "travel", "") or "")
             p_range = _pack_range(pack_geometry)
-            if p_travel == "flicker" or is_flicker_teleporter:
-                engage_dist_mult = 0.78
+            if is_teleport_strike or (p_arch == "flicker_blink" and p_name_low != "blink"):
+                if teleport_travel_credited:
+                    # Eviscerate consumes all Frenzy Charges per pack and ends at 0 charges,
+                    # so experimental credit is strictly bounded vs Flicker Strike's 0-charge jump.
+                    engage_dist_mult = 0.92 if p_name_low == "eviscerate" else 0.85
+                else:
+                    # Official mode: teleport strikes earn zero inter-pack distance shortcut (never via range_m >= 7.0).
+                    engage_dist_mult = 1.04
             elif p_travel in ("charge", "leap"):
                 engage_dist_mult = 0.96
             elif p_arch in ("minion_pack", "totem_summon") or p_range >= 7.0:
@@ -5670,10 +5738,15 @@ class _PreparedMapOption:
                 "melee" in ptags_move
                 and not (ptags_move & {"projectile", "travel", "slam"})
                 and "area" not in ptags_move
-                and not is_flicker_teleporter
+                and not teleport_travel_credited
             )
-            if is_ranged_clear or is_flicker_teleporter:
-                engage_dist_mult = 0.78 if (coverage >= 7.5 or is_flicker_teleporter) else 0.85
+            if is_teleport_strike:
+                if teleport_travel_credited:
+                    engage_dist_mult = 0.92 if p_name_low == "eviscerate" else 0.85
+                else:
+                    engage_dist_mult = 1.04
+            elif is_ranged_clear:
+                engage_dist_mult = 0.78 if coverage >= 7.5 else 0.85
             elif is_pure_melee:
                 engage_dist_mult = 1.04
             else:
@@ -5725,6 +5798,11 @@ class _PreparedMapOption:
         mf = _recovery_flask(stats, "mana")
         self.lf = lf
         self.mf = mf
+        boon_present_map = ("alchemist's boon" in buffs_low) or (lf.alchemists_boon_regen > 0.0) or (mf.alchemists_boon_regen > 0.0)
+        self.has_alchemist_boon = boon_present_map and _official_credit.allowed(
+            "alchemists_boon_passive_charge_income", "income")
+        self.lf_regen = lf.regen + (lf.alchemists_boon_regen if self.has_alchemist_boon else 0.0)
+        self.mf_regen = mf.regen + (mf.alchemists_boon_regen if self.has_alchemist_boon else 0.0)
         self.life_flask_total = lf.amount * (0.5 if eternal_youth else 1.0)
         self.mana_flask_total = mf.amount
         blood_magic = bool(getattr(stats, "blood_magic", False))
@@ -5736,7 +5814,7 @@ class _PreparedMapOption:
         self.es_recharge_map_ps = es_recharge_map_ps
         self.life_recharge_map_ps = max(0.0, getattr(stats, "life_recharge", 0.0)) if getattr(stats, "es_recharge_applies_to_life", False) else 0.0
         self.es_cap = max_es
-        meta_dps_mult = honest_meta_dps_multiplier(pack_gem, stats)
+        meta_dps_mult = honest_meta_dps_multiplier(pack_gem, stats, for_pack=True)
         self.meta_dps_mult = meta_dps_mult
 
         phys_mh = max(1.0, stats.phys_max_hit)
@@ -6040,13 +6118,13 @@ def simulate_map_run(
     lf_cost = lf.cost
     lf_duration = lf.duration
     lf_gain = lf.gain
-    lf_regen = lf.regen
+    lf_regen = mprep.lf_regen
     lf_instant = lf.instant
     lf_lasts = lf.lasts
     mf_capacity = mf.capacity
     mf_cost = mf.cost
     mf_gain = mf.gain
-    mf_regen = mf.regen
+    mf_regen = mprep.mf_regen
     life_flask_total = mprep.life_flask_total
     mana_flask_total = mprep.mana_flask_total
     es_delay_cfg = mprep.es_delay_cfg
@@ -8364,6 +8442,7 @@ def simulate_build_suite(
             stop_on_death=stop_on_death, minimum_rungs=minimum.rungs,
             main_geometry=main_geometry,
             partner_geometry=partner_geometry,
+            group_witnesses=getattr(evaluation, "group_witnesses", None),
         )
         t15_map = simulate_map_suite(
             map_s, main_gem=main_gem, profile=map_prof_key, runs=map_runs, required_maps=minimum.maps,
@@ -8385,6 +8464,7 @@ def simulate_build_suite(
             stop_on_death=stop_on_death,
             main_geometry=main_geometry,
             partner_geometry=partner_geometry,
+            group_witnesses=getattr(evaluation, "group_witnesses", None),
         )
         t15_map = simulate_map_run(
             map_s, main_gem=main_gem, profile=map_prof_key, runs=map_runs,

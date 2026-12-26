@@ -55,6 +55,41 @@ def test_city_rare_tablets_and_no_unearned_slot():
     assert generate_map("stress", 3)["effects"]["penetration"] == 14
 
 
+def test_city_tablet_reduced_effect_rounds_up_poe2_101():
+    """PoE2 1.0.1: 'x% reduced Effect of Tablet Explicit Modifiers stats now round up.'"""
+    from poe2_engine.map_device import _resolve, _scale_tablet_value
+
+    assert _scale_tablet_value(1, 0.75) == 1
+    assert _scale_tablet_value(5, 0.75) == 4
+    assert _scale_tablet_value(4, 0.75) == 3
+    assert _scale_tablet_value(15, 0.75) == 12
+    assert _scale_tablet_value(-25, 0.75) == -19
+    assert _scale_tablet_value(0, 0.75) == 0
+
+    tabs = [{
+        "kind": "Breach",
+        "mods": [
+            {"id": "TowerPackSizeIncrease1", "side": 1, "stats": {"map_pack_size_+%": 5}},
+            {"id": "TowerAdditionalStrongbox1", "side": 2, "stats": {"map_num_extra_strongboxes": 1}},
+            {"id": "TowerMapAdditionalUniqueMonsterModifier", "side": 2, "stats": {"map_unique_monster_num_additional_modifiers": 1}},
+        ],
+    }]
+    eff = _resolve([], tabs, 0.75)
+    assert eff["pack"] == pytest.approx(1.04), "5 * 0.75 = 3.75 rounds up to 4%"
+    assert eff["events"] == {"TowerAdditionalStrongbox1": 1}, "+1 explicit rounds up to 1, not truncated to 0"
+    assert eff["bossMods"] == 1, "+1 unique boss mod preserved under 25% reduced effect"
+
+    # City maps with TowerMapAdditionalModifier now preserve +1 bonus T15 modifier (1 * 0.75 -> ceil -> 1).
+    city_with_extra = None
+    for seed in range(60):
+        candidate = generate_map("heavy", seed, True)
+        if any(m["id"] == "TowerMapAdditionalModifier" for t in candidate["tablets"] for m in t["mods"]):
+            city_with_extra = candidate
+            break
+    assert city_with_extra is not None
+    assert len(city_with_extra["bonus"]) >= 1
+
+
 def test_live_suite_matches_lab_and_screen_is_nested():
     book = json.loads(json.dumps(practice_encounters()))
     assert len(book["maps"]) == 28

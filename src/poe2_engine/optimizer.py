@@ -734,15 +734,18 @@ def _pick_mirage_secondary_ranged_gem(
     elem_tags = main_tags & {"lightning", "cold", "fire", "chaos", "physical"}
 
     if "crossbow" in main_wtypes or "crossbow" in main_tags:
+        # PoE2 1.0.1: prefer Crossbow skills whose primary effect carries MirageArcherCanUse.
+        # Exclude the 6 *AmmoPlayer gems lacking primary MirageArcherCanUse (Shockburst Shards,
+        # Galvanic Rounds/Shards, Fragmentation Rounds, Armour Piercing Rounds, Incendiary Shot, Ice Shards).
         preferred = (
-            "Shockburst Shards",
-            "Galvanic Shards",
-            "Permafrost Bolts",
             "Explosive Shot",
-            "High Velocity Rounds",
-            "Fragmentation Rounds",
-            "Armour Piercing Rounds",
             "Stormblast Bolts",
+            "High Velocity Rounds",
+            "Permafrost Bolts",
+            "Explosive Grenade",
+            "Flash Grenade",
+            "Voltaic Grenade",
+            "Cluster Grenade",
         )
     elif "spear" in main_wtypes:
         preferred = (
@@ -2462,8 +2465,70 @@ _INFUSION_GENERATOR_SKILLS: frozenset[str] = frozenset({
     "orb of storms",
     "siphon elements",
     "snap",
-    "solar orb",
 })
+
+# PoE2 1.0.1 exact consumer -> consumed infusion element(s) map (game-27643583.sqlite).
+_INFUSION_CONSUMER_ELEMENTS: dict[str, frozenset[str]] = {
+    "spark": frozenset({"cold"}),
+    "ice nova": frozenset({"cold"}),
+    "frost darts": frozenset({"cold"}),
+    "shard of winter": frozenset({"cold"}),
+    "arohongui's bloodmoon": frozenset({"cold"}),
+    "comet": frozenset({"fire"}),
+    "fireball": frozenset({"fire"}),
+    "ball lightning": frozenset({"fire"}),
+    "incinerate": frozenset({"fire"}),
+    "arc": frozenset({"lightning"}),
+    "flame wall": frozenset({"lightning"}),
+    "frost wall": frozenset({"lightning"}),
+    "ember fusillade": frozenset({"lightning"}),
+    "firestorm": frozenset({"fire", "cold", "lightning"}),
+}
+
+_INFUSION_FIXED_GENERATOR_ELEMENTS: dict[str, frozenset[str]] = {
+    "frost bomb": frozenset({"cold"}),
+    "living bomb": frozenset({"fire"}),
+    "orb of storms": frozenset({"lightning"}),
+}
+
+
+def consumed_infusion_elements(gem: GemInfo | None) -> frozenset[str]:
+    """Return the set of infusion elements (`fire`, `cold`, `lightning`) consumed by `gem` in PoE2 1.0.1."""
+    if gem is None:
+        return frozenset()
+    low = (gem.name or "").strip().lower()
+    if low in _INFUSION_CONSUMER_ELEMENTS:
+        return _INFUSION_CONSUMER_ELEMENTS[low]
+    elems: set[str] = set()
+    for ss in (gem.stat_sets or ()):
+        lbl = str(ss.get("label", "") or "").lower()
+        if "infus" in lbl:
+            for e in ("fire", "cold", "lightning"):
+                if e in lbl:
+                    elems.add(e)
+    if not elems:
+        dlow = (gem.description or "").lower()
+        if "infusion" in dlow and "consume" in dlow:
+            for e in ("fire", "cold", "lightning"):
+                if f"{e} infusion" in dlow:
+                    elems.add(e)
+    return frozenset(elems)
+
+
+def _has_elemental_equilibrium(
+    game_data: GameData | None = None,
+    nodes: list[int] | tuple[int, ...] | set[int] | None = None,
+    allocated_keystones: list[str] | tuple[str, ...] | set[str] | None = None,
+) -> bool:
+    if any(str(k or "").strip().lower() == "elemental equilibrium" for k in (allocated_keystones or ())):
+        return True
+    if game_data is not None and nodes:
+        nodes_map = getattr(game_data, "nodes", None) or {}
+        for nid in nodes:
+            nd = nodes_map.get(int(nid))
+            if isinstance(nd, dict) and str(nd.get("name", "")).strip().lower() == "elemental equilibrium":
+                return True
+    return False
 
 
 def resolve_stat_set_conditions_from_groups(
@@ -2472,6 +2537,11 @@ def resolve_stat_set_conditions_from_groups(
     spirit_gems: list[GemInfo] | tuple[GemInfo, ...] | None = None,
     one_button: bool = False,
     game_data: GameData | None = None,
+    main_gem: GemInfo | None = None,
+    main_supports: list[Any] | tuple[Any, ...] | None = None,
+    nodes: list[int] | tuple[int, ...] | None = None,
+    allocated_keystones: list[str] | tuple[str, ...] | None = None,
+    for_pack: bool = False,
 ) -> dict[str, bool]:
     """Derive active multi-statSet payoff unlock flags strictly from earned config & witnessed utility groups."""
     cfg = config or {}
@@ -2499,12 +2569,50 @@ def resolve_stat_set_conditions_from_groups(
                 if game_data.gem_has_skill_type(gobj, "EntersReadiedStance"):
                     has_stance = True
     from .official_credit import allowed
-    # How many Infusions a named supplier delivers is an estimate, so every cast is uninfused until that is verified.
-    has_infusion = (
-        ("siphon elements" in other_gem_names)
-        or bool(cfg.get("conditionInfusionConsumedRecently"))
-        or ((not one_button) and bool(other_gem_names & _INFUSION_GENERATOR_SKILLS))
-    ) and allowed("infusion_remnant_supply_rates", "supply_rate", source="optimizer")
+    # Never unlock unthrottled 100%-infused statSets on map-clear pack specs or non-infusion main skills.
+    has_infusion = False
+    if not for_pack:
+        main_sup_low = {
+            (s if isinstance(s, str) else str(getattr(s, "name", "") or "")).strip().lower()
+            for s in (main_supports or ())
+        }
+        has_ele_focus = "elemental focus" in main_sup_low
+        has_ee = _has_elemental_equilibrium(game_data=game_data, nodes=nodes, allocated_keystones=allocated_keystones)
+        active_gens = ({"siphon elements"} & other_gem_names) | (
+            (other_gem_names & _INFUSION_GENERATOR_SKILLS) if not one_button else set()
+        )
+        if main_gem is not None:
+            needed_elems = consumed_infusion_elements(main_gem)
+            if needed_elems:
+                produced: set[str] = set()
+                if bool(cfg.get("conditionInfusionConsumedRecently")):
+                    produced.update(needed_elems)
+                for gname in active_gens:
+                    if gname in _INFUSION_FIXED_GENERATOR_ELEMENTS:
+                        if has_ee:
+                            produced.update(("fire", "cold", "lightning"))
+                        else:
+                            produced.update(_INFUSION_FIXED_GENERATOR_ELEMENTS[gname])
+                    elif gname in ("siphon elements", "snap"):
+                        # Siphon Elements & Snap require inflicting/consuming the matching elemental ailment.
+                        if not has_ele_focus:
+                            if bool(cfg.get("conditionEnemyFrozen")):
+                                produced.add("cold")
+                            if bool(cfg.get("conditionEnemyIgnited")):
+                                produced.add("fire")
+                            if bool(cfg.get("conditionEnemyShocked")):
+                                produced.add("lightning")
+                            if has_ee and produced:
+                                produced.update(("fire", "cold", "lightning"))
+                if bool(produced & needed_elems) and allowed(
+                    "infusion_remnant_supply_rates", "supply_rate", action=main_gem.name, source="optimizer"
+                ):
+                    has_infusion = True
+        else:
+            # Backward-compatible path when caller omits main_gem: require a valid 1.0.1 generator (no Solar Orb).
+            has_infusion = (
+                bool(active_gens) or bool(cfg.get("conditionInfusionConsumedRecently"))
+            ) and allowed("infusion_remnant_supply_rates", "supply_rate", source="optimizer")
     has_parried = (not one_button) and ("parry" in other_gem_names)
     return {
         "has_freeze_enabler": bool(cfg.get("conditionEnemyFrozen")),
@@ -3258,7 +3366,15 @@ def infer_earned_config(
         or any(n == "pin" or n.startswith("pin ") or "pinning" in n for n in equipped_names)
         or bool(eval_stats and float(getattr(eval_stats, "pin_buildup_avg", 0.0) or 0.0) >= 5.0)
     )
-    can_proc_combat_frenzy = "combat frenzy" in equipped_names and (can_freeze or can_electrocute or can_pin)
+    from .official_credit import allowed as _credit_allowed
+    can_proc_combat_frenzy = (
+        "combat frenzy" in equipped_names
+        and (can_freeze or can_electrocute or can_pin)
+        and _credit_allowed(
+            "combat_frenzy_supply", "charged_share",
+            actor="Combat Frenzy", action=main_gem.name, source="optimizer",
+        )
+    )
     # snipers_mark_activation_reward has no witnessed sustained charge budget.
     # Preserve Mark discovery and Charged Mark activation independently.
     # Engage consumes Parried to grant charges. Its follow-up cannot also
@@ -3513,6 +3629,7 @@ def _build_spec_dict(
     one_button: bool = False,
     skill_minion_id: str = "",
     clear_skill: str = "",
+    for_pack: bool = False,
 ) -> dict[str, Any]:
     spec_cfg: dict[str, Any] = dict(config or {})
     spec_cfg["purpleFlameStacks"] = 0
@@ -3649,7 +3766,8 @@ def _build_spec_dict(
         # Payoff statSets (Fragmentation Rounds Vs Frozen, Viper's Bite Serpent, Incinerate Ignited Ground, etc.)
         # are ONLY selected when their combat condition is genuinely earned in config/utility groups!
         ss_conds = resolve_stat_set_conditions_from_groups(
-            config, utility_groups, spirit_gems=spirit_gems, one_button=one_button, game_data=game_data
+            config, utility_groups, spirit_gems=spirit_gems, one_button=one_button, game_data=game_data,
+            main_gem=main_gem, main_supports=supports, nodes=nodes, for_pack=for_pack,
         )
         ss_idx = _default_stat_set_for_gem(
             main_gem,

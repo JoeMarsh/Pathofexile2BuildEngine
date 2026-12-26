@@ -27,10 +27,10 @@ def _support(part):
 
 
 NAME_RULES = {
-    "mirage archer": ("mirage_archer_uptime_credit", 1.28),
-    "projected mirage": ("mirage_archer_uptime_credit", 1.28),
+    "mirage archer": ("mirage_archer_uptime_credit", 1.30),
+    "projected mirage": ("mirage_archer_uptime_credit", 1.30),
     "mirage deadeye": ("mirage_deadeye_uptime_credit", 1.25),
-    "fire spell on hit": ("fire_spell_on_hit_trigger_credit", 1.15),
+    "fire spell on hit": ("fire_spell_on_hit_trigger_credit", 1.20),
 }
 
 
@@ -118,7 +118,8 @@ def test_coverage_cannot_promote(edited_registry):
 
 
 def _suite(buffs, **kw):
-    ev = _make_eval(_make_stats(active_buffs=list(buffs)), "Deadeye", "Lightning Arrow")
+    blink_cd = 3.5 if any(b.lower() == "blink" for b in buffs) else 0.0
+    ev = _make_eval(_make_stats(active_buffs=list(buffs), blink_cooldown=blink_cd), "Deadeye", "Lightning Arrow")
     gem = load_game_data().find_gem("Lightning Arrow")
     return simulate_build_suite(ev, main_gem=gem, boss_runs=10, map_runs=6, seed=99, **kw)
 
@@ -172,18 +173,33 @@ def test_ghost_dance_opens_empty_officially_and_full_only_in_experiment():
 @pytest.mark.parametrize("buff", sorted(NAME_RULES))
 def test_name_multipliers_need_a_verified_rule(buff, edited_registry):
     rule_id, factor = NAME_RULES[buff]
-    stats = NS(active_buffs=[buff.title()], skill_trigger_rate=0.0, effective_dps=1000.0)
-    md_witnesses = [
-        NS(index=2, label="Mirage Deadeye", gem_name="Mirage Deadeye", gems=("Mirage Deadeye", "Lightning Arrow"),
-           own_dps=500.0, duration=5.0, cooldown=10.0)
-    ] if buff == "mirage deadeye" else None
+    skill_flags = {"melee": True, "attack": True} if buff == "fire spell on hit" else {}
+    stats = NS(active_buffs=[buff.title()], skill_trigger_rate=0.0, effective_dps=1000.0, skill_flags=skill_flags)
+    if buff == "mirage deadeye":
+        witnesses = [
+            NS(index=2, label="Mirage Deadeye", gem_name="Mirage Deadeye",
+               granted_effect_id="MetaMirageDeadeyePlayer", gems=("Mirage Deadeye", "Lightning Arrow"),
+               own_dps=500.0, duration=5.0, cooldown=10.0)
+        ]
+    elif buff in ("mirage archer", "projected mirage"):
+        witnesses = [
+            NS(index=2, label="Projected Mirage", gem_name=buff.title(),
+               granted_effect_id="MetaMirageArcherPlayer", gems=(buff.title(), "Explosive Shot"),
+               own_dps=500.0, duration=6.0, cooldown=10.0)
+        ]
+    else:
+        witnesses = [
+            NS(index=2, label="Fire Spell on Hit", gem_name="Fire Spell on Hit",
+               granted_effect_id="MetaCastFireSpellOnHitPlayer", gems=("Fire Spell on Hit", "Fireball"),
+               own_dps=200.0, average_damage=400.0, trigger_rate=0.5)
+        ]
     with official_credit.trace() as rows:
-        assert honest_meta_dps_multiplier(None, stats, group_witnesses=md_witnesses) == 1.0
-    assert [(r.rule_id, r.allowed, r.denied_amount) for r in rows] == [(rule_id, False, factor)]
+        assert honest_meta_dps_multiplier(None, stats, group_witnesses=witnesses) == 1.0
+    assert [(r.rule_id, r.allowed, pytest.approx(r.denied_amount)) for r in rows] == [(rule_id, False, factor)]
     with experiment({rule_id}):
-        assert honest_meta_dps_multiplier(None, stats, group_witnesses=md_witnesses) == pytest.approx(factor)
-        if buff == "mirage deadeye":
-            assert honest_meta_dps_multiplier(None, stats, group_witnesses=None) == 1.0
+        assert honest_meta_dps_multiplier(None, stats, group_witnesses=witnesses) == pytest.approx(factor)
+        assert honest_meta_dps_multiplier(None, stats, group_witnesses=None) == 1.0, "empty/missing witness pays nothing"
+        assert honest_meta_dps_multiplier(None, stats, group_witnesses=witnesses, for_pack=True) == 1.0, "never on packs"
     assert rule_id in ASSUMPTIONS and mp.load_verified_interactions().get(rule_id).tier == 2
 
     def promote(by):
@@ -194,33 +210,44 @@ def test_name_multipliers_need_a_verified_rule(buff, edited_registry):
         _support(by[rule_id]["parts"]["uptime_multiplier"])
         by[rule_id]["evidence"]["url"] = "https://example.invalid/fixture-recording"
     edited_registry(promote)
-    assert honest_meta_dps_multiplier(None, stats, group_witnesses=md_witnesses) == pytest.approx(factor), "a supported effect works"
+    assert honest_meta_dps_multiplier(None, stats, group_witnesses=witnesses) == pytest.approx(factor), "a supported effect works"
 
 
 def test_all_unresolved_name_credit_removed_together_and_adverse_throttles_kept():
-    stats = NS(active_buffs=["Mirage Archer", "Mirage Deadeye", "Fire Spell on Hit", "Blink", "Ghost Dance"],
-               skill_trigger_rate=0.0, crit_chance=7.0, effective_dps=1000.0)
-    md_witnesses = [
-        NS(index=2, label="Mirage Deadeye", gem_name="Mirage Deadeye", gems=("Mirage Deadeye", "Lightning Arrow"),
-           own_dps=500.0, duration=5.0, cooldown=10.0)
+    stats = NS(active_buffs=["Projected Mirage", "Mirage Deadeye", "Fire Spell on Hit", "Ghost Dance"],
+               skill_trigger_rate=0.0, crit_chance=7.0, effective_dps=1000.0,
+               skill_flags={"melee": True, "attack": True})
+    witnesses = [
+        NS(index=2, label="Projected Mirage", gem_name="Projected Mirage",
+           granted_effect_id="MetaMirageArcherPlayer", gems=("Projected Mirage", "Explosive Shot"),
+           own_dps=500.0, duration=6.0, cooldown=10.0),
+        NS(index=3, label="Mirage Deadeye", gem_name="Mirage Deadeye",
+           granted_effect_id="MetaMirageDeadeyePlayer", gems=("Mirage Deadeye", "Lightning Arrow"),
+           own_dps=500.0, duration=5.0, cooldown=10.0),
+        NS(index=4, label="Fire Spell on Hit", gem_name="Fire Spell on Hit",
+           granted_effect_id="MetaCastFireSpellOnHitPlayer", gems=("Fire Spell on Hit", "Fireball"),
+           own_dps=200.0, average_damage=400.0, trigger_rate=0.5),
     ]
-    assert honest_meta_dps_multiplier(None, stats, group_witnesses=md_witnesses) == 1.0
+    assert honest_meta_dps_multiplier(None, stats, group_witnesses=witnesses) == 1.0
     coc = NS(name="Cast on Critical", description="")
-    assert honest_meta_dps_multiplier(coc, stats, group_witnesses=md_witnesses) == pytest.approx(0.20), "a penalty is not gated"
+    assert honest_meta_dps_multiplier(coc, stats, group_witnesses=witnesses) == pytest.approx(0.20), "a penalty is not gated"
     with experiment() as applied:
-        assert honest_meta_dps_multiplier(None, stats, group_witnesses=md_witnesses) == pytest.approx(1.28 * 1.25 * 1.15)
+        assert honest_meta_dps_multiplier(None, stats, group_witnesses=witnesses) == pytest.approx(1.30 * 1.25 * 1.20)
     assert {"mirage_archer_uptime_credit", "mirage_deadeye_uptime_credit", "fire_spell_on_hit_trigger_credit"} <= applied
 
 
 def test_no_ungated_name_multiplier_remains_in_scoring_or_sim():
     scoring_src = Path(official_credit.__file__).with_name("scoring.py").read_text(encoding="utf-8")
     sim_src = Path(sim.__file__).read_text(encoding="utf-8")
-    for needle in ("mult *= 1.28", "mult *= md_ceiling", "mult *= 1.15"):
+    for deleted in ("mult *= 1.28", "mult *= 1.15"):
+        assert deleted not in scoring_src, f"disproved flat multiplier {deleted} must be deleted"
+    assert "move_mps *= 1.22" not in sim_src, "disproved flat 1.22x Blink multiplier must be deleted"
+    for needle in ("mult *= ma_ceiling", "mult *= md_ceiling", "mult *= fsoh_ceiling"):
         i = scoring_src.index(needle)
         assert "_name_credit(" in scoring_src[max(0, i - 260):i], needle
-    for i in [j for j in range(len(sim_src)) if sim_src.startswith("move_mps *= 1.22", j)]:
-        assert "_blink_credit(" in sim_src[max(0, i - 80):i]
-    assert sim_src.count("move_mps *= 1.22") == 2
+    for i in [j for j in range(len(sim_src)) if sim_src.startswith("move_mps *= _blink_mult", j)]:
+        assert "_blink_credit(" in sim_src[max(0, i - 100):i]
+    assert sim_src.count("move_mps *= _blink_mult") == 2
 
 
 def test_promotion_without_evidence_is_rejected_at_load(edited_registry):
@@ -290,9 +317,11 @@ def test_infusion_supply_rates_are_gated():
         assert official_credit.allowed("infusion_remnant_supply_rates", "supply_rate")
     src = Path(official_credit.__file__).with_name("rotation_optimizer.py").read_text(encoding="utf-8")
     gate = src.index('"infusion_remnant_supply_rates"')
-    for rate in ("inf_supply_per_s += 0.35", "inf_supply_per_s += 0.28", "inf_supply_per_s += 0.32",
-                 "inf_supply_per_s += min(0.32"):
-        assert src.index(rate) > gate, "every named rate sits behind the gate"
+    for deleted in ("inf_supply_per_s += 0.35", "inf_supply_per_s += 0.28", "inf_supply_per_s += 0.32"):
+        assert deleted not in src, f"disproved fixed rate {deleted} must be deleted"
+    for rate in ("inf_supply_per_s += min(0.15", "inf_supply_per_s += 1.0 / oos_dur",
+                 "inf_supply_per_s += 1.0 / fb_cd", "inf_supply_per_s += 0.20"):
+        assert src.index(rate) > gate, "every bounded rate sits behind the gate"
     assert "if fire_payoff or supply_denied or inf_supply_per_s > 0.0:" in src, \
         "a denied supplier prices the cast as uninfused instead of leaving the infused value untouched"
 

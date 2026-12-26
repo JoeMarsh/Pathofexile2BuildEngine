@@ -3546,9 +3546,10 @@
             "test": "external:Map excerpt counts, shields and timing"
           },
           "engine": {
-            "state": "partial",
-            "note": "Device pool controls cover modifiers. Two state endpoints match even an empty inventory and do not establish observed contact. Isolated sensitivity replay only. Adjacent packs align with the aim line at unchanged travel distance. Validate against measured encounter data before changing the baseline.",
-            "test": "tests/test_map_device.py::test_city_rare_tablets_and_no_unearned_slot"
+            "state": "tested",
+            "note": "118/118 T15 waystone affixes unchanged in 1.0.1 build 27643583. v3.38 updates map_device.py City 25% reduced tablet effect scaling to round up (math.ceil per PoE2 1.0.1 patch notes) and stops zeroing TowerMapAdditionalModifier in City maps. Adjacent-pack exposure remains gated and unverified.",
+            "test": "tests/test_map_device.py::test_city_tablet_reduced_effect_rounds_up_poe2_101",
+            "patch": "poe2_1.0"
           },
           "website": {
             "state": "partial",
@@ -3577,14 +3578,14 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "Steam 27491293 BaseItemTypes Waystone (Tier 15), Mods domain 6 and 36, Tags map_key_high. See docs/research/waystone-device.md.",
+        "source": "Steam 27491293 and PoE2 1.0.1 build 27643583 (118/118 T15 affixes zero-diff) BaseItemTypes Waystone (Tier 15), Mods domain 6 and 36, Tags map_key_high, plus Patch 1.0.1 reduced-effect tablet round-up rule. See docs/research/waystone-device.md.",
         "url": "https://poe2db.tw/Waystones",
         "patch": "poe2_1.0",
         "stat_ids": [
           "map_pack_size_+%_final_from_map",
           "map_pack_size_+%"
         ],
-        "validation": "Synthetic route populations are not server measurements. No inferred shockwave, detonation or repeat hit credit."
+        "validation": "118/118 T15 waystone affixes verified zero-diff in 1.0.1 build 27643583. v3.38 aligns City 25% reduced tablet effect scaling in map_device.py to PoE2 1.0.1 round-up semantics (math.ceil) and retains TowerMapAdditionalModifier=1 in City maps. Synthetic route populations are not server measurements; no inferred shockwave, detonation or repeat hit credit."
       },
       "verification_questions": [
         "For fixed layout and tablet combinations, measure consecutive pack centroids, first aggro and surviving hostile counts before each cast. Compare standard and six-mod maps.",
@@ -4821,7 +4822,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 L20 Q0 unlinked BlinkPlayer 427 sets 536, BlinkReservationPlayer 9009 sets 8870. Preview act_int.lua:1193, act_int.lua:1303",
+        "source": "PoE2 1.0.1 build 27643583 L20 Q0 unlinked BlinkPlayer GE 427 stat set 536 (4.9m travel, 0.70s base cast time, 3.5s CD), BlinkReservationPlayer GE 9020 (1.0.0 GE 9009). Preview act_int.lua:1193, act_int.lua:1303.",
         "url": "https://poe2db.tw/us/Blink",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -4829,7 +4830,7 @@
           "blink_travel_distance",
           "blink_valid_placement_search_radius"
         ],
-        "validation": "The client types Blink as a dodge replacement with one use and a cooldown of 4.5 to 3.5 seconds. 0.3.0 states that it is no dodge roll. Four player accounts from 0.1 say no roll is possible while it recharges, and no account with a test disagrees. No 1.0 test was found. Whether the 0.7 second cast avoids a hit like the roll is open. If it never did, the best builds would lose up to 1.7 points."
+        "validation": "Client 27643583 confirms Blink is a 1-use dodge replacement with 4.9m travel, 0.70s cast time and 3.5s L20 cooldown. The flat 1.22x map speed multiplier was kinematically disproved in Batch 4 (a 4.9m teleport on 3.5s CD + 0.70s cast cannot yield 1.22x at realistic movement speeds) and replaced in v3.38 with (d_blink + v*cd)/(v*(cd + t_cast)), removing the 3.5s fallback when blink_cooldown is None/disabled. Official runs still earn 0 credit."
       },
       "verification_questions": [
         "During two telegraphs inside one Blink cooldown, can a roll or cast cancellation still occur? Compare both-set reservation, missing reservation and ordinary dodge."
@@ -4848,13 +4849,15 @@
           },
           "engine": {
             "state": "tested",
-            "note": "sim.py asks official_credit at each Blink site. Official runs get no movement, dodge or evasive-travel credit from the name. A paired experiment may apply them.",
-            "test": "tests/test_official_credit.py::test_blink_name_gives_no_official_map_or_dodge_credit",
+            "note": "v3.38 replaces the kinematically disproved flat 1.22x map speed multiplier with _blink_map_move_speed_mult bounded by 4.9m, blink_cooldown, blink_cast_time and move_speed_mod, and removes the 3.5s fallback when blink_cooldown is None/disabled. Official runs get 0 movement, dodge or evasive-travel credit.",
+            "test": "tests/test_v338_rules.py::test_blink_kinematic_speed_ceiling_and_no_disabled_fallback",
             "patch": "poe2_1.0"
           },
           "pob2": {
-            "state": "partial",
-            "note": "Both set flags normalised on XML export. Part two measured different cooldowns with and without Cooldown Recovery II."
+            "state": "tested",
+            "note": "Both set flags normalised on XML export. v3.38 exports BlinkPlayer blinkCastTime (0.70s base) and blinkTravelDistance (4.9m at L20) alongside blinkCooldown; disabled/unreserved Blink exports 0.",
+            "test": "tests/test_v338_rules.py::test_blink_kinematic_speed_ceiling_and_no_disabled_fallback",
+            "patch": "poe2_1.0"
           },
           "optimizer": {
             "state": "partial",
@@ -4872,12 +4875,18 @@
         "reservation_and_travel": {
           "kind": "fixed_value",
           "state": "supported",
-          "scope": "BlinkPlayer 427 set 536, BlinkReservationPlayer 9009 set 8870, level 20, quality 0, unlinked",
+          "scope": "PoE2 1.0.1 build 27643583 BlinkPlayer GE 427 set 536 (4.9m travel, 0.70s cast, 3.5s CD), BlinkReservationPlayer GE 9020 (both weapon sets), level 20, quality 0, unlinked",
           "evidence": [
             {
               "kind": "client_stat",
               "namespace": "client",
               "client_build": "27491293",
+              "patch": "poe2_1.0"
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27643583",
               "patch": "poe2_1.0"
             }
           ]
@@ -4885,11 +4894,12 @@
         "map_move_speed": {
           "kind": "benefit",
           "state": "unresolved",
-          "scope": "1.22 map movement multiplier from the gem name",
+          "scope": "1.0.1 kinematic ceiling (d_blink + v*cd)/(v*(cd + t_cast)) bounded by 4.9m travel, blink_cooldown, blink_cast_time and move_speed_mod (replaces disproved flat 1.22x; returns 1.0 when Blink is disabled/cooldown <= 0)",
           "assumptions": [
             "Blink is used on cooldown for travel"
           ],
-          "next": "During two telegraphs inside one Blink cooldown, can a roll or cast cancellation still occur? Compare both-set reservation, missing reservation and ordinary dodge."
+          "next": "During two telegraphs inside one Blink cooldown, can a roll or cast cancellation still occur? Compare both-set reservation, missing reservation and ordinary dodge.",
+          "control": "tests/test_v338_rules.py::test_blink_kinematic_speed_ceiling_and_no_disabled_fallback"
         },
         "dodge_adjustment": {
           "kind": "benefit",
@@ -5736,17 +5746,19 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "Pays nothing while the rule is open. Until v3.29 every level got the 40 charges a minute of level 20.",
-            "test": "tests/test_hand_curse.py::test_open_rules_pay_nothing",
+            "note": "v3.38 separates Alchemist's Boon out of verified recoveryFlasks[kind].regen in engine_bridge.lua into alchemistsBoonRegen (gated on active weapon set, SpiritUnreserved >= 0, Dex requirement and disableReason) and removes the hardcoded 40/60 constant across sim.py, _sim_kernel.c and poe2_sim. Official boss and map runs pay 0.0; experimental runs pay gem-scaled alchemistsBoonRegen once.",
+            "test": "tests/test_v338_rules.py::test_alchemists_boon_official_zero_leak_and_single_gem_scaled_experimental_credit",
             "patch": "poe2_1.0"
           },
           "pob2": {
-            "state": "partial",
-            "note": "Preview matched the rate at levels 4 and 20. Its global charge sum survived an inactive weapon set, insufficient Dexterity and over-reservation."
+            "state": "tested",
+            "note": "Preview act_dex.lua:72-75 still sums FlaskChargesGenerated unconditionally into modDB even on an inactive weapon set, low Dexterity or over-reserved Spirit; engine_bridge.lua now subtracts it from verified regen and zeroes alchemistsBoonRegen on illegal setups.",
+            "test": "tests/test_v338_rules.py::test_alchemists_boon_official_zero_leak_and_single_gem_scaled_experimental_credit",
+            "patch": "poe2_1.0"
           },
           "combat_lab": {
             "state": "partial",
-            "note": "Practice batches ten charges and substitutes 40 per minute when the measured parameter is missing. Verify source and timing before crediting recovery."
+            "note": "Practice should consume the single gem-scaled alchemistsBoonRegen parameter only in experimental mode; verify slot eligibility and carry timing before granting official credit."
           },
           "inspector": {
             "state": "partial",
@@ -5754,9 +5766,9 @@
           }
         },
         "parked": {
-          "effect": "None on the builds that count today, because none of them names it.",
-          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
-          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
+          "effect": "Official leak closed in v3.38 (0.0 official credit across all builds including HC Deadeye::Lightning Arrow [HA] and Infiltrator::Gas Arrow [HA]).",
+          "measured_on": "Phase 4 Batch 4 audit on PoE2 1.0.1 build 27643583, 26 December 2026.",
+          "returns_when": "In-game flask counter footage establishes slot delivery, carry and modifier rules, or a patch changes Alchemist's Boon."
         }
       },
       "status": "unverified_hypothesis",
@@ -5768,18 +5780,18 @@
         "kind": "state",
         "name": "passive flask charge generation"
       },
-      "summary": "Active Alchemist's Boon supplies 24 to 40 charges per minute at levels 4 to 20, plus six at 20 standard quality. Slot eligibility, timing, carry and modifier interactions require separate controls.",
+      "summary": "Active Alchemist's Boon supplies 24 to 40 charges per minute at levels 4 to 20, plus six at 20 standard quality. Slot eligibility, timing, carry and modifier interactions remain unverified. v3.38 closed the official modDB leak in engine_bridge.lua and removed the hardcoded 40/60 double-count in sim.py, _sim_kernel.c and poe2_sim.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 ActiveSkills 925, GrantedEffects 433, stat set 542, quality 238 and Preview charge-generation controls",
+        "source": "PoE2 1.0.1 build 27643583 ActiveSkills 925, GrantedEffects 433, stat set 542, quality 238 (unchanged from 1.0.0) and Preview charge-generation controls",
         "url": "https://poe2db.tw/us/Alchemists_Boon",
         "patch": "poe2_1.0",
         "stat_ids": [
           "skill_alchemists_boon_generate_x_charges_for_any_flask_per_minute"
         ],
-        "validation": "Preview reported 0.4 and 0.5 charges per second at level 4, and 40/60 and 46/60 at level 20, for standard quality 0 and 20. The configured modifier does not prove actual charge delivery."
+        "validation": "Preview act_dex.lua:72-75 reported 0.4 and 0.5 charges/s at L4 and 40/60 and 46/60 at L20 (Q0/Q20), but previously leaked FlaskChargesGenerated into verified recoveryFlasks[kind].regen even on inactive weapon sets, low Dexterity, or over-reserved Spirit, and experimental sim added another hardcoded 40/60 (>2x double-count). v3.38 separates alchemistsBoonRegen out of verified regen so Official pays 0.0 and Experimental pays the gem-scaled value once."
       },
       "verification_questions": [
         "Does each equipped standard flask accrue independently, and when do fractional charges become usable?",
@@ -5787,15 +5799,16 @@
       ],
       "validation": {
         "level": "weak",
-        "checked": "2026-12-24",
+        "checked": "2026-12-26",
         "patch": "poe2_1.0",
         "sources": [
           "client build 27491293, stat set 542",
+          "client build 27643583 (PoE2 1.0.1), ActiveSkills 925 / GrantedEffects 433 / stat set 542 / quality 238 (unchanged)",
           "https://poe2db.tw/us/Alchemists_Boon"
         ],
         "checked_by": "two auditors",
         "refutation": "The second auditor agrees that nothing shows the charges in a fight.",
-        "score_effect": "None. No leading build uses it.",
+        "score_effect": "v3.38 closes the official leak (~0.667-0.767 charges/s previously leaked to HC builds carrying Alchemist's Boon, such as Deadeye::Lightning Arrow [HA] and Infiltrator::Gas Arrow [HA]) and fixes the >2x experimental double-count.",
         "overturned_by": "A film with both flask counters rising without kills."
       }
     },
@@ -5960,15 +5973,15 @@
         "kind": "state",
         "name": "boss damage uptime"
       },
-      "summary": "A fixed 1.28 boss damage multiplier was applied whenever Mirage Archer or Projected Mirage was enabled. Duration over dodge cooldown is an estimate. No paid activation or damage share is established.",
+      "summary": "Projected Mirage (60 Spirit, 6.0s L20 / 7.0s Q20 duration, 10.0s cooldown, -30% damage, CannotConsumeCharges) spawns on Dodge Roll. The former flat 1.28x main-skill multiplier was disproved and deleted in v3.38. Experimental boss-only credit now uses a secondary witness ceiling from MetaMirageArcherPlayer, excluding empty groups, Blink builds, incompatible crossbow ammo gems, and map packs. Official runs pay 1.0.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 MetaMirageArcherPlayer effect 454 set 568, SupportMirageArcherPlayer 455, MirageArcherSpawnPlayer 456. Engine scoring.py honest_meta_dps_multiplier.",
+        "source": "PoE2 1.0.1 build 27643583 MetaMirageArcherPlayer GE 454 set 568, SupportMirageArcherPlayer GE 455, MirageArcherSpawnPlayer GE 456 (60 Spirit, 6.0s@L20 / 7.0s@Q20, 10.0s CD, -30% dmg, CannotConsumeCharges). Engine scoring.py honest_meta_dps_multiplier and optimizer.py.",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "Client record review only. The multiplier is an estimate attached to the gem name. No activation count, uptime or damage share was measured. A Detonator inside the mirage no longer counts as setting off every Stormblast Bolt. The mirage needs a dodge and has a 10 second cooldown. Saved builds that relied on it keep 0.16 to 0.18 of their boss damage, builds with their own Detonator keep all of it."
+        "validation": "Batch 6 1.0.1 audit disproved the flat 1.28x multiplier. v3.38 mirrors the Mirage Deadeye fix: witness-based boss-only ceiling from the socketed secondary ranged skill inside MetaMirageArcherPlayer, zero on empty groups, Blink builds, and map packs, plus primary MirageArcherCanUse crossbow filtering. Real boss uptime and damage share remain unmeasured."
       },
       "parts": {
         "client_record": {
@@ -5981,18 +5994,25 @@
               "namespace": "client",
               "client_build": "27491293",
               "patch": "poe2_1.0"
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27643583",
+              "patch": "poe2_1.0"
             }
           ]
         },
         "uptime_multiplier": {
           "kind": "benefit",
           "state": "unresolved",
-          "scope": "1.28x applied to boss damage whenever the gem is enabled",
+          "scope": "Boss-only witness ceiling from MetaMirageArcherPlayer secondary ranged skill (replaces disproved flat 1.28x; returns 1.0 on empty groups, Blink builds, and map packs)",
           "assumptions": [
             "The effect is active for the stated share of the fight",
             "Preview excludes the skill from full DPS"
           ],
-          "next": "Per dodge roll, how long does the mirage persist, how many attacks does it make and at what damage share against a single boss?"
+          "next": "Per dodge roll, how long does the mirage persist, how many attacks does it make and at what damage share against a single boss?",
+          "control": "tests/test_v338_rules.py::test_projected_mirage_witness_ceiling_blink_and_crossbow_guards"
         }
       },
       "verification_questions": [
@@ -6003,8 +6023,8 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "scoring.honest_meta_dps_multiplier asks official_credit. Official runs apply 1.0. A paired experiment may apply the estimate.",
-            "test": "tests/test_official_credit.py::test_name_multipliers_need_a_verified_rule",
+            "note": "v3.38 deletes the disproved flat 1.28x name multiplier. scoring.honest_meta_dps_multiplier uses a boss-only witness ceiling from MetaMirageArcherPlayer, returning 1.0 on empty groups, Blink builds, and map packs (for_pack=True). Official runs always apply 1.0.",
+            "test": "tests/test_v338_rules.py::test_projected_mirage_witness_ceiling_blink_and_crossbow_guards",
             "patch": "poe2_1.0"
           },
           "trainer": {
@@ -6012,13 +6032,16 @@
             "note": "Reaches the trainer through boss and map simulation and the rotation optimizer. No trainer-level replay yet."
           },
           "optimizer": {
-            "state": "partial",
-            "note": "rotation_optimizer.py line 1159 uses the same gated helper. A Detonator inside the mirage no longer counts as setting off every Stormblast Bolt. The mirage needs a dodge and has a 10 second cooldown.",
-            "test": "tests/test_paid_triggers.py::test_a_detonator_in_a_mirage_does_not_set_off_every_bolt"
+            "state": "tested",
+            "note": "v3.38 filters auto-socketed crossbow candidates in _pick_mirage_secondary_ranged_gem to primary MirageArcherCanUse skills (excluding the 6 primary-lacking *AmmoPlayer gems). A Detonator inside the mirage still never detonates every bolt.",
+            "test": "tests/test_v338_rules.py::test_projected_mirage_witness_ceiling_blink_and_crossbow_guards",
+            "patch": "poe2_1.0"
           },
           "pob2": {
-            "state": "partial",
-            "note": "Preview exports the skill outside full DPS. Its own trigger rate was not compared with the estimate."
+            "state": "tested",
+            "note": "v3.38 engine_bridge.lua evalWitnessGroup scans displaySkillList past MetaMirageArcherPlayer and MirageArcherSpawnPlayer to witness the socketed ranged attack's ownDps while preserving spawn duration and cooldown.",
+            "test": "tests/test_v338_rules.py::test_projected_mirage_witness_ceiling_blink_and_crossbow_guards",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Per dodge roll, how long does the mirage persist, how many attacks does it make and at what damage share against a single boss?",
@@ -6130,19 +6153,19 @@
         "kind": "state",
         "name": "boss damage uptime"
       },
-      "summary": "A fixed 1.15 boss damage multiplier was applied whenever Fire Spell on Hit was enabled. Energy gain per hit and the socketed spell's cost determine the trigger rate, and neither was priced.",
+      "summary": "Fire Spell on Melee Hit triggers socketed Fire Spells from melee hit energy. The former flat 1.15x name multiplier was disproved (it credited non-melee builds, empty groups and map packs) and deleted in v3.38. Experimental boss-only credit now requires a melee attack and a live MetaCastFireSpellOnHitPlayer witness with trigger_rate > 0 and own_dps > 0; official runs pay 1.0.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 MetaCastFireSpellOnHitPlayer effect 9266 set 9177, level 20, quality 0: 300 centienergy per monster power on hit, +57% energy generated, triggers at maximum energy of socketed skills.",
+        "source": "PoE2 1.0.1 build 27643583 ActiveSkills 1004 (Fire Spell on Melee Hit), MetaCastFireSpellOnHitPlayer GE 9277/9278 (1.0.0 GE 9266 set 9177), L20 Q0: 300 centienergy per monster power on melee hit, +57% energy generated, +400% inc spell damage, no_cost.",
         "patch": "poe2_1.0",
         "stat_ids": [
           "cast_fire_spell_on_hit_gain_X_centienergy_per_monster_power_on_hit",
           "energy_generated_+%",
           "generic_ongoing_trigger_triggers_at_maximum_energy"
         ],
-        "validation": "Client record review only. The multiplier is an estimate attached to the gem name. No activation count, uptime or damage share was measured."
+        "validation": "Batch 6 1.0.1 audit disproved the flat 1.15x name multiplier (which previously credited 3/3 non-melee builds on both bosses and map packs). v3.38 replaces it with a boss-only witness ceiling requiring a melee attack and socketed Fire Spell trigger_rate > 0. Real in-game trigger counts against a lone boss remain unmeasured."
       },
       "parts": {
         "client_record": {
@@ -6155,18 +6178,25 @@
               "namespace": "client",
               "client_build": "27491293",
               "patch": "poe2_1.0"
+            },
+            {
+              "kind": "client_stat",
+              "namespace": "client",
+              "client_build": "27643583",
+              "patch": "poe2_1.0"
             }
           ]
         },
         "uptime_multiplier": {
           "kind": "benefit",
           "state": "unresolved",
-          "scope": "1.15x applied to boss damage whenever the gem is enabled",
+          "scope": "Boss-only witness ceiling from MetaCastFireSpellOnHitPlayer (requires melee main attack, trigger_rate > 0 and own_dps > 0; replaces disproved flat 1.15x; returns 1.0 on empty/non-melee groups and map packs)",
           "assumptions": [
             "The effect is active for the stated share of the fight",
             "Preview excludes the skill from full DPS"
           ],
-          "next": "For a stated hit rate and socketed spell, how many triggers per second occur against one boss, and what does Preview's own trigger rate report?"
+          "next": "For a stated hit rate and socketed spell, how many triggers per second occur against one boss, and what does Preview's own trigger rate report?",
+          "control": "tests/test_v338_rules.py::test_fire_spell_on_hit_requires_melee_and_triggered_fire_spell_witness"
         }
       },
       "verification_questions": [
@@ -6177,8 +6207,8 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "scoring.honest_meta_dps_multiplier asks official_credit. Official runs apply 1.0. A paired experiment may apply the estimate.",
-            "test": "tests/test_official_credit.py::test_name_multipliers_need_a_verified_rule",
+            "note": "v3.38 deletes the disproved flat 1.15x name multiplier. scoring.honest_meta_dps_multiplier requires a melee main attack and a live MetaCastFireSpellOnHitPlayer witness (trigger_rate > 0, own_dps > 0) on bosses only, returning 1.0 on empty/non-melee groups and map packs (for_pack=True). Official runs always apply 1.0.",
+            "test": "tests/test_v338_rules.py::test_fire_spell_on_hit_requires_melee_and_triggered_fire_spell_witness",
             "patch": "poe2_1.0"
           },
           "trainer": {
@@ -6190,8 +6220,10 @@
             "note": "rotation_optimizer.py line 1159 uses the same gated helper."
           },
           "pob2": {
-            "state": "partial",
-            "note": "Preview exports the skill outside full DPS. Its own trigger rate was not compared with the estimate."
+            "state": "tested",
+            "note": "v3.38 engine_bridge.lua evalWitnessGroup switches to the socketed Fire Spell inside MetaCastFireSpellOnHitPlayer and exports grantedEffectId, ownDps and triggerRate; non-melee groups witness triggerRate = 0.",
+            "test": "tests/test_v338_rules.py::test_fire_spell_on_hit_requires_melee_and_triggered_fire_spell_witness",
+            "patch": "poe2_1.0"
           }
         },
         "next": "For a stated hit rate and socketed spell, how many triggers per second occur against one boss, and what does Preview's own trigger rate report?",
@@ -6290,25 +6322,26 @@
         "kind": "state",
         "name": "infused cast share"
       },
-      "summary": "Fixed remnant supply rates per second (Orb of Storms 0.35, Snap 0.32, Frost Bomb 0.28, Siphon Elements 0.08 to 0.32) were assigned by gem name and raised the share of casts priced on the infused stat set. No creation or pickup count was measured. Two auditors counted Frost Bomb alone, see frost_bomb_cold_pickup. A bomb cannot reach 0.28 a second, and Orb of Storms and a shocking Siphon Elements leave Lightning, which none of these skills uses.",
+      "summary": "Remnant supply rates per second against a single boss remain unverified and pay nothing officially. v3.38 removes Solar Orb from _INFUSION_GENERATOR_SKILLS, enforces strict Cold/Fire/Lightning element matching (unless Elemental Equilibrium is allocated) and Elemental Focus ailment lockout, blocks optimize_clear_rotation from unlocking unthrottled infused clear spells, and caps experimental rates to 1.0.1 cooldown ceilings (Frost Bomb <= 1/6.0s, Orb of Storms <= 1/12.0s passive expiry, Siphon Elements <= 0.15 without 0.08 floor).",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "Engine rotation_optimizer.py infusion blending. No client stat fixes a remnant rate against a single boss.",
+        "source": "PoE2 1.0.1 build 27643583 skill records (Frost Bomb 6.0s CD Cold, Orb of Storms 12.0s passive Lightning, Snap 4.0s CD ailment-consuming, Siphon Elements 15% cap, Solar Orb non-supplier) and engine rotation_optimizer.py / optimizer.py audit.",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "Implementation review only. The rates are estimates. Related pickup questions are tracked by siphon_fire_pickup and living_bomb_fire_pickup."
+        "validation": "Implementation and 1.0.1 client audit (Batch 4, build 27643583). Disproved fixed name-only rates, element-mismatched credit, Solar Orb mislisting, and clear-rotation pack infusion bypass were removed in v3.38. Creation and pickup counts against a lone boss remain unmeasured."
       },
       "parts": {
         "supply_rate": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "Remnants per second credited to a named supplier on one boss",
+          "scope": "Element-matched remnants per second credited to a supplier on one boss in experimental mode only (Frost Bomb <= 1/6.0s, Orb of Storms <= 1/12.0s passive, Siphon Elements <= min(0.15, 0.05*spd*ail_p), Snap gated on non-Snap ailment; Solar Orb excluded).",
           "assumptions": [
             "Every created remnant is collected before the next cast"
           ],
-          "next": "On one boss, how many infusion remnants per second does each supplier create and how many are collected, with and without the main spell being cast?"
+          "next": "On one boss, how many infusion remnants per second does each supplier create and how many are collected, with and without the main spell being cast?",
+          "control": "tests/test_v338_rules.py::test_infusion_element_matching_solar_orb_clear_isolation_and_ceilings"
         },
         "triggered_comet_share": {
           "kind": "frequency",
@@ -6345,18 +6378,19 @@
         "systems": {
           "optimizer": {
             "state": "tested",
-            "note": "Without a verified supply the search selects the uninfused part of Ice Nova, Spark, Fireball, Firestorm and Ball Lightning.",
-            "test": "tests/test_audited_prices.py::test_infused_parts_need_a_verified_supply_of_infusions",
+            "note": "v3.38 removes Solar Orb from _INFUSION_GENERATOR_SKILLS, enforces strict Cold/Fire/Lightning supplier-to-consumer matching (unless Elemental Equilibrium is allocated), enforces Elemental Focus ailment lockout, and blocks optimize_clear_rotation (for_pack=True) from unlocking unthrottled infused clear spells. Official search selects uninfused parts.",
+            "test": "tests/test_v338_rules.py::test_infusion_element_matching_solar_orb_clear_isolation_and_ceilings",
             "patch": "poe2_1.0"
           },
           "engine": {
-            "state": "partial",
-            "note": "The paid cycle no longer cuts an uninfused part a second time. The fire path keeps its own cycle. A paid fixture for cold and lightning suppliers is still needed.",
-            "test": "tests/test_audited_prices.py::test_an_uninfused_part_is_not_cut_a_second_time"
+            "state": "tested",
+            "note": "v3.38 enforces element matching, Elemental Focus lockout, and 1.0.1 cooldown ceilings in _paid_boss_cycle (Frost Bomb <= 1/6.0s, Orb of Storms <= 1/12.0s passive, Siphon Elements <= 0.15 with no 0.08 floor, Snap gated on non-Snap ailment) and blocks pack infusion unlock in rare/clear rotations. Official mode pays 0.",
+            "test": "tests/test_v338_rules.py::test_infusion_element_matching_solar_orb_clear_isolation_and_ceilings",
+            "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "partial",
-            "note": "Reaches fitness through the paid boss cycle. No trainer-level replay yet."
+            "note": "Reaches fitness through sync_main_skill_stat_set (now passing main_gem, main_supports, nodes and for_pack) and the paid boss cycle. No trainer-level replay yet."
           }
         },
         "next": "First let the search find a triggered Comet. For a hand-cast Comet a share of 0.25 adds 0.4 to 1.6 points and 1.0 adds 2.2 to 6.4."
@@ -7609,17 +7643,17 @@
         "kind": "skill",
         "name": "Glacial Lance and other skills that take a Frenzy Charge with every use"
       },
-      "summary": "Combat Frenzy grants one Frenzy Charge for a Freeze, an Electrocute or a Pin, at most one per cooldown. A skill that takes a charge with every use gets its stronger part only for that share of its uses, and never holds the charges for bonuses per charge.",
+      "summary": "Combat Frenzy grants one Frenzy Charge for a Freeze, Electrocute or Pin, at most once per cooldown (6.1s at L20; no SkillType.Cooldown tag; Q20 +10% extra charge). v3.38 closed the official-mode bypass where non-consuming skills still received useFrenzyCharges / Resonance usePowerCharges credit, and added Resonance and rival-consumer guards (Ferocity, Tumult, Charge Regulation, Barrage) in charge_cycle.py.",
       "pricing_constraints": {
         "interaction_mode": "debuff_feed"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills 996 (Glacial Lance) and 946 (Combat Frenzy), KeywordPopups for Freeze.",
+        "source": "PoE2 1.0.1 build 27643583 ActiveSkills 996 (Glacial Lance), ActiveSkills 946 / GrantedEffects 457 (Combat Frenzy: no SkillType.Cooldown, Q20 +10%, Charge Profusion II), KeywordPopups for Freeze.",
         "patch": "poe2_1.0",
         "stat_ids": [
           "skill_combat_frenzy_x_ms_cooldown"
         ],
-        "validation": "Until v3.18 Combat Frenzy counted as a full stock that never ran out, so every Glacial Lance exploded and every charge also gave its bonuses. At gem level 20 the cooldown is 6.1 s and the builds throw 1.3 to 2.6 lances per second, so at most 6 to 13% of the uses can take a charge, about 5% on packs and nearly none on a lone boss."
+        "validation": "Batch 6 1.0.1 audit caught an official-mode bypass in verifier.py and optimizer.py that granted useFrenzyCharges (or Resonance usePowerCharges) to non-consuming skills without checking combat_frenzy_supply. v3.38 gates both consuming and non-consuming Combat Frenzy credit behind official_credit.allowed('combat_frenzy_supply', ...) and adds stats.resonance_keystone and rival-consumer guards in charge_cycle.py."
       },
       "verification_questions": [
         "How often per minute does a cold build gain a Frenzy Charge from Combat Frenzy on a lone boss and while clearing a map, Electrocute and Pin included?",
@@ -7631,14 +7665,14 @@
           "trainer": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Combat Frenzy no longer gives a skill that takes charges a permanent stock.",
+            "note": "Combat Frenzy pays 0 official credit on both consuming and non-consuming skills; positive control applies only when experimental combat_frenzy_supply is explicitly enabled.",
             "test": "tests/test_charge_cycle.py::test_combat_frenzy_never_fills_a_skill_that_takes_the_charges"
           },
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "The counted share is worked out for bosses and packs and pays nothing while the rule is unverified.",
-            "test": "tests/test_charge_cycle.py::test_a_found_charge_pays_for_one_use_per_freeze_and_cooldown"
+            "note": "v3.38 closes the official-mode non-consuming Combat Frenzy bypass in verifier.py and optimizer.py (0 official credit for both consuming and non-consuming skills) and adds Resonance keystone and rival-consumer guards (Ferocity, Tumult, Charge Regulation, Barrage) in charge_cycle.py.",
+            "test": "tests/test_v338_rules.py::test_combat_frenzy_official_bypass_closed_and_resonance_rival_guards"
           },
           "pob2": {
             "state": "partial",
@@ -7692,7 +7726,8 @@
               "text": "While active, grants you a [Charges|Frenzy Charge] when you [Freeze], [Electrocute] or [Pinned|Pin] an enemy. This can only occur once every few seconds."
             }
           ],
-          "next": "Film with the buff bar in view, Electrocute and Pin builds as well."
+          "next": "Film with the buff bar in view, Electrocute and Pin builds as well.",
+          "control": "tests/test_v338_rules.py::test_combat_frenzy_official_bypass_closed_and_resonance_rival_guards"
         }
       }
     },
@@ -10059,7 +10094,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client: gem texts and stat sets. Rolling Slam \"Slam the ground to Stun enemies and knock them away, then continue forward and perform a devastating second Slam\", 272% and 543% of base at level 20 and one to two on every level.",
+        "source": "PoE2 1.0.1 build 27643583 gem texts and stat sets: Rolling Slam 272%/543% (1:2), Tempest Flurry 140%/140%/140%/452%, Blade Plunge 94% vs Buried Blade 78% (ratio 0.830; 1.0.1 also changed Buried Blade 10->12 and Molten Crash -70%->-40%).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "active_skill_damage_+%_final_against_heavy_stunned_enemies",
@@ -10088,8 +10123,8 @@
           },
           "engine": {
             "state": "tested",
-            "note": "The Buried Blade deals no damage in the bridge. PARTS_AT_ONCE pays its counted share, and with_all_parts carries a factor above 1 into the boss fight and the score.",
-            "test": "tests/test_audited_prices.py::test_a_buried_blade_is_not_paid_on_every_use",
+            "note": "The Buried Blade deals no damage in the bridge. v3.38 updates PARTS_AT_ONCE Blade Plunge extra share from stale 0.297 (0.89/3) to 0.277 (1.0.1 0.78/0.94 / 3) and tightens Rolling Slam (0.50 -> 0.214) and Tempest Flurry (0.54 -> 0.25) experimental bounds. Official runs still pay 1.0.",
+            "test": "tests/test_v338_rules.py::test_own_parts_at_once_101_ratios_and_tightened_bounds",
             "patch": "poe2_1.0"
           }
         },
@@ -10103,7 +10138,7 @@
         "rolling_slam": {
           "kind": "eligibility",
           "state": "supported",
-          "scope": "The first slam next to the second. The share of uses that misses is open.",
+          "scope": "The first slam next to the second (v3.38 experimental extra tightened 0.50 -> 0.214 to account for missed uses). The share of uses that misses is open.",
           "evidence": [
             {
               "kind": "observed",
@@ -10163,7 +10198,7 @@
         "tempest_flurry": {
           "kind": "eligibility",
           "state": "unresolved",
-          "scope": "The third and fourth use of a series next to the first two. Three strikes and one with 4.52 against 1.4 of base damage.",
+          "scope": "The third and fourth use of a series next to the first two. Three strikes and one with 4.52 against 1.4 of base damage (v3.38 experimental extra tightened 0.54 -> 0.25 for moving-boss series interruption).",
           "evidence": [
             {
               "kind": "client_stat",
@@ -10243,7 +10278,7 @@
         "blade_plunge": {
           "kind": "eligibility",
           "state": "unresolved",
-          "scope": "One of the three Buried Blades next to the plunge. The fissures run to three sides from 3 m on. A share of one in three is priced for a boss of human size.",
+          "scope": "One of the three Buried Blades next to the plunge (1.0.1 ratio 0.78 / 0.94 = 0.830, experimental extra 0.277). The fissures run to three sides from 3 m on. A share of one in three is priced for a boss of human size.",
           "evidence": [
             {
               "kind": "client_stat",
@@ -10270,7 +10305,8 @@
               "conditions": "Large boss alone, 10:38 to 11:04, before release: six held uses in 21 seconds, at most one of three blades beside the boss."
             }
           ],
-          "next": "Count uses against a lone boss with the counter visible. The Explosion after the channel is not paid at all, and players hold the skill 0.7 to 2.1 seconds."
+          "next": "Count uses against a lone boss with the counter visible. The Explosion after the channel is not paid at all, and players hold the skill 0.7 to 2.1 seconds.",
+          "control": "tests/test_v338_rules.py::test_own_parts_at_once_101_ratios_and_tightened_bounds"
         },
         "stampede": {
           "kind": "frequency",
@@ -11253,9 +11289,10 @@
         "next": "Find a film of one trap that goes off twice, without Living Lightning.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Behind the gate, limited by cooldown, activations and the limit of five traps at once.",
-            "test": "tests/test_hazard_rotation.py::test_rearmed_hazards_need_their_own_part_to_feed_the_triggered_skill"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Behind the gate, limited by cooldown, activations and trap limit (TrapBaseLimit=7 in 1.0.1 build 27643583). v3.38 adds DEFAULT_REARM_TIME=0.75 fallback when hazard_rearm_chance > 0 and hazard_rearm_time == 0, applies moving-boss decay to Heavy Trap's 4.0s rearm delay, and stops giving non-trap Spearfield boss_share=1.0; parts.rearm remains unresolved and unpaid officially.",
+            "test": "tests/test_v338_rules.py::test_hazard_rearm_fallback_heavy_trap_decay_and_spearfield_boss_share"
           },
           "trainer": {
             "state": "partial",
@@ -11368,14 +11405,23 @@
               "patch": "poe2_1.0",
               "row": "KeywordPopups 1123",
               "text": "Hazards can be made to Rearm after enemies set them off, allowing them to be set off again before they are destroyed."
+            },
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27643583",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 1127",
+              "text": "Hazards can be made to Rearm after enemies set them off, allowing them to be set off again before they are destroyed."
             }
           ],
-          "next": "Find a film of one trap going off twice, without Living Lightning."
+          "next": "Find a film of one trap going off twice, without Living Lightning.",
+          "control": "tests/test_v338_rules.py::test_hazard_rearm_fallback_heavy_trap_decay_and_spearfield_boss_share"
         }
       },
       "validation": {
         "level": "good",
-        "checked": "2026-12-23",
+        "checked": "2026-12-26",
         "patch": "poe2_1.0",
         "sources": [
           "Client build 27491293, PassiveSkills graph id 38263 and stat set 1011: skill_is_triggered_when_your_hazard_triggers",
@@ -11383,7 +11429,8 @@
           "https://pathofexile2.com/community/post/683 (1.0.0 notes, hazards can only be triggered while armed)",
           "https://www.youtube.com/watch?v=nnCVVi0Ka4A 0:36.37 to 0:37.00",
           "https://www.youtube.com/watch?v=nHMdO_w_k7k 0:20.45 to 0:20.95",
-          "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557"
+          "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557",
+          "26 December 2026: confirmed in 1.0.1 client build 27643583 (TrapBaseLimit=7, KeywordPopups 1127 Rearm); rearm stays unresolved, v3.38 tightened hazard_rotation.py"
         ],
         "checked_by": "Two auditors, the second one from the sources alone. The integrator compared their claims with the client rows and the film times.",
         "refutation": "Looked for a chance or a condition in the passive, the skill, its tags and stats, for a change in 20 official 1.0 posts and for reports that darts do not fire. None found. Living Lightning can explain some later hits, but not the visible cross of darts nor the Maim.",
@@ -15731,11 +15778,11 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "Eight 1.0 films, groups of hits counted: four players without Minions (117 in 1,668 s) and two with Minions (100 in 1,537 s). The client names the AI scripts of monsters but does not contain them.",
+        "source": "Eight 1.0 films (117 hits in 1,668 s without Minions vs 100 in 1,537 s with Minions) plus PoE2 1.0.1 build 27643583 client audit: Ravenous Swarm (ActiveSkills 941) and Mist Raven (ActiveSkills 292) have MinionsAreUndamagable; Meat Shield I/II (GrantedEffects 946/947) grant no Taunt.",
         "url": "https://www.youtube.com/watch?v=vkcC6SCj-zk",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "4.2 groups of hits a minute without and 3.9 with Minions. Two Minion players are too few for a value, and packs cannot be told apart there. The start of a pack fight still keeps the player 9 m away."
+        "validation": "4.2 groups of hits a minute without and 3.9 with Minions (~7% difference, too small to verify 50%/30%). v3.38 excludes untargetable minions (Ravenous Swarm, Mist Raven / MinionsAreUndamagable) and single stationary non-taunting totems (Dark Effigy, Mortar Cannon, Spell Totem) even in experimental mode. Official runs pay 0%."
       },
       "verification_questions": [
         "What share of a pack's attacks hits the player when Minions stand in front, counted per pack?"
@@ -15745,9 +15792,10 @@
         "next": "Count hits per pack of more Minion players on 1.0 film.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Both shares are behind the gate. The share for bosses is separate and close to film.",
-            "test": "tests/test_combat_mechanics.py::test_an_army_takes_no_attacks_off_the_player_without_a_rule"
+            "state": "tested",
+            "note": "Both shares stay behind the gate (0% officially). v3.38 excludes untargetable minions (Ravenous Swarm, Mist Raven / MinionsAreUndamagable) and single stationary non-taunting totems (Dark Effigy, Mortar Cannon, Spell Totem) from experimental 50%/30% pack/rare meatshield credit.",
+            "test": "tests/test_v338_rules.py::test_army_draws_pack_attacks_excludes_untargetable_minions_and_single_totems",
+            "patch": "poe2_1.0"
           }
         },
         "parked": {
@@ -15762,16 +15810,18 @@
           "state": "unresolved",
           "scope": "Share of the attacks of normal packs and of rare monsters that go to Minions or Totems.",
           "evidence": [],
-          "next": "Count hits per pack on film."
+          "next": "Count hits per pack on film.",
+          "control": "tests/test_v338_rules.py::test_army_draws_pack_attacks_excludes_untargetable_minions_and_single_totems"
         }
       },
       "validation": {
         "level": "weak",
-        "checked": "2026-12-24",
+        "checked": "2026-12-26",
         "patch": "poe2_1.0",
         "sources": [
           "https://www.youtube.com/watch?v=vkcC6SCj-zk",
-          "https://www.youtube.com/watch?v=lkltD39W0GM"
+          "https://www.youtube.com/watch?v=lkltD39W0GM",
+          "client build 27643583 (PoE2 1.0.1), MinionsAreUndamagable on Ravenous Swarm (AS 941) & Mist Raven (AS 292); Meat Shield I/II (GE 946/947)"
         ],
         "checked_by": "one auditor",
         "refutation": "The auditor compared players with and without Minions and found hardly a difference.",
@@ -15790,16 +15840,16 @@
         "kind": "state",
         "name": "Time between packs"
       },
-      "summary": "Both skills carry the player to enemies nearby. The map simulation paid 12% more movement speed and 22% shorter ways between packs for it without a source. Until the gain is timed the engine pays neither.",
+      "summary": "Eviscerate and Flicker Strike teleport to nearby enemies, but inter-pack travel speed has not been timed. v3.38 closed an official leak where Flicker Strike received engage_dist_mult 0.78-0.85 via range_m >= 7.0 and tightened experimental Eviscerate (0.92 engage mult, no stacked 1.12x move speed).",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "Skill text of the 1.0 client: Eviscerate teleports to enemies around the player.",
+        "source": "PoE2 1.0.1 build 27643583: Eviscerate GE 653 / stat set 849 (consumes Frenzy Charges), Flicker Strike GE 37 / stat set 41. Official Flicker Strike engage_dist_mult leak closed in sim.py.",
         "url": "https://poe2db.tw/us/Eviscerate",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "No film was timed."
+        "validation": "Client 27643583 check and Batch 5 engine audit. No film was timed. Official runs now force melee 1.04 engage distance for both Flicker Strike and Eviscerate; experimental Eviscerate no longer stacks 0.78 engage mult with 1.12x move speed."
       },
       "verification_questions": [
         "How much faster does a player cross a map with Eviscerate than the same character walking between packs?"
@@ -15809,9 +15859,10 @@
         "next": "Time the ways between packs on 1.0 film of Eviscerate.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Speed and distance are behind the gate. The reach of the skill inside a pack counts as before.",
-            "test": "tests/test_combat_mechanics.py::test_teleport_strikes_cross_maps_no_faster_without_a_rule"
+            "state": "tested",
+            "note": "v3.38 closes the official Flicker Strike range_m >= 7.0 engage_dist_mult leak (both Flicker Strike and Eviscerate use 1.04 melee engage distance officially), removes dead p_travel=='flicker', and tightens experimental Eviscerate to 0.92 engage mult without stacking 1.12x move speed.",
+            "test": "tests/test_v338_rules.py::test_flicker_strike_official_leak_closed_and_eviscerate_tightened",
+            "patch": "poe2_1.0"
           }
         },
         "parked": {
@@ -15826,20 +15877,22 @@
           "state": "unresolved",
           "scope": "Time a player saves between packs, not inside one.",
           "evidence": [],
-          "next": "Time the ways between packs."
+          "next": "Time the ways between packs.",
+          "control": "tests/test_v338_rules.py::test_flicker_strike_official_leak_closed_and_eviscerate_tightened"
         }
       },
       "validation": {
         "level": "weak",
-        "checked": "2026-12-24",
+        "checked": "2026-12-26",
         "patch": "poe2_1.0",
         "sources": [
           "client build 27491293",
+          "client build 27643583 (PoE2 1.0.1), Eviscerate GE 653 / SS 849 and Flicker Strike GE 37 / SS 41",
           "https://poe2db.tw/us/Eviscerate"
         ],
         "checked_by": "one auditor",
         "refutation": "Not tried yet.",
-        "score_effect": "Between -1.7 and +1.4 points on six Eviscerate builds.",
+        "score_effect": "Official Flicker Strike map runs lose the leaked 0.78-0.85 engage distance bonus; experimental Eviscerate inter-pack speed is tightened from stacked +49.3% to 0.92 engage distance alone.",
         "overturned_by": "Film that times both ways of crossing a map."
       }
     },

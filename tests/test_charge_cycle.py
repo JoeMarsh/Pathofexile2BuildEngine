@@ -176,16 +176,28 @@ def test_a_skill_that_spends_charges_needs_a_counted_source_on_packs(gd, monkeyp
     assert _pack_pair(gd, gd.find_gem(skill), {"config": earned}, boss) is (boss if paid is None else None)
 
 
-@pytest.mark.parametrize("skill, holds", [("Glacial Lance", False), ("Spiral Volley", False), ("Fragmentation Rounds", True)])
-def test_combat_frenzy_never_fills_a_skill_that_takes_the_charges(gd, skill, holds):
+@pytest.mark.parametrize("skill, holds_exp", [("Glacial Lance", False), ("Spiral Volley", False), ("Fragmentation Rounds", True)])
+def test_combat_frenzy_never_fills_a_skill_that_takes_the_charges(gd, monkeypatch, skill, holds_exp):
+    from poe2_engine import official_credit
     from poe2_engine.optimizer import infer_earned_config
     from poe2_engine.verifier import witness_earned_config
     gem, buff = gd.find_gem(skill), [gd.find_gem("Combat Frenzy")]
     build = stats(speed=2., average_burst_hits=1, frenzy_capacity=3, pin_buildup_avg=50.)
+    # Official mode: combat_frenzy_supply is unverified, so BOTH consuming and non-consuming skills get 0 credit.
     witnessed, _ = witness_earned_config({}, gem, buff, [], build, group_witnesses=[], game_data=gd)
     for earned in (infer_earned_config({}, gem, buff, [], build), witnessed):
-        assert bool(earned.get("useFrenzyCharges")) == holds
-    if holds:
+        assert not earned.get("useFrenzyCharges"), "official mode grants 0 unverified Combat Frenzy credit"
+    # Positive control: only when experimental combat_frenzy_supply is explicitly enabled may non-consuming skills hold charges.
+    real_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit,
+        "allowed",
+        lambda rule, *a, **k: rule == "combat_frenzy_supply" or real_allowed(rule, *a, **k),
+    )
+    witnessed_exp, _ = witness_earned_config({}, gem, buff, [], build, group_witnesses=[], game_data=gd)
+    for earned in (infer_earned_config({}, gem, buff, [], build), witnessed_exp):
+        assert bool(earned.get("useFrenzyCharges")) == holds_exp
+    if holds_exp:
         ferocity, _ = witness_earned_config({}, gem, buff, [], build, group_witnesses=[], game_data=gd,
                                             supports=[gd.find_gem("Ferocity")])
         assert not ferocity.get("useFrenzyCharges"), "the support takes them instead"

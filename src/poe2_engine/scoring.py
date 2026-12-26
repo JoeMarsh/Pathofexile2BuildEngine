@@ -194,11 +194,135 @@ def _mirage_deadeye_ceiling_multiplier(stats: Any, group_witnesses: Any = None) 
     return 1.0 + (best_added_dps / main_dps)
 
 
-def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any, group_witnesses: Any = None) -> float:
+def _mirage_archer_ceiling_multiplier(stats: Any, group_witnesses: Any = None) -> float:
+    """Conservative experimental ceiling for Projected Mirage / Mirage Archer from a non-empty secondary witness.
+
+    Zero on empty Mirage groups, zero when Blink replaces Dodge Roll, never applied to map packs,
+    and never blindly multiplies main-skill DPS by 1.28x.
+    """
+    main_dps = float(getattr(stats, "effective_dps", 0.0) or 0.0)
+    if main_dps <= 0.0:
+        return 1.0
+    buffs_low = {str(b).lower() for b in (getattr(stats, "active_buffs", None) or ())}
+    if "blink" in buffs_low:
+        return 1.0
+    witnesses = group_witnesses if group_witnesses is not None else getattr(stats, "group_witnesses", None)
+    if not witnesses:
+        return 1.0
+    best_added_dps = 0.0
+    for w in witnesses:
+        if getattr(w, "enabled", True) is False:
+            continue
+        ge_id = str(getattr(w, "granted_effect_id", "") or "").strip()
+        gem_id = str(getattr(w, "gem_id", "") or "").strip()
+        gem_low = str(getattr(w, "gem_name", "") or "").strip().lower()
+        lbl_low = str(getattr(w, "label", "") or "").strip().lower()
+        gems = [str(g).strip() for g in (getattr(w, "gems", None) or ()) if str(g).strip()]
+        gems_low = [g.lower() for g in gems]
+        is_ma = (
+            ge_id == "MetaMirageArcherPlayer"
+            or gem_id == "Metadata/Items/Gems/SkillGemMirageArcher"
+            or gem_low in ("mirage archer", "projected mirage")
+            or lbl_low.startswith(("mirage archer", "projected mirage"))
+            or "mirage archer" in gems_low
+            or "projected mirage" in gems_low
+        )
+        if not is_ma:
+            continue
+        # Reject empty Projected Mirage groups (must contain a socketed secondary attack alongside Projected Mirage).
+        if len(gems_low) < 2 or not any(g not in ("mirage archer", "projected mirage") for g in gems_low):
+            continue
+        sec_dps = float(getattr(w, "own_dps", 0.0) or 0.0)
+        if sec_dps <= 0.0:
+            continue
+        dur = float(getattr(w, "duration", 0.0) or 0.0)
+        cd = float(getattr(w, "cooldown", 0.0) or 0.0)
+        uptime = min(1.0, dur / cd) if (dur > 0.0 and cd > 0.0) else 0.60  # Lv20 Q0 client baseline: 6.0s / 10.0s
+        best_added_dps = max(best_added_dps, sec_dps * uptime)
+    if best_added_dps <= 0.0:
+        return 1.0
+    return 1.0 + (best_added_dps / main_dps)
+
+
+def _fire_spell_on_hit_ceiling_multiplier(
+    main_gem: GemInfo | None,
+    stats: Any,
+    group_witnesses: Any = None,
+) -> float:
+    """Conservative experimental ceiling for Fire Spell on Melee Hit (`MetaCastFireSpellOnHitPlayer`).
+
+    Requires an actual melee attack activator AND a non-empty `MetaCastFireSpellOnHitPlayer` witness
+    with a triggered Fire Spell (`trigger_rate > 0`, `own_dps > 0`). Zero on empty/non-melee groups,
+    never applied to map packs, and never blindly multiplies main-skill DPS by 1.15x.
+    """
+    main_dps = float(getattr(stats, "effective_dps", 0.0) or 0.0)
+    if main_dps <= 0.0:
+        return 1.0
+    # PoE2 1.0.1 ActiveSkill#1004 (`Fire Spell on Melee Hit`) & CalcTriggers.lua:389: melee attacks ONLY.
+    m_tags = {str(t).lower() for t in (getattr(main_gem, "tags", None) or ())} if main_gem is not None else set()
+    s_flags = getattr(stats, "skill_flags", None) or {}
+    is_melee_attack = (
+        ("melee" in m_tags and "attack" in m_tags)
+        or (bool(s_flags.get("melee")) and bool(s_flags.get("attack")))
+    )
+    if not is_melee_attack:
+        return 1.0
+    witnesses = group_witnesses if group_witnesses is not None else getattr(stats, "group_witnesses", None)
+    if not witnesses:
+        return 1.0
+    best_added_dps = 0.0
+    for w in witnesses:
+        if getattr(w, "enabled", True) is False:
+            continue
+        ge_id = str(getattr(w, "granted_effect_id", "") or "").strip()
+        gem_id = str(getattr(w, "gem_id", "") or "").strip()
+        gem_low = str(getattr(w, "gem_name", "") or "").strip().lower()
+        lbl_low = str(getattr(w, "label", "") or "").strip().lower()
+        gems = [str(g).strip() for g in (getattr(w, "gems", None) or ()) if str(g).strip()]
+        gems_low = [g.lower() for g in gems]
+        is_fsoh = (
+            ge_id == "MetaCastFireSpellOnHitPlayer"
+            or gem_id == "Metadata/Items/Gems/SkillGemCastFireSpellOnHit"
+            or gem_low in ("fire spell on hit", "fire spell on melee hit")
+            or lbl_low.startswith(("fire spell on hit", "fire spell on melee hit"))
+            or "fire spell on hit" in gems_low
+            or "fire spell on melee hit" in gems_low
+        )
+        if not is_fsoh:
+            continue
+        # Reject empty groups (must contain a socketed Fire Spell alongside the meta gem).
+        if len(gems_low) < 2 or not any(g not in ("fire spell on hit", "fire spell on melee hit") for g in gems_low):
+            continue
+        trig_rate = float(getattr(w, "trigger_rate", 0.0) or 0.0)
+        if trig_rate <= 0.0:
+            continue
+        own_dps = float(getattr(w, "own_dps", 0.0) or 0.0)
+        avg_dmg = float(getattr(w, "average_damage", 0.0) or 0.0)
+        if own_dps <= 0.0 and avg_dmg <= 0.0:
+            continue
+        if own_dps > 0.0 and avg_dmg > 0.0:
+            added = min(own_dps, avg_dmg * trig_rate)
+        elif own_dps > 0.0:
+            added = own_dps
+        else:
+            added = avg_dmg * trig_rate
+        best_added_dps = max(best_added_dps, added)
+    if best_added_dps <= 0.0:
+        return 1.0
+    return 1.0 + (best_added_dps / main_dps)
+
+
+def honest_meta_dps_multiplier(
+    main_gem: GemInfo | None,
+    stats: Any,
+    group_witnesses: Any = None,
+    *,
+    for_pack: bool = False,
+) -> float:
     """Apply conservative, data-driven uptime/trigger multipliers for PoB2-unthrottled Meta/Mirage skills.
 
-    - Mirage Archer / Mirage Deadeye / Fire Spell on Hit are exported with includeInFullDPS=False so PoB2
-      does not count 100% self-cast clone DPS; here we grant honest dodge-roll/trigger uptime credit.
+    - Projected Mirage / Mirage Deadeye / Fire Spell on Melee Hit are exported with includeInFullDPS=False;
+      experimental credit uses non-empty secondary/triggered witnesses on bosses only (never map packs).
     - Cast on Critical / Cast on Elemental Ailment throttle PoB2's self-cast payload DPS by actual
       crit / ailment readiness so low-crit or low-ailment builds cannot cheat CoC/CoEA Comet DPS.
     """
@@ -220,23 +344,28 @@ def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any, group_witne
             mult *= min(1.0, max(0.25, ail_c / 40.0))
 
     buffs_low = {str(b).lower() for b in (getattr(stats, "active_buffs", None) or [])}
-    # Each of these is an uptime estimate attached to a gem name. They apply only when their registry
-    # rule is verified, or inside a paired experiment that lists the rule.
+    # Each of these is an uptime estimate gated by its registry rule (boss scope only, never map packs).
     from .official_credit import allowed
 
     def _name_credit(rule_id: str, actor: str, amount: float) -> bool:
         return allowed(rule_id, "uptime_multiplier", actor=actor, action="boss_dps", amount=amount, source="scoring")
 
-    if ("mirage archer" in buffs_low or "projected mirage" in buffs_low) and _name_credit(
-            "mirage_archer_uptime_credit", "Mirage Archer", 1.28):
-        mult *= 1.28  # ~4s duration on ~6.5-8s dodge cooldown -> ~28% honest effective boss DPS lift
-    if "mirage deadeye" in buffs_low:
-        md_ceiling = _mirage_deadeye_ceiling_multiplier(stats, group_witnesses)
-        if md_ceiling > 1.0 and _name_credit("mirage_deadeye_uptime_credit", "Mirage Deadeye", md_ceiling):
-            mult *= md_ceiling
-    if "fire spell on hit" in buffs_low and _name_credit(
-            "fire_spell_on_hit_trigger_credit", "Fire Spell on Hit", 1.15):
-        mult *= 1.15
+    if not for_pack:
+        if "mirage archer" in buffs_low or "projected mirage" in buffs_low:
+            ma_ceiling = _mirage_archer_ceiling_multiplier(stats, group_witnesses)
+            if ma_ceiling > 1.0 and _name_credit("mirage_archer_uptime_credit", "Projected Mirage", ma_ceiling):
+                mult *= ma_ceiling
+        if "mirage deadeye" in buffs_low:
+            md_ceiling = _mirage_deadeye_ceiling_multiplier(stats, group_witnesses)
+            if md_ceiling > 1.0 and _name_credit("mirage_deadeye_uptime_credit", "Mirage Deadeye", md_ceiling):
+                mult *= md_ceiling
+        if "fire spell on hit" in buffs_low or "fire spell on melee hit" in buffs_low or any(
+            getattr(w, "granted_effect_id", "") == "MetaCastFireSpellOnHitPlayer"
+            for w in (group_witnesses if group_witnesses is not None else getattr(stats, "group_witnesses", None) or ())
+        ):
+            fsoh_ceiling = _fire_spell_on_hit_ceiling_multiplier(main_gem, stats, group_witnesses)
+            if fsoh_ceiling > 1.0 and _name_credit("fire_spell_on_hit_trigger_credit", "Fire Spell on Melee Hit", fsoh_ceiling):
+                mult *= fsoh_ceiling
     # PoE2 Shard Scavenger: consuming Freeze/Shock/Ignite on a Crossbow skill grants 6s of free bolts
     # (ChanceToNotConsumeAmmo = 100%, eliminating reload time so Speed -> FiringRate in CalcOffence.lua:3200).
     if "shard scavenger" in buffs_low and main_gem is not None:

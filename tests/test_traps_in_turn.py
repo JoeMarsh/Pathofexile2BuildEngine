@@ -126,10 +126,11 @@ def test_the_trap_limit_is_shared(gd, rule, limit):
     ev = case(main, other, speed=0.5, effectiveDPS=1000, totalDPS=1000)
     st, plan, events = traps_in_turn(gd, main, ev, False)
     kept = (limit - WAIT * 0.75) / (0.75 * 12)
-    assert st.effective_dps == pytest.approx(1000 * 0.5 * 0.5 * (1 + kept)), "the second trap pushes out traps of the first"
-    assert [n for _, n in events] == [pytest.approx(0.5 * 0.5 * (1 + kept)), pytest.approx(0.25 * 0.5)], "one hit for each second trap"
+    decay = WAIT / 12.0
+    assert st.effective_dps == pytest.approx(1000 * 0.5 * 0.5 * (1 + kept * decay)), "the second trap pushes out traps of the first"
+    assert [n for _, n in events] == [pytest.approx(0.5 * 0.5 * (1 + kept * decay)), pytest.approx(0.25 * 0.5)], "one hit for each second trap"
     free, _, _ = traps_in_turn(gd, replace(main, trap_limit=12), ev, False)
-    assert free.effective_dps == 500
+    assert free.effective_dps == pytest.approx(1000 * 0.5 * 0.5 * (1 + decay))
 
 
 def test_one_trap_of_a_throw_counts_and_all_take_a_place(gd, rule):
@@ -139,7 +140,8 @@ def test_one_trap_of_a_throw_counts_and_all_take_a_place(gd, rule):
     three = replace(FIRE, trap_batch=3, speed=0.75, hazard_rearm_chance=100, hazard_rearm_time=8)
     many, plan3, events3 = traps_in_turn(gd, main, ev(three), False)
     assert [n for _, n in plan3] == [n for _, n in plan] and events3[1][1] == events[1][1]
-    assert many.effective_dps < one.effective_dps == 1000 - 0.5 * 2 * 0.25 * 1000
+    decay = WAIT / 8.0
+    assert many.effective_dps < one.effective_dps == pytest.approx(1000 - (0.5 - 0.5 * 0.25 * (1 + decay)) * 1000)
 
 
 def test_traps_of_one_throw_count_by_radius_and_spacing(gd, rule, monkeypatch):

@@ -1548,7 +1548,7 @@ def boss_trial_loop_c(
     p.lf_duration = float(lf.duration)
     p.lf_gain = float(lf.gain)
     p.lf_instant = float(lf.instant)
-    p.lf_regen = float(lf.regen)
+    p.lf_regen = float(lf.regen + (getattr(lf, "alchemists_boon_regen", 0.0) if has_alchemist_boon else 0.0))
     p.lf_lasts = 1 if lf.lasts else 0
 
     p.mf_lasts = 1 if mf.lasts else 0
@@ -1557,7 +1557,7 @@ def boss_trial_loop_c(
     p.mf_duration = float(mf.duration)
     p.mf_gain = float(mf.gain)
     p.mf_instant = float(mf.instant)
-    p.mf_regen = float(mf.regen)
+    p.mf_regen = float(mf.regen + (getattr(mf, "alchemists_boon_regen", 0.0) if has_alchemist_boon else 0.0))
 
     p.life_regen_tick = float(life_regen_tick)
     p.es_regen_tick = float(es_regen_tick)
@@ -1939,7 +1939,7 @@ def prepare_boss_from_prepared(
     p.lf_duration = float(lf.duration)
     p.lf_gain = float(lf.gain)
     p.lf_instant = float(lf.instant)
-    p.lf_regen = float(lf.regen)
+    p.lf_regen = float(prep.lf_regen)
     p.lf_lasts = 1 if lf.lasts else 0
 
     p.mf_lasts = 1 if mf.lasts else 0
@@ -1948,7 +1948,7 @@ def prepare_boss_from_prepared(
     p.mf_duration = float(mf.duration)
     p.mf_gain = float(mf.gain)
     p.mf_instant = float(mf.instant)
-    p.mf_regen = float(mf.regen)
+    p.mf_regen = float(prep.mf_regen)
 
     p.life_regen_tick = 0.0 if prep.no_life_flask_recovery else prep.life_regen_pos * rec_m * dt
     p.es_regen_tick = prep.es_regen_val * rec_m * dt
@@ -3131,7 +3131,7 @@ def pack_map_option_template(
     p.lf_duration = float(lf.duration)
     p.lf_gain = float(lf.gain)
     p.lf_instant = float(lf.instant)
-    p.lf_regen = float(lf.regen)
+    p.lf_regen = float(mprep.lf_regen)
     p.lf_lasts = 1 if lf.lasts else 0
     p.life_flask_total = float(mprep.life_flask_total)
 
@@ -3140,7 +3140,7 @@ def pack_map_option_template(
     p.mf_duration = float(mf.duration)
     p.mf_gain = float(mf.gain)
     p.mf_instant = float(mf.instant)
-    p.mf_regen = float(mf.regen)
+    p.mf_regen = float(mprep.mf_regen)
     p.mf_lasts = 1 if mf.lasts else 0
     p.mana_flask_total = float(mprep.mana_flask_total)
 

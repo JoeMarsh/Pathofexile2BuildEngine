@@ -302,9 +302,59 @@ local _pristineDefaultConfig = nil
 local _searchedPayoff = nil
 
 -- Read calculated local item data without toggling any flask effect on in PoB.
-local function equippedRecoveryFlasks(build, modDB)
+local function equippedRecoveryFlasks(build, modDB, activeWs)
     local result = { equipped = true }
     local tab = build.itemsTab
+    local out = build.calcsTab and build.calcsTab.mainOutput or {}
+    local mainEnv = build.calcsTab and build.calcsTab.mainEnv
+    -- Separate Alchemist's Boon's Aura FlaskChargesGenerated out of verified belt/passive regen
+    -- so Official mode pays 0.0 from Alchemist's Boon and Experimental mode uses gem-scaled regen once.
+    local boonInModDB = 0
+    if modDB and modDB.Tabulate then
+        for _, row in ipairs(modDB:Tabulate("BASE", nil, "FlaskChargesGenerated") or {}) do
+            local m = row and row.mod
+            if m and m.source == "Skill:AlchemistsBoonPlayer" and type(row.value) == "number" then
+                boonInModDB = boonInModDB + row.value
+            end
+        end
+    end
+    local boonLegal = 0
+    if boonInModDB > 0 and (tonumber(out.SpiritUnreserved) or 0) >= 0 then
+        local dexVal = tonumber(out.Dex) or 0
+        local boonGroupOk = false
+        for _, grp in ipairs(build.skillsTab and build.skillsTab.socketGroupList or {}) do
+            if grp.enabled ~= false and (not activeWs or grp["set" .. activeWs] ~= false) then
+                for _, g in ipairs(grp.gemList or {}) do
+                    if g.enabled ~= false and g.gemData and g.gemData.grantedEffectId == "AlchemistsBoonPlayer" then
+                        local reqDex = tonumber(g.reqDex) or 0
+                        if reqDex <= dexVal then
+                            boonGroupOk = true
+                            break
+                        end
+                    end
+                end
+                if boonGroupOk then break end
+            end
+        end
+        if boonGroupOk then
+            local skillDisabled = false
+            for _, sk in ipairs(mainEnv and mainEnv.player and mainEnv.player.activeSkillList or {}) do
+                local eff = sk and sk.activeEffect
+                if eff and eff.grantedEffect and eff.grantedEffect.id == "AlchemistsBoonPlayer" then
+                    if sk.disableReason then
+                        skillDisabled = true
+                    else
+                        skillDisabled = false
+                        break
+                    end
+                end
+            end
+            if not skillDisabled then
+                boonLegal = boonInModDB
+            end
+        end
+    end
+    result.alchemistsBoonRegen = boonLegal
     -- Belts and passives. Each name also covers the matching life-only or mana-only stat.
     local function total(modType, name, kind)
         if not modDB then return 0 end
@@ -317,7 +367,6 @@ local function equippedRecoveryFlasks(build, modDB)
         if f and f[kind .. "Total"] and f.chargesUsed > 0 then
             local prefix = kind == "life" and "Life" or "Mana"
             -- The same sum as the item tooltip: belts, passives and the recovery rate, which counts for the part over time.
-            local out = build.calcsTab and build.calcsTab.mainOutput or {}
             local function faster(name) return math.max(0.01, 1 + (modDB and modDB:Sum("INC", nil, name) or 0) / 100) end
             local lasting = 1 + total("INC", "FlaskDuration", prefix) / 100
             local base = f[kind .. "Base"] * (1 + (modDB and modDB:Sum("INC", nil, "Flask" .. prefix .. "Recovery") or 0) / 100)
@@ -329,7 +378,8 @@ local function equippedRecoveryFlasks(build, modDB)
                 capacity = f.chargesMax,
                 duration = f.duration * lasting / faster("FlaskRecoveryRate") / faster("Flask" .. prefix .. "RecoveryRate"),
                 cost = math.max(1, math.floor(f.chargesUsed * (1 + total("INC", "FlaskChargesUsed", prefix) / 100))),
-                regen = total("BASE", "FlaskChargesGenerated", prefix),
+                regen = math.max(0, total("BASE", "FlaskChargesGenerated", prefix) - boonInModDB),
+                alchemistsBoonRegen = boonLegal,
                 amount = base * instantly + gradual, instant = base * instantly,
                 gain = (1 + ((f.gainInc or 0) + total("INC", "FlaskChargesGained", prefix)) / 100) * (f.gainMod or 1),
                 -- An ordinary flask stops when the resource is full.
@@ -1352,6 +1402,42 @@ local function installHeadlessBuildOutput(calcsMod, kept)
 	if calcsMod.buildActiveSkill and not kept.buildActiveSkill then
 		kept.buildActiveSkill = calcsMod.buildActiveSkill
 	end
+	if calcsMod.initEnv and not kept.initEnv then
+		kept.initEnv = calcsMod.initEnv
+	end
+	if kept.initEnv then
+		calcsMod.initEnv = function(b, mode, override, specEnv)
+			local env, cP, cE, cM = kept.initEnv(b, mode, override, specEnv)
+			local acc = specEnv and specEnv.accelerate
+			-- CalcSetup.lua writes item.spiritValue / item.charmLimit directly onto env.modDB
+			-- inside `if not accelerate.requirementsItems`, so wipeEnv drops them on accelerated
+			-- re-runs unless persisted into env.itemModDB.
+			if env and env.modDB and env.itemModDB and not (acc and (acc.requirementsItems or acc.everything)) then
+				for _, mName in ipairs({ "Spirit", "CharmLimit" }) do
+					local mList = env.modDB.mods[mName]
+					if mList then
+						local inItem = {}
+						for _, im in ipairs(env.itemModDB.mods[mName] or {}) do
+							inItem[im] = true
+						end
+						for i = 1, #mList do
+							local m = mList[i]
+							if m and not inItem[m] and type(m.source) == "string" and m.source:sub(1, 5) == "Item:" then
+								env.itemModDB:AddMod(m)
+								inItem[m] = true
+							end
+						end
+					end
+				end
+				for _, multName in ipairs({ "CorruptedMagicJewelEffect", "CorruptedRareJewelEffect" }) do
+					if env.modDB.multipliers[multName] ~= nil then
+						env.itemModDB.multipliers[multName] = env.modDB.multipliers[multName]
+					end
+				end
+			end
+			return env, cP, cE, cM
+		end
+	end
 	if calcsMod.buildActiveSkill then
 		calcsMod.buildActiveSkill = function(env, mode, skill, targetUUID, limitedProcessingFlags, impaleSourceOnly)
 			local pool = env and env._engineSkillPool
@@ -1513,6 +1599,9 @@ function ENGINE_SKIP_SCREEN_WORK(on)
 		end
 		if kept.calcsMod and kept.buildActiveSkill then
 			kept.calcsMod.buildActiveSkill = kept.buildActiveSkill
+		end
+		if kept.calcsMod and kept.initEnv then
+			kept.calcsMod.initEnv = kept.initEnv
 		end
 		return
 	end
@@ -3277,7 +3366,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local canCorrode = hasFlag("Condition:CanCorrode")
 	local canBlind = hasFlag("Condition:CanBlind")
 	local canMaim = hasFlag("Condition:CanMaim")
-	local remnantStats, blinkCooldown
+	local remnantStats, blinkCooldown, blinkCastTime, blinkTravelDistance
 	local canImpale = (safeNum(out.ImpaleChance) > 0) or (safeNum(out.ImpaleDPS) > 0)
 	local canIntimidate = hasFlag("Condition:CanIntimidate") or hasFlag("Intimidate")
 	if build.calcsTab.mainEnv and build.calcsTab.mainEnv.player then
@@ -3286,6 +3375,18 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			if effect and effect.grantedEffect.id == "BlinkPlayer" and not sk.disableReason and calcSkillCooldown then
 				local ok, cooldown = pcall(calcSkillCooldown, sk.skillModList, sk.skillCfg, sk.skillData)
 				blinkCooldown = ok and safeNum(cooldown) or nil
+				local baseCast = safeNum(effect.grantedEffect.castTime)
+				if baseCast <= 0 then baseCast = 0.7 end
+				local castInc = sk.skillModList and sk.skillModList:Sum("INC", sk.skillCfg, "Speed") or 0
+				local castMore = sk.skillModList and sk.skillModList:More(sk.skillCfg, "Speed") or 1
+				blinkCastTime = baseCast / math.max(0.1, (1 + castInc / 100) * castMore)
+				if effect.statSet and calcLib and calcLib.buildSkillInstanceStats then
+					local okB, bVals = pcall(calcLib.buildSkillInstanceStats, effect, effect.grantedEffect, effect.statSet.statSet or effect.statSet, build.calcsTab.mainEnv.useAltGemQualityStats)
+					local distDm = okB and bVals and safeNum(bVals.blink_travel_distance) or 0
+					if distDm > 0 then
+						blinkTravelDistance = distDm / 10.0
+					end
+				end
 			end
 			if effect and effect.grantedEffect.id == "ManaRemnantsPlayer" and not sk.disableReason and effect.statSet then
 				local values = calcLib.buildSkillInstanceStats(effect, effect.grantedEffect, effect.statSet.statSet, build.calcsTab.mainEnv.useAltGemQualityStats)
@@ -3670,6 +3771,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			lifeOnHitRate = safeNum(out.LifeOnHitRate),
 			manaRemnants = remnantStats,
 			blinkCooldown = blinkCooldown,
+			blinkCastTime = blinkCastTime,
+			blinkTravelDistance = blinkTravelDistance,
 			manaOnHitRate = safeNum(out.ManaOnHitRate),
 			lifeOnKill = safeNum(out.LifeOnKill),
 			esOnKill = safeNum(out.EnergyShieldOnKill),
@@ -3712,7 +3815,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			staggerIsDot = staggerIsDot,
 			cannotDodgeRoll = cannotDodgeRoll,
 			noLifeFlaskRecovery = noLifeFlaskRecovery,
-			recoveryFlasks = equippedRecoveryFlasks(build, modDB),
+			recoveryFlasks = equippedRecoveryFlasks(build, modDB, activeWs),
 			chaosImmune = chaosImmune,
 			chaosNotDoubleESDamage = hasFlag("ChaosNotDoubleESDamage"),
 			mindOverMatterPct = mindOverMatterPct,
@@ -4357,15 +4460,55 @@ local function collectGroupWitnesses(targetIndices)
 					end
 				end
 			end
+			local mirageDur, mirageCd = 0, 0
 			if gIdx == savedMainGrp then
 				gOut = build.calcsTab and build.calcsTab.mainOutput
 			elseif (witherPeriod > 0 or (not isReservation) or isMinion or isMeta or (isHerald and grp.source)) then
 				local savedActive, savedCalcs = grp.mainActiveSkill, grp.mainActiveSkillCalcs
 				local hostName = (gd and gd.name) or g1.nameSpec or ""
-				local switchedMeta = isMeta and (hostName == "Cast on Elemental Ailment" or hostName == "Cast on Critical")
-					and (tonumber(grp.mainActiveSkill) or 1) <= 1 and #grp.gemList >= 2
+				local hostId = (ge and ge.id) or (gd and gd.grantedEffectId) or ""
+				local isMirageHost = (hostId == "MetaMirageArcherPlayer" or hostId == "MetaMirageDeadeyePlayer")
+				local isFsohHost = (hostId == "MetaCastFireSpellOnHitPlayer")
+				local metaTargetIdx = nil
+				if isMeta and (tonumber(grp.mainActiveSkill) or 1) <= 1 and #grp.gemList >= 2 then
+					if hostName == "Cast on Elemental Ailment" or hostName == "Cast on Critical" then
+						metaTargetIdx = 2
+					elseif isMirageHost or isFsohHost then
+						local dList = grp.displaySkillList or {}
+						if isMirageHost and #dList >= 1 then
+							local okBase, oBase = pcall(evalWitnessGroup, gIdx, false)
+							if okBase and oBase then
+								mirageDur = safeNum(oBase.Duration)
+								mirageCd = safeNum(oBase.EffectiveCooldown or oBase.Cooldown)
+							end
+						end
+						local skipIds = {
+							MetaMirageArcherPlayer = true,
+							MirageArcherSpawnPlayer = true,
+							MetaMirageDeadeyePlayer = true,
+							MirageDeadeyeSpawnPlayer = true,
+							MetaCastFireSpellOnHitPlayer = true,
+						}
+						for di, dSkill in ipairs(dList) do
+							local dGe = dSkill and dSkill.activeEffect and dSkill.activeEffect.grantedEffect
+							local dId = (dGe and dGe.id) or ""
+							local dTypes = (dSkill and dSkill.skillTypes) or {}
+							if dId ~= "" and not skipIds[dId] and not (dSkill.skillFlags and dSkill.skillFlags.disable) then
+								if (not isFsohHost) or (dTypes[SkillType.Spell] and dTypes[SkillType.Fire] and dTypes[SkillType.Triggerable]) then
+									local nextSkill = dList[di + 1]
+									local nextTypes = (nextSkill and nextSkill.skillTypes) or {}
+									if not (dTypes[SkillType.CrossbowAmmoSkill] and nextSkill and not nextTypes[SkillType.CrossbowAmmoSkill]) then
+										metaTargetIdx = di
+										break
+									end
+								end
+							end
+						end
+					end
+				end
+				local switchedMeta = metaTargetIdx ~= nil
 				if switchedMeta then
-					grp.mainActiveSkill, grp.mainActiveSkillCalcs = 2, 2
+					grp.mainActiveSkill, grp.mainActiveSkillCalcs = metaTargetIdx, metaTargetIdx
 				end
 				local okG, oTry = pcall(evalWitnessGroup, gIdx, false)
 				if switchedMeta then
@@ -4664,10 +4807,11 @@ local function collectGroupWitnesses(targetIndices)
 				label = tostring(grp.label or ""),
 				gemName = tostring((gd and gd.name) or g1.nameSpec or ""),
 				gemId = tostring(g1.gemId or (gd and gd.id) or ""),
+				grantedEffectId = tostring((ge and ge.id) or (gd and gd.grantedEffectId) or ""),
 				gems = gemNames,
 				includedInFullDPS = grp.includeInFullDPS == true,
 				weaponSet = tonumber(grp.usingSkillSet) or 0,
-				cooldown = safeNum(gOut and (gOut.EffectiveCooldown or gOut.Cooldown)),
+				cooldown = (mirageCd > 0) and mirageCd or safeNum(gOut and (gOut.EffectiveCooldown or gOut.Cooldown)),
 				decayOnHit = safeNum(gOut and gOut.DecayOnHit),
 				appliesParriedOnHit = gOut and gOut.AppliesParriedOnHit or false,
 				blazingCriticalDuration = safeNum(gOut and gOut.BlazingCriticalDuration),
@@ -4686,7 +4830,7 @@ local function collectGroupWitnesses(targetIndices)
 				vortexCooldown = safeNum(gOut and gOut.VortexCooldown),
 				vortexCopyDamageMultiplier = safeNum(gOut and gOut.VortexCopyDamageMultiplier),
 				hitChance = safeNum(gOut and gOut.HitChance),
-				duration = safeNum(gOut and gOut.Duration),
+				duration = (mirageDur > 0) and mirageDur or safeNum(gOut and gOut.Duration),
 				witherPeriod = witherPeriod,
 				chaosDebuffDps = chaosDebuff and safeNum(gOut and gOut.ChaosDot) or 0,
 				debuffMultiplier = debuffMultiplier,

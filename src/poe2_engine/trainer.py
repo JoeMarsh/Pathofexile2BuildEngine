@@ -1011,11 +1011,21 @@ def sync_main_skill_stat_set(
     if str(target_entry.get("name", "")).strip().lower() != main_gem.name.strip().lower():
         return
     cfg = spec.get("config") or {}
+    is_pack_spec = str(cfg.get("enemyIsBoss", "")).strip().lower() == "none"
+    main_gem_names = [
+        str(g.get("name", "")).strip()
+        for g in skills[0].get("gems", ())
+        if g.get("enabled", True) is not False
+    ]
     ss_conds = resolve_stat_set_conditions_from_groups(
         cfg,
         skills[1:],
         one_button=bool(spec.get("one_button")),
         game_data=game_data,
+        main_gem=main_gem,
+        main_supports=main_gem_names,
+        nodes=spec.get("nodes"),
+        for_pack=is_pack_spec,
     )
     ss_idx = _default_stat_set_for_gem(
         main_gem,
