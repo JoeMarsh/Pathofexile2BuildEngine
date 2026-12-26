@@ -102,12 +102,14 @@ def test_spirit_gem_strict_compatibility_and_crossbow_scaling() -> None:
     gd = load_game_data(CACHE_DIR, auto_extract=True)
 
     # Spells must NEVER receive Mirage Archer, Attack Heralds, or non-Fire Raging Spirits
-    ef_sp = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Ember Fusillade"), 150, "es_hybrid", "balanced", "Wand")]
+    # 160 Spirit fits #1 offensive (Archmage=100) + guaranteed core defense (Convalescence=30) + #2 offensive (Raging Spirits=30)
+    ef_sp = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Ember Fusillade"), 160, "es_hybrid", "balanced", "Wand")]
     assert "Mirage Archer" not in ef_sp
     assert "Herald of Ash" not in ef_sp
+    assert "Convalescence" in ef_sp
     assert "Raging Spirits" in ef_sp  # Fire spell -> legal!
 
-    bc_sp = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Bone Cage"), 150, "es_hybrid", "balanced", "Wand")]
+    bc_sp = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Bone Cage"), 160, "es_hybrid", "balanced", "Wand")]
     assert "Herald of Blood" not in bc_sp
     assert "Raging Spirits" not in bc_sp
     assert "Mirage Archer" not in bc_sp

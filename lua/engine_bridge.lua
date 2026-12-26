@@ -6906,7 +6906,7 @@ function ENGINE_EVAL_TREE_FAST_FFI(addrStr)
 	local ptrVal
 	local hiStr, loStr = addrStr:match("^(%d+):(%d+)$")
 	if hiStr then
-		ptrVal = ffi.cast("uintptr_t", tonumber(hiStr)) * 0x100000000ULL + ffi.cast("uintptr_t", tonumber(loStr))
+		ptrVal = ffi.cast("uintptr_t", tonumber(hiStr)) * ffi.cast("uintptr_t", 4294967296) + ffi.cast("uintptr_t", tonumber(loStr))
 	else
 		local rawNum = tonumber(addrStr)
 		if not rawNum then

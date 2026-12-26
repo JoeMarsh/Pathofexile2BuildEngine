@@ -45,40 +45,28 @@ _STATUS_TO_TIER: dict[str, int] = {
 
 
 def default_game_sqlite_path() -> Path | None:
-    """Locate `game.sqlite` in current worktree, env var, or sibling main checkout."""
-    env_p = (os.environ.get("POE2_GAME_INDEX_DB") or os.environ.get("POE2_GAME_INDEX") or "").strip()
+    """Locate `game.sqlite` via `POE2_GAME_INDEX_DB` / `POE2_GAME_INDEX` or the local build index."""
+    for var in ("POE2_GAME_INDEX_DB", "POE2_GAME_INDEX"):
+        env_p = os.environ.get(var, "").strip()
+        if env_p:
+            p = Path(env_p)
+            if p.is_file():
+                return p
     repo_root = Path(__file__).resolve().parents[2]
-    candidates = [
-        Path(env_p) if env_p else None,
-        repo_root / "build" / "game-index" / "game.sqlite",
-        Path(r"G:\Pathofexile2BuildEngine\build\game-index\game.sqlite"),
-    ]
-    for cand in candidates:
-        if cand is not None and cand.is_file():
-            return cand
-    return None
+    cand = repo_root / "build" / "game-index" / "game.sqlite"
+    return cand if cand.is_file() else None
 
 
 def default_gems_json_path() -> Path | None:
     repo_root = Path(__file__).resolve().parents[2]
-    for cand in (
-        repo_root / "data" / "cache" / "gems.json",
-        Path(r"G:\Pathofexile2BuildEngine\data\cache\gems.json"),
-    ):
-        if cand.is_file():
-            return cand
-    return None
+    cand = repo_root / "data" / "cache" / "gems.json"
+    return cand if cand.is_file() else None
 
 
 def default_tree_json_path() -> Path | None:
     repo_root = Path(__file__).resolve().parents[2]
-    for cand in (
-        repo_root / "data" / "cache" / "tree.json",
-        Path(r"G:\Pathofexile2BuildEngine\data\cache\tree.json"),
-    ):
-        if cand.is_file():
-            return cand
-    return None
+    cand = repo_root / "data" / "cache" / "tree.json"
+    return cand if cand.is_file() else None
 
 
 def default_uniques_dir() -> Path | None:
@@ -87,7 +75,6 @@ def default_uniques_dir() -> Path | None:
     candidates = [
         Path(pob_env) / "src" / "Data" / "Uniques" if pob_env else None,
         repo_root / "vendor" / "PathOfBuilding-PoE2" / "src" / "Data" / "Uniques",
-        Path(r"G:\Pathofexile2BuildEngine\vendor\PathOfBuilding-PoE2\src\Data\Uniques"),
     ]
     for cand in candidates:
         if cand is not None and cand.is_dir():

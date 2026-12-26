@@ -44,6 +44,28 @@ _BARE_CONTINUE_CHECK = re.compile(r"(?:^|[ \t;]|then[ \t]+)continue(?=[ \t]*(?:-
 _STR_OR_COMMENT_RE = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|--\[\[[\s\S]*?\]\]|--\[\[.*$|--.*$')
 _KEYWORD_TOK_RE = re.compile(r"(?<![.:])\b(for|while|repeat|if|function|do|until|end|continue)\b")
 _PROP_AFTER_OPT_RE = re.compile(r"^([A-Za-z_]\w*)")
+_INT64_SUFFIX_QUICK_RE = re.compile(r"[0-9a-fA-F][uU]?[lL]{2}\b")
+_LUA_LEX_OR_INT64_RE = re.compile(
+    r"--\[(=*)\[[\s\S]*?\]\1\]"
+    r"|--[^\n]*"
+    r"|\[(=*)\[[\s\S]*?\]\2\]"
+    r'|"(?:\\[\s\S]|[^"\\])*"'
+    r"|'(?:\\[\s\S]|[^'\\])*'"
+    r"|(?<![A-Za-z0-9_.])(0[xX][0-9a-fA-F]+|\d+)[uU]?[lL]{2}\b"
+)
+
+DEFAULT_WASM_CANDIDATES: tuple[Path, ...] = (
+    PROJECT_ROOT / "native" / "poe2_wasm" / "dist" / "poe2_accel.wasm",
+    PROJECT_ROOT / "native" / "poe2_wasm" / "target" / "wasm32-unknown-unknown" / "release" / "poe2_accel.wasm",
+    Path(__file__).resolve().parents[2] / "native" / "poe2_wasm" / "dist" / "poe2_accel.wasm",
+)
+
+
+def _strip_luajit_int64_suffixes(src: str) -> str:
+    """Strip LuaJIT-only `LL`/`ULL` numeric suffixes outside Lua strings and comments."""
+    if not _INT64_SUFFIX_QUICK_RE.search(src):
+        return src
+    return _LUA_LEX_OR_INT64_RE.sub(lambda m: m.group(3) if m.group(3) is not None else m.group(0), src)
 
 
 def transpile_pob_lua_for_lua54(src: str) -> str:
@@ -203,6 +225,9 @@ def transpile_pob_lua_for_lua54(src: str) -> str:
     if "const " in out or "const\t" in out:
         out = _CONST_DECL_RE.sub(r"\1local\2", out)
 
+    # 3c. LuaJIT 64-bit integer suffixes (`0x100000000ULL`, `42LL`) -> standard Lua 5.4 integer literals
+    out = _strip_luajit_int64_suffixes(out)
+
     # 4. Bare `continue` keyword -> Lua 5.4 `goto __pob_cont_N`
     if _BARE_CONTINUE_CHECK.search(out):
         lines = out.split("\n")
@@ -356,9 +381,11 @@ def _collect_meta_python_bundle(cache_dir: Path) -> tuple[dict[str, str], dict[s
         cache_files[cp.name] = cp.read_text(encoding="utf-8")
     # Pre-extracted PoE2 1.0 skill geometry snapshot so Pyodide WASM has full geometry without sqlite3
     geo_cache = cache_dir / "skill_geometry.json"
+    bundled_geo = pkg_dir / "skill_geometry.json"
     if geo_cache.is_file():
         cache_files["skill_geometry.json"] = geo_cache.read_text(encoding="utf-8")
     else:
+        loaded_geo = False
         try:
             from poe2_engine.skill_geometry import get_skill_geometry_index
 
@@ -369,17 +396,36 @@ def _collect_meta_python_bundle(cache_dir: Path) -> tuple[dict[str, str], dict[s
                     separators=(",", ":"),
                     ensure_ascii=False,
                 )
+                loaded_geo = True
         except Exception:
             pass
+        if not loaded_geo and bundled_geo.is_file():
+            cache_files["skill_geometry.json"] = bundled_geo.read_text(encoding="utf-8")
     return py_files, cache_files
+
+
+def _find_accel_wasm(explicit: Path | None = None) -> tuple[Path, bytes] | None:
+    """Locate a valid `poe2_accel.wasm` binary (verified by `\\x00asm` magic)."""
+    candidates = (explicit,) if explicit is not None else DEFAULT_WASM_CANDIDATES
+    for cand in candidates:
+        if cand is None or not cand.is_file():
+            continue
+        try:
+            blob = cand.read_bytes()
+        except OSError:
+            continue
+        if blob.startswith(b"\x00asm"):
+            return cand, blob
+    return None
 
 
 def build_wasm_bundles(
     out_dir: Path = PROJECT_ROOT / "site",
     cache_dir: Path = CACHE_DIR,
     pob_root: Path = POB_ROOT,
+    accel_wasm_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Generate `site/data/wasm/{manifest.json, pob2_bundle.json.gz, meta_py_bundle.json.gz}`."""
+    """Generate `site/data/wasm/{manifest.json, pob2_bundle.json.gz, meta_py_bundle.json.gz}` (+ optional `poe2_accel.wasm`)."""
     t0 = time.perf_counter()
     wasm_dir = Path(out_dir).resolve() / "data" / "wasm"
     wasm_dir.mkdir(parents=True, exist_ok=True)
@@ -425,7 +471,7 @@ def build_wasm_bundles(
     h.update(py_gz)
     bundle_ver = h.hexdigest()[:12]
 
-    manifest = {
+    manifest: dict[str, Any] = {
         "version": bundle_ver,
         "engineVersion": ENGINE_VERSION,
         "treeVersion": tree_version,
@@ -439,6 +485,15 @@ def build_wasm_bundles(
         "pyFileCount": len(py_files),
         "cacheFileCount": len(cache_files),
     }
+
+    accel_found = _find_accel_wasm(accel_wasm_path)
+    if accel_found is not None:
+        _, accel_blob = accel_found
+        (wasm_dir / "poe2_accel.wasm").write_bytes(accel_blob)
+        manifest["accelBundle"] = "poe2_accel.wasm"
+        manifest["accelBytes"] = len(accel_blob)
+        manifest["accelSha256"] = hashlib.sha256(accel_blob).hexdigest()
+
     (wasm_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
     return {

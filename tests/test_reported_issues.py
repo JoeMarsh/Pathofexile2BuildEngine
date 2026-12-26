@@ -86,3 +86,44 @@ def test_both_modules_find_the_index_under_either_name(monkeypatch, tmp_path, na
         monkeypatch.delenv(other, raising=False)
     monkeypatch.setenv(name, str(index))
     assert default_game_sqlite_path() == index == skill_geometry.default_game_index_path()
+
+
+def test_bundled_skill_geometry_loads_without_sqlite_or_env_vars(monkeypatch, tmp_path):
+    """Issue 17: normal installs resolve real skill areas from bundled skill_geometry.json without game.sqlite."""
+    from pathlib import Path
+    from poe2_engine import mechanic_primitives
+
+    for var in ("POE2_GAME_INDEX_DB", "POE2_GAME_INDEX", "POE2_SKILL_GEOMETRY_JSON"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr(skill_geometry, "_DEFAULT_INDEX", None)
+    monkeypatch.setattr(skill_geometry, "_DEFAULT_DB_CANDIDATES", (tmp_path / "missing.sqlite",))
+    monkeypatch.setattr(
+        skill_geometry,
+        "_DEFAULT_JSON_CANDIDATES",
+        (tmp_path / "missing_cache.json", skill_geometry._BUNDLED_JSON_PATH),
+    )
+
+    assert skill_geometry._BUNDLED_JSON_PATH.is_file()
+    assert skill_geometry.has_skill_area_data()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        idx = skill_geometry.get_skill_geometry_index()
+
+    assert not idx.is_sqlite_backed
+    comet = skill_geometry.resolve_skill_geometry("Comet")
+    assert comet is not None
+    assert comet.archetype == "sky_drop"
+    assert comet.base_radius_m == pytest.approx(2.8)
+    assert comet.fall_delay_s == pytest.approx(0.55)
+
+    skills = idx.all_player_skills()
+    assert len(skills) >= 250
+    with_area = [s for s in skills if s.base_radius_m > 0.0 or s.base_range_m > 0.0]
+    assert len(with_area) >= 200
+
+    # Verify zero hardcoded developer-drive paths remain in skill_geometry.py or mechanic_primitives.py
+    for mod in (skill_geometry, mechanic_primitives):
+        src = Path(mod.__file__).read_text(encoding="utf-8")
+        assert r"G:\Pathofexile2BuildEngine" not in src
+        assert "G:/Pathofexile2BuildEngine" not in src

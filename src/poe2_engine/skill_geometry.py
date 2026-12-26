@@ -52,14 +52,14 @@ DELIVERY_ARCHETYPES: tuple[str, ...] = (
 ALL_ARCHETYPES: tuple[str, ...] = (*DELIVERY_ARCHETYPES, "utility_buff")
 
 _ROOT = Path(__file__).resolve().parents[2]
+_BUNDLED_JSON_PATH = Path(__file__).resolve().parent / "skill_geometry.json"
 _DEFAULT_DB_CANDIDATES: tuple[Path, ...] = (
     _ROOT / "build" / "game-index" / "game.sqlite",
-    Path(r"G:\Pathofexile2BuildEngine\build\game-index\game.sqlite"),
 )
 _DEFAULT_JSON_CANDIDATES: tuple[Path, ...] = (
     _ROOT / "data" / "cache" / "skill_geometry.json",
     Path("/meta/data/cache/skill_geometry.json"),
-    Path(r"G:\Pathofexile2BuildEngine\data\cache\skill_geometry.json"),
+    _BUNDLED_JSON_PATH,
 )
 
 
@@ -67,11 +67,12 @@ def default_game_index_path(explicit: Path | str | None = None) -> Path:
     """Locate the local PoE2 1.0 `game.sqlite` index."""
     if explicit:
         return Path(explicit)
-    env_path = (os.environ.get("POE2_GAME_INDEX_DB") or os.environ.get("POE2_GAME_INDEX") or "").strip()
-    if env_path:
-        p = Path(env_path)
-        if p.exists():
-            return p
+    for var in ("POE2_GAME_INDEX_DB", "POE2_GAME_INDEX"):
+        env_path = os.environ.get(var, "").strip()
+        if env_path:
+            p = Path(env_path)
+            if p.exists():
+                return p
     for cand in _DEFAULT_DB_CANDIDATES:
         if cand.exists():
             return cand
@@ -2308,8 +2309,9 @@ def get_skill_geometry_index(db_path: Path | str | None = None) -> SkillGeometry
     """Return a cached thread-safe `SkillGeometryIndex` singleton.
 
     Prefers `game.sqlite` when `sqlite3` and the local database are available,
-    falling back automatically to pre-extracted `data/cache/skill_geometry.json`
-    (Pyodide WASM) and finally to an empty index so callers never crash.
+    falling back automatically to pre-extracted `skill_geometry.json` (repo cache,
+    Pyodide `/meta/data/cache/`, or the bundled package snapshot) and finally to an
+    empty index with a one-time `RuntimeWarning` so callers never crash.
     """
     global _DEFAULT_INDEX
     if db_path is not None:
