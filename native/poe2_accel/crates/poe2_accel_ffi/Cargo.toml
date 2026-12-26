@@ -12,3 +12,4 @@ crate-type = ["cdylib", "rlib"]
 poe2_graph = { path = "../poe2_graph" }
 poe2_sim = { path = "../poe2_sim" }
 poe2_moddb = { path = "../poe2_moddb" }
+poe2_search = { path = "../poe2_search" }

@@ -1512,3 +1512,421 @@ pub extern "C" fn poe2_accel_struct_sizes(out7: *mut u32) -> i32 {
     }
     0
 }
+
+// =========================================================================
+// Arch 5: poe2_search Coupled Multi-Layer Beam C-ABI
+// =========================================================================
+
+use poe2_search::{
+    default_boss_params, default_map_params, run_coupled_beam, run_coupled_beam_with_provider,
+    CandidateEdit, CoupledSearchSpace, EditKind, EvalStats, GpuBatchScoreProvider, Playstyle,
+    SearchConfig, SimMetrics,
+};
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct CSearchConfig {
+    pub playstyle: u8,
+    pub _pad: [u8; 3],
+    pub beam_width: u32,
+    pub tree_budget: u32,
+    pub tree_steps: u32,
+    pub max_hop: u32,
+    pub affix_top_k: u32,
+    pub link_slots: u32,
+    pub boss_trials: i32,
+    pub map_trials: i32,
+    pub rounds: u32,
+    pub max_unique_pairs: u32,
+    pub diversity_fraction: f64,
+    pub seed: i64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct CSearchTreeCand {
+    pub node_id: u32,
+    pub mod_start: u32,
+    pub mod_len: u32,
+    pub tag_start: u32,
+    pub tag_len: u32,
+    pub is_keystone: u8,
+    pub delta_flags: u8, // b0=keystone, b1=jewel, b2=weapon, b3=skill_grant, b4=unsup
+    pub _pad: [u8; 2],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug)]
+pub struct CSearchEdit {
+    pub id: u32,
+    pub slot_group: u16,
+    pub kind: u8,
+    pub delta_flags: u8,
+    pub mod_start: u32,
+    pub mod_len: u32,
+    pub tag_start: u32,
+    pub tag_len: u32,
+    pub cost_divines: f64,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default)]
+pub struct CSearchFinalist {
+    pub fitness: f64,
+    pub dps: f64,
+    pub ehp: f64,
+    pub life: f64,
+    pub mana: f64,
+    pub es: f64,
+    pub armour: f64,
+    pub evasion: f64,
+    pub phys_max_hit: f64,
+    pub ele_max_hit: f64,
+    pub chaos_max_hit: f64,
+    pub boss_kill_rate: f64,
+    pub boss_deathless_rate: f64,
+    pub boss_one_shot_rate: f64,
+    pub boss_ttk: f64,
+    pub map_survival_rate: f64,
+    pub map_clear_rate: f64,
+    pub maps_per_hour: f64,
+    pub mana_uptime: f64,
+    pub added_off: u32,
+    pub added_len: u32,
+    pub removed_off: u32,
+    pub removed_len: u32,
+    pub supports_off: u32,
+    pub supports_len: u32,
+    pub affixes_off: u32,
+    pub affixes_len: u32,
+    pub uniques_off: u32,
+    pub uniques_len: u32,
+    pub _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default)]
+pub struct CSearchReportHeader {
+    pub evals_calcs: u64,
+    pub evals_sim: u64,
+    pub oracle_traps: u64,
+    pub baseline_fitness: f64,
+    pub best_fitness: f64,
+    pub baseline_map_survival: f64,
+    pub best_map_survival: f64,
+    pub n_finalists: u32,
+    pub _pad: u32,
+}
+
+pub type CSearchBatchCb = Option<
+    extern "C" fn(
+        ctx: *mut std::ffi::c_void,
+        stats_ptr: *const EvalStats,
+        n: u32,
+        out_sim_ptr: *mut SimMetrics,
+    ) -> i32,
+>;
+
+struct ExternalCallbackProvider {
+    cb: extern "C" fn(
+        ctx: *mut std::ffi::c_void,
+        stats_ptr: *const EvalStats,
+        n: u32,
+        out_sim_ptr: *mut SimMetrics,
+    ) -> i32,
+    ctx: *mut std::ffi::c_void,
+}
+
+impl GpuBatchScoreProvider for ExternalCallbackProvider {
+    fn score_batch(
+        &mut self,
+        stats: &[EvalStats],
+        _playstyle: Playstyle,
+        _boss_trials: i32,
+        _map_trials: i32,
+        _seed: i64,
+        out_sim: &mut [SimMetrics],
+    ) -> bool {
+        if stats.is_empty() || out_sim.len() < stats.len() {
+            return false;
+        }
+        (self.cb)(self.ctx, stats.as_ptr(), stats.len() as u32, out_sim.as_mut_ptr()) == 1
+    }
+}
+
+fn build_delta_from_slices(
+    all_mods: &[Mod],
+    all_tags: &[CModTag],
+    mod_start: u32,
+    mod_len: u32,
+    tag_start: u32,
+    tag_len: u32,
+    delta_flags: u8,
+) -> CandidateDelta {
+    let ms = mod_start as usize;
+    let me = ms.saturating_add(mod_len as usize).min(all_mods.len());
+    let ts = tag_start as usize;
+    let te = ts.saturating_add(tag_len as usize).min(all_tags.len());
+    let add_mods = if ms <= me { all_mods[ms..me].to_vec() } else { Vec::new() };
+    let add_tags = if ts <= te {
+        all_tags[ts..te].iter().map(ctag_to_modtag).collect()
+    } else {
+        Vec::new()
+    };
+    CandidateDelta {
+        add_mods,
+        add_tags,
+        add_var_lists: Vec::new(),
+        add_ramps: Vec::new(),
+        skip_base_indices: Vec::new(),
+        skip_source_ids: Vec::new(),
+        touches_keystone: (delta_flags & (1 << 0)) != 0,
+        touches_jewel_socket: (delta_flags & (1 << 1)) != 0,
+        touches_weapon: (delta_flags & (1 << 2)) != 0,
+        touches_skill_grant: (delta_flags & (1 << 3)) != 0,
+        has_unsupported_parse: (delta_flags & (1 << 4)) != 0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn poe2_search_struct_sizes(out6: *mut u32) -> i32 {
+    if out6.is_null() {
+        return -1;
+    }
+    unsafe {
+        let s = slice::from_raw_parts_mut(out6, 6);
+        s[0] = std::mem::size_of::<CSearchConfig>() as u32;
+        s[1] = std::mem::size_of::<CSearchTreeCand>() as u32;
+        s[2] = std::mem::size_of::<CSearchEdit>() as u32;
+        s[3] = std::mem::size_of::<EvalStats>() as u32;
+        s[4] = std::mem::size_of::<SimMetrics>() as u32;
+        s[5] = std::mem::size_of::<CSearchFinalist>() as u32;
+    }
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn poe2_search_coupled_beam(
+    snap_handle: *const SnapshotHandle,
+    graph_handle: *const GraphHandle,
+    initial_nodes: *const u32,
+    n_initial: u32,
+    root_id: u32,
+    locked_ids: *const u32,
+    n_locked: u32,
+    all_mods: *const Mod,
+    n_all_mods: u32,
+    all_tags: *const CModTag,
+    n_all_tags: u32,
+    tree_cands: *const CSearchTreeCand,
+    n_tree_cands: u32,
+    support_edits: *const CSearchEdit,
+    n_supports: u32,
+    affix_edits: *const CSearchEdit,
+    n_affixes: u32,
+    unique_edits: *const CSearchEdit,
+    n_uniques: u32,
+    base_boss_opt: *const BossTrialParams,
+    base_map_opt: *const MapRunParams,
+    cfg_c: *const CSearchConfig,
+    batch_cb: CSearchBatchCb,
+    batch_ctx: *mut std::ffi::c_void,
+    out_header: *mut CSearchReportHeader,
+    out_finalists: *mut CSearchFinalist,
+    finalist_cap: u32,
+    out_node_ids: *mut u32,
+    node_ids_cap: u32,
+    out_edit_ids: *mut u32,
+    edit_ids_cap: u32,
+) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        if snap_handle.is_null() || graph_handle.is_null() || cfg_c.is_null() || out_header.is_null() {
+            return -1;
+        }
+        let snap = &(*snap_handle).snap;
+        let graph = &(*graph_handle).graph;
+        let init_s = if n_initial > 0 && !initial_nodes.is_null() {
+            slice::from_raw_parts(initial_nodes, n_initial as usize)
+        } else { &[] };
+        let lock_s = if n_locked > 0 && !locked_ids.is_null() {
+            slice::from_raw_parts(locked_ids, n_locked as usize)
+        } else { &[] };
+        let mods_s = if n_all_mods > 0 && !all_mods.is_null() {
+            slice::from_raw_parts(all_mods, n_all_mods as usize)
+        } else { &[] };
+        let tags_s = if n_all_tags > 0 && !all_tags.is_null() {
+            slice::from_raw_parts(all_tags, n_all_tags as usize)
+        } else { &[] };
+
+        let mut tree_vec = Vec::with_capacity(n_tree_cands as usize);
+        if n_tree_cands > 0 && !tree_cands.is_null() {
+            for tc in slice::from_raw_parts(tree_cands, n_tree_cands as usize) {
+                let d = build_delta_from_slices(mods_s, tags_s, tc.mod_start, tc.mod_len, tc.tag_start, tc.tag_len, tc.delta_flags);
+                tree_vec.push((tc.node_id, d, tc.is_keystone != 0));
+            }
+        }
+        let decode_edits = |ptr: *const CSearchEdit, len: u32, default_kind: EditKind| -> Vec<CandidateEdit> {
+            let mut v = Vec::with_capacity(len as usize);
+            if len > 0 && !ptr.is_null() {
+                for ce in slice::from_raw_parts(ptr, len as usize) {
+                    let kind = match ce.kind {
+                        0 => EditKind::PassiveNode,
+                        1 => EditKind::Keystone,
+                        2 => EditKind::SupportGem,
+                        3 => EditKind::RareAffix,
+                        4 => EditKind::Rune,
+                        5 => EditKind::UniqueItem,
+                        _ => default_kind,
+                    };
+                    let delta = build_delta_from_slices(mods_s, tags_s, ce.mod_start, ce.mod_len, ce.tag_start, ce.tag_len, ce.delta_flags);
+                    v.push(CandidateEdit { id: ce.id, slot_group: ce.slot_group, kind, cost_divines: ce.cost_divines, delta });
+                }
+            }
+            v
+        };
+        let sup_vec = decode_edits(support_edits, n_supports, EditKind::SupportGem);
+        let aff_vec = decode_edits(affix_edits, n_affixes, EditKind::RareAffix);
+        let uni_vec = decode_edits(unique_edits, n_uniques, EditKind::UniqueItem);
+
+        let cc = &*cfg_c;
+        let playstyle = match cc.playstyle {
+            0 => Playstyle::Softcore,
+            2 => Playstyle::Hardcore,
+            _ => Playstyle::Balanced,
+        };
+        let cfg = SearchConfig {
+            playstyle,
+            beam_width: cc.beam_width.max(1) as usize,
+            tree_budget: cc.tree_budget as usize,
+            tree_steps: cc.tree_steps as usize,
+            max_hop: cc.max_hop,
+            affix_top_k: cc.affix_top_k as usize,
+            link_slots: cc.link_slots as usize,
+            boss_trials: cc.boss_trials.max(1),
+            map_trials: cc.map_trials.max(1),
+            rounds: cc.rounds.max(1) as usize,
+            diversity_fraction: cc.diversity_fraction.clamp(0.0, 0.5),
+            max_unique_pairs: cc.max_unique_pairs as usize,
+            seed: cc.seed,
+        };
+        let boss_owned = if base_boss_opt.is_null() { default_boss_params() } else { *base_boss_opt };
+        let map_owned = if base_map_opt.is_null() { default_map_params() } else { *base_map_opt };
+
+        let space = CoupledSearchSpace {
+            graph,
+            initial_nodes: init_s,
+            root_id,
+            locked_ids: lock_s,
+            tree_candidates: &tree_vec,
+            supports: &sup_vec,
+            affixes: &aff_vec,
+            uniques: &uni_vec,
+        };
+
+        let report = if let Some(cb) = batch_cb {
+            let mut ext = ExternalCallbackProvider { cb, ctx: batch_ctx };
+            run_coupled_beam_with_provider(snap, &space, &boss_owned, &map_owned, &[], &cfg, &mut ext)
+        } else {
+            run_coupled_beam(snap, &space, &boss_owned, &map_owned, &[], &cfg)
+        };
+
+        let mut init_sorted = init_s.to_vec();
+        init_sorted.sort_unstable();
+        init_sorted.dedup();
+
+        let n_out = report.best_states.len().min(finalist_cap as usize);
+        *out_header = CSearchReportHeader {
+            evals_calcs: report.evals_calcs,
+            evals_sim: report.evals_sim,
+            oracle_traps: report.oracle_traps,
+            baseline_fitness: report.baseline_fitness,
+            best_fitness: report.best_fitness,
+            baseline_map_survival: report.baseline_map_survival,
+            best_map_survival: report.best_map_survival,
+            n_finalists: n_out as u32,
+            _pad: 0,
+        };
+
+        if n_out > 0 && !out_finalists.is_null() {
+            let fin_buf = slice::from_raw_parts_mut(out_finalists, n_out);
+            let nid_buf = if node_ids_cap > 0 && !out_node_ids.is_null() {
+                slice::from_raw_parts_mut(out_node_ids, node_ids_cap as usize)
+            } else { &mut [] };
+            let eid_buf = if edit_ids_cap > 0 && !out_edit_ids.is_null() {
+                slice::from_raw_parts_mut(out_edit_ids, edit_ids_cap as usize)
+            } else { &mut [] };
+            let mut n_cursor = 0usize;
+            let mut e_cursor = 0usize;
+
+            for (i, st) in report.best_states.iter().take(n_out).enumerate() {
+                let mut cur_sorted = st.allocated_nodes.clone();
+                cur_sorted.sort_unstable();
+                cur_sorted.dedup();
+                let added: Vec<u32> = cur_sorted.iter().copied().filter(|n| init_sorted.binary_search(n).is_err()).collect();
+                let removed: Vec<u32> = init_sorted.iter().copied().filter(|n| cur_sorted.binary_search(n).is_err()).collect();
+
+                let add_off = n_cursor;
+                let add_len = added.len().min(nid_buf.len().saturating_sub(n_cursor));
+                nid_buf[n_cursor..n_cursor + add_len].copy_from_slice(&added[..add_len]);
+                n_cursor += add_len;
+
+                let rem_off = n_cursor;
+                let rem_len = removed.len().min(nid_buf.len().saturating_sub(n_cursor));
+                nid_buf[n_cursor..n_cursor + rem_len].copy_from_slice(&removed[..rem_len]);
+                n_cursor += rem_len;
+
+                let push_edits = |idxs: &[u16], edits: &[CandidateEdit], buf: &mut [u32], cur: &mut usize| -> (usize, usize) {
+                    let off = *cur;
+                    let mut cnt = 0usize;
+                    for &ix in idxs {
+                        if *cur >= buf.len() { break; }
+                        if let Some(e) = edits.get(ix as usize) {
+                            buf[*cur] = e.id;
+                            *cur += 1;
+                            cnt += 1;
+                        }
+                    }
+                    (off, cnt)
+                };
+                let (sup_off, sup_len) = push_edits(&st.selected_supports, &sup_vec, eid_buf, &mut e_cursor);
+                let (aff_off, aff_len) = push_edits(&st.selected_affixes, &aff_vec, eid_buf, &mut e_cursor);
+                let (uni_off, uni_len) = push_edits(&st.selected_uniques, &uni_vec, eid_buf, &mut e_cursor);
+
+                fin_buf[i] = CSearchFinalist {
+                    fitness: st.fitness,
+                    dps: st.stats.dps,
+                    ehp: st.stats.ehp,
+                    life: st.stats.life,
+                    mana: st.stats.mana,
+                    es: st.stats.es,
+                    armour: st.stats.armour,
+                    evasion: st.stats.evasion,
+                    phys_max_hit: st.stats.phys_max_hit,
+                    ele_max_hit: st.stats.ele_max_hit,
+                    chaos_max_hit: st.stats.chaos_max_hit,
+                    boss_kill_rate: st.sim.boss_kill_rate,
+                    boss_deathless_rate: st.sim.boss_deathless_rate,
+                    boss_one_shot_rate: st.sim.boss_one_shot_rate,
+                    boss_ttk: st.sim.boss_ttk,
+                    map_survival_rate: st.sim.map_survival_rate,
+                    map_clear_rate: st.sim.map_clear_rate,
+                    maps_per_hour: st.sim.maps_per_hour,
+                    mana_uptime: st.sim.mana_uptime,
+                    added_off: add_off as u32,
+                    added_len: add_len as u32,
+                    removed_off: rem_off as u32,
+                    removed_len: rem_len as u32,
+                    supports_off: sup_off as u32,
+                    supports_len: sup_len as u32,
+                    affixes_off: aff_off as u32,
+                    affixes_len: aff_len as u32,
+                    uniques_off: uni_off as u32,
+                    uniques_len: uni_len as u32,
+                    _pad: 0,
+                };
+            }
+        }
+        0
+    }))
+    .unwrap_or(-1)
+}

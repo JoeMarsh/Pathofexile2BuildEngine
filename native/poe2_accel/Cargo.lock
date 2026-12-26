@@ -8,6 +8,7 @@ version = "0.1.0"
 dependencies = [
  "poe2_graph",
  "poe2_moddb",
+ "poe2_search",
  "poe2_sim",
 ]
 
@@ -25,6 +26,16 @@ version = "0.1.0"
 [[package]]
 name = "poe2_moddb"
 version = "0.1.0"
+
+[[package]]
+name = "poe2_search"
+version = "0.1.0"
+dependencies = [
+ "poe2_calcs",
+ "poe2_graph",
+ "poe2_moddb",
+ "poe2_sim",
+]
 
 [[package]]
 name = "poe2_sim"
