@@ -30,19 +30,20 @@ pub mod calcs;
 
 pub use calc_active_skill::{
     apply_conversion_and_gain_matrix, build_conversion_table, resolve_base_damage,
-    ActiveSkillConfig, SkillFlags,
+    ActiveSkillConfig, MinionConfig, SkillFlags,
 };
 pub use calc_defence::{
     armour_reduction_f, compute_defence, compute_pools_and_defences, deflect_chance,
     monster_hit_chance, DefenceOutputs, PoolOutputs,
 };
 pub use calc_offence::{
-    compute_offence, player_hit_chance, AilmentOutputs, FullDpsAccumulator, OffenceOutputs,
+    compute_minion_offence, compute_offence, player_hit_chance, AilmentOutputs,
+    FullDpsAccumulator, OffenceOutputs,
 };
 pub use calc_perform::{perform, PerformResult};
 pub use calc_setup::{
-    CalcEnv, DamageCategory, ExtraStats, RawEnvInputs, RawEnvOverrides, ReqCheck, SlotDefence,
-    SlotDefenceMod, SpiritState,
+    CalcEnv, DamageCategory, ExtraFullDpsGroup, ExtraStats, RawEnvInputs, RawEnvOverrides,
+    ReqCheck, SlotDefence, SlotDefenceMod, SpiritState,
 };
 pub use calc_triggers::{
     calc_cooldown_alignment_impact, calc_meta_gem_trigger, calc_skill_cooldown,

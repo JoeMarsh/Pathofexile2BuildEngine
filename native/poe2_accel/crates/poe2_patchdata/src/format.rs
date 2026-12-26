@@ -86,6 +86,24 @@ pub const GEM_TAG_ALL: u32 = 0x0000_0001;
 // Tag kind code for SlotName (routed to CalcEnv::raw.slot_defence_mods)
 pub const RAW_TAG_SLOT_NAME: u8 = 15;
 
+// Minion flags (`MINI` section)
+pub const MINION_FLAG_ATTACK: u32 = 1 << 0;
+pub const MINION_FLAG_SPELL: u32 = 1 << 1;
+pub const MINION_FLAG_MELEE: u32 = 1 << 2;
+pub const MINION_FLAG_PROJECTILE: u32 = 1 << 3;
+pub const MINION_FLAG_AREA: u32 = 1 << 4;
+pub const MINION_FLAG_BASE_DMG_IGNORES_AS: u32 = 1 << 5;
+pub const MINION_FLAG_MONSTER_DMG_TABLE: u32 = 1 << 6;
+pub const MINION_FLAG_HOSTILE: u32 = 1 << 7;
+pub const MINION_FLAG_UNIQUE_BOSS: u32 = 1 << 8;
+pub const MINION_FLAG_HAS_SKILL_LEVELS: u32 = 1 << 9;
+
+// Gem minion / extra metadata flags (`GMNI` section)
+pub const GMNI_FLAG_FAKE_HIT: u16 = 1 << 0;
+pub const GMNI_FLAG_GAS_CLOUD: u16 = 1 << 1;
+pub const GMNI_FLAG_SPECTRE_OR_BEAST: u16 = 1 << 2;
+pub const GMNI_FLAG_USES_BOW_QUIVER: u16 = 1 << 3;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PatchDataError {
     Truncated,
@@ -620,6 +638,98 @@ pub struct PatchAffix {
     pub req_level: u16,
 }
 
+#[derive(Clone, Debug)]
+pub struct PatchMinionTables {
+    pub monster_ally_damage_table: [f64; 100],
+    pub monster_ally_life_table: [f64; 100],
+    pub minion_level_table: [u16; 40],
+    pub spectre_beast_damage_fixup: f64,
+    pub minion_base_crit_mult_bonus: f64,
+}
+
+impl Default for PatchMinionTables {
+    fn default() -> Self {
+        let mut minion_level_table = [0u16; 40];
+        for i in 0..40 {
+            minion_level_table[i] = ((i + 1) * 2) as u16;
+        }
+        Self {
+            monster_ally_damage_table: [0.0; 100],
+            monster_ally_life_table: [0.0; 100],
+            minion_level_table,
+            spectre_beast_damage_fixup: 1.25,
+            minion_base_crit_mult_bonus: 100.0,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub struct PatchMinion {
+    pub skill_mod_flags: u64,
+    pub key_str_id: u32,
+    pub name_str_id: u32,
+    pub skill_kw_flags: u32,
+    pub minion_flags: u32,
+    pub innate_mod_start: u32,
+    pub mlvl_start: u32,
+    pub life_mult: f32,
+    pub damage_mult: f32,
+    pub damage_spread: f32,
+    pub attack_time: f32,
+    pub crit_chance: f32,
+    pub base_multiplier: f32,
+    pub damage_effectiveness: f32,
+    pub cast_time: f32,
+    pub attack_speed_final: f32,
+    pub innate_mod_len: u16,
+    pub mlvl_count: u16,
+}
+
+impl PatchMinion {
+    #[inline(always)]
+    pub fn is_attack(&self) -> bool {
+        (self.minion_flags & MINION_FLAG_ATTACK) != 0
+    }
+    #[inline(always)]
+    pub fn is_spell(&self) -> bool {
+        (self.minion_flags & MINION_FLAG_SPELL) != 0
+    }
+    #[inline(always)]
+    pub fn is_unique_boss(&self) -> bool {
+        (self.minion_flags & MINION_FLAG_UNIQUE_BOSS) != 0
+    }
+    #[inline(always)]
+    pub fn uses_monster_dmg_table(&self) -> bool {
+        (self.minion_flags & MINION_FLAG_MONSTER_DMG_TABLE) != 0
+    }
+    #[inline(always)]
+    pub fn base_dmg_ignores_as(&self) -> bool {
+        (self.minion_flags & MINION_FLAG_BASE_DMG_IGNORES_AS) != 0
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub struct PatchMinionLevel {
+    pub base_min: [f32; 5],
+    pub base_max: [f32; 5],
+    pub base_multiplier: f32,
+    pub crit_chance: f32,
+    pub mod_start: u32,
+    pub mod_len: u16,
+    pub minion_level: u16,
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub struct PatchGemMinionInfo {
+    pub default_minion_idx: u32,
+    pub spirit_reservation_flat: f32,
+    pub slvl_start: u32,
+    pub slvl_len: u16,
+    pub extra_gem_flags: u16,
+    pub limit_stat_id: u16,
+    pub default_active_count: u16,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PatchDataInfo {
     pub version: u32,
@@ -642,6 +752,7 @@ pub struct PatchDataInfo {
     pub num_runes: u32,
     pub num_affixes: u32,
     pub num_skill_level_bonuses: u32,
+    pub num_minions: u32,
 }
 
 #[inline(always)]

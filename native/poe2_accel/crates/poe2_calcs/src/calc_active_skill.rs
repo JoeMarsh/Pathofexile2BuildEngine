@@ -7,8 +7,93 @@
 use alloc::string::String;
 use poe2_moddb::math_nostd::{f64_max, f64_min, pob_round};
 use poe2_moddb::{
-    ConversionMatrix, KeywordFlag, ModFlag, ModType, QueryView, WellKnownStats,
+    ConversionMatrix, KeywordFlag, ModFlag, ModType, QueryView, WellKnownStats, STAT_UNSET,
 };
+
+/// Resolved minion offence & base configuration for minion-summoning skills.
+///
+/// When `resolved == true`, `poe2_calcs` computes full minion offence
+/// (`per_minion_dps * active_count` + non-overlapping ailments + minion life)
+/// and clears `ORACLE_MINION_OFFENCE`. When `resolved == false` (e.g., an unmodeled
+/// exotic/unknown spectre with zero base data), `ORACLE_MINION_OFFENCE` remains set.
+#[derive(Clone, Debug)]
+pub struct MinionConfig {
+    pub minion_name: String,
+    pub resolved: bool,
+    pub is_attack: bool,
+    pub is_spell: bool,
+    pub is_melee: bool,
+    pub is_projectile: bool,
+    pub is_area: bool,
+    pub is_dot: bool,
+    pub is_hit: bool,
+    pub mod_flags: u64,
+    pub kw_flags: u32,
+    /// Per-type base min/max damage (Phys, Light, Cold, Fire, Chaos) at minion/gem level.
+    pub base_min: [f64; 5],
+    pub base_max: [f64; 5],
+    pub base_multiplier: f64,
+    pub damage_effectiveness: f64,
+    pub base_crit: f64,
+    /// Minion base critical damage bonus % (PoE2 monster + intrinsic bonus, typically 30..100%).
+    pub base_crit_mult_bonus: f64,
+    /// Base attack time or spell cast time in seconds.
+    pub base_time: f64,
+    /// Inherent final attack speed modifier % (e.g., Raging Spirits `+40%`).
+    pub attack_speed_final: f64,
+    pub base_accuracy: f64,
+    /// Minions always hit in PoE2 >= 0.3.0 unless `MinionAccuracyEqualsAccuracy` is set.
+    pub cannot_be_evaded: bool,
+    pub base_life: f64,
+    /// Explicit active minion count (0 = derive from `limit_stat_id` / `ActiveMinionLimit` or default 1).
+    pub active_count: u32,
+    /// Optional spirit reservation cost per minion (for reserving skeleton armies).
+    pub spirit_cost_per_minion: f64,
+    /// Optional specific limit stat ID (`ActiveSkeletonLimit`, `ActiveRagingSpiritLimit`, etc.).
+    pub limit_stat_id: u16,
+    /// When true and `active_count == 0`, compute active count from `limit_stat_id + ActiveMinionLimit`.
+    pub count_from_limit: bool,
+    pub dps_multiplier: f64,
+    /// Hidden level-scaling fixup (e.g., `SpectreBeastDamageFixup` for Tamed Companion).
+    pub hidden_damage_fixup: f64,
+    pub minion_level: u32,
+}
+
+impl Default for MinionConfig {
+    fn default() -> Self {
+        Self {
+            minion_name: String::new(),
+            resolved: false,
+            is_attack: true,
+            is_spell: false,
+            is_melee: true,
+            is_projectile: false,
+            is_area: false,
+            is_dot: false,
+            is_hit: true,
+            mod_flags: ModFlag::Attack | ModFlag::Hit | ModFlag::Melee,
+            kw_flags: KeywordFlag::Attack | KeywordFlag::Hit | KeywordFlag::Minion,
+            base_min: [0.0; 5],
+            base_max: [0.0; 5],
+            base_multiplier: 1.0,
+            damage_effectiveness: 1.0,
+            base_crit: 5.0,
+            base_crit_mult_bonus: 30.0,
+            base_time: 1.0,
+            attack_speed_final: 0.0,
+            base_accuracy: 1000.0,
+            cannot_be_evaded: true,
+            base_life: 1000.0,
+            active_count: 1,
+            spirit_cost_per_minion: 0.0,
+            limit_stat_id: STAT_UNSET,
+            count_from_limit: false,
+            dps_multiplier: 1.0,
+            hidden_damage_fixup: 0.0,
+            minion_level: 1,
+        }
+    }
+}
 
 /// Active skill boolean flags mirroring `mainSkill.skillFlags`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -176,6 +261,8 @@ pub struct ActiveSkillConfig {
     /// Optional explicit energy trigger parameters (for meta gems).
     pub energy_per_cast_time_ms: f64,
     pub trigger_max_energy: f64,
+    /// Optional resolved minion configuration (when `Some(m)` with `m.resolved`, clears `ORACLE_MINION_OFFENCE`).
+    pub minion: Option<MinionConfig>,
 }
 
 impl Default for ActiveSkillConfig {
@@ -242,6 +329,7 @@ impl Default for ActiveSkillConfig {
             skill_damage_base_added_max: [0.0; 5],
             energy_per_cast_time_ms: 0.0,
             trigger_max_energy: 0.0,
+            minion: None,
         }
     }
 }

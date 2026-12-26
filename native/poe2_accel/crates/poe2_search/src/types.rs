@@ -6,6 +6,8 @@ use poe2_moddb::{
     monster_hit_chance, BaselineOutputs, CandidateDelta, DamageType, DeltaEvalResult, EvalStatus,
 };
 
+use crate::verified_rules::{VerifiedRulesConfig, VerifiedSkillMeta};
+
 /// Build survival philosophy mirroring PoE2 Build Engine `scoring.py`.
 #[repr(u8)]
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
@@ -56,6 +58,8 @@ pub struct SearchConfig {
     pub max_unique_pairs: usize,
     /// Deterministic PRNG seed for MT19937 per-index trials and SplitMix64 search.
     pub seed: i64,
+    /// Registry-driven verified rules bitmask & cautious rates (default: ALL OFF).
+    pub verified_rules: VerifiedRulesConfig,
 }
 
 impl Default for SearchConfig {
@@ -74,6 +78,7 @@ impl Default for SearchConfig {
             diversity_fraction: 0.25,
             max_unique_pairs: 512,
             seed: 2026,
+            verified_rules: VerifiedRulesConfig::default(),
         }
     }
 }
@@ -134,6 +139,9 @@ pub struct EvalStats {
     pub hit_chance: f64,
     pub guard_reasons: u32,
     pub needs_oracle: bool,
+    pub _pad_meta: [u8; 3],
+    /// Optional skill/trigger/duration/proj-speed metadata for registry-gated verified rules.
+    pub verified_meta: VerifiedSkillMeta,
 }
 
 impl EvalStats {
@@ -164,6 +172,8 @@ impl EvalStats {
             hit_chance: b.hit_chance,
             guard_reasons: 0,
             needs_oracle: false,
+            _pad_meta: [0; 3],
+            verified_meta: VerifiedSkillMeta::default(),
         }
     }
 
@@ -239,6 +249,12 @@ impl EvalStats {
             hit_chance: out.hit_chance,
             guard_reasons: out.oracle_reasons,
             needs_oracle: out.needs_oracle,
+            _pad_meta: [0; 3],
+            verified_meta: VerifiedSkillMeta {
+                ignite_dps: out.ignite_dps,
+                total_dot_dps: out.total_dot_dps,
+                ..VerifiedSkillMeta::default()
+            },
         }
     }
 }

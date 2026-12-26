@@ -9,9 +9,10 @@ use poe2_moddb::{Mod, WellKnownStats, STAT_UNSET};
 
 use crate::format::{
     LeReader, PatchAffix, PatchAttrOption, PatchBaseItem, PatchClass, PatchConstants,
-    PatchDataError, PatchDataInfo, PatchGem, PatchGemLevel, PatchPassiveNode, PatchRune,
-    PatchUnique, RawModTag, SkillLevelBonus, AFFIX_FLAG_LOCAL_ARMOUR, AFFIX_FLAG_LOCAL_WEAPON,
-    FORMAT_VERSION, HEADER_SIZE, MAGIC, SECTION_DIR_STRIDE,
+    PatchDataError, PatchDataInfo, PatchGem, PatchGemLevel, PatchGemMinionInfo, PatchMinion,
+    PatchMinionLevel, PatchMinionTables, PatchPassiveNode, PatchRune, PatchUnique, RawModTag,
+    SkillLevelBonus, AFFIX_FLAG_LOCAL_ARMOUR, AFFIX_FLAG_LOCAL_WEAPON, FORMAT_VERSION, HEADER_SIZE,
+    MAGIC, SECTION_DIR_STRIDE,
 };
 
 #[derive(Copy, Clone, Debug)]
@@ -46,6 +47,9 @@ pub struct LocalItemStatIds {
     pub block_chance: u16,
     pub spirit: u16,
     pub movement_speed: u16,
+    pub shield_armour: u16,
+    pub shield_evasion: u16,
+    pub shield_es: u16,
 }
 
 /// Pre-resolved common condition/multiplier indices for O(1) context population.
@@ -104,6 +108,10 @@ pub struct PatchData {
     pub uniques: Vec<PatchUnique>,
     pub runes: Vec<PatchRune>,
     pub affixes: Vec<PatchAffix>,
+    pub minion_tables: PatchMinionTables,
+    pub minions: Vec<PatchMinion>,
+    pub minion_levels: Vec<PatchMinionLevel>,
+    pub gem_minion_info: Vec<PatchGemMinionInfo>,
 
     // Pre-resolved stat tables (resolved ONCE at load time -> 0 string scanning during assembly!)
     pub well_known_stats: WellKnownStats,
@@ -126,6 +134,8 @@ pub struct PatchData {
     rune_index: Vec<(String, u32)>, // "name\0slot_cat"
     affix_id_index: Vec<(String, u32)>,
     affix_tmpl_index: Vec<(String, u32)>, // multiple entries allowed; sorted by (tmpl, idx)
+    minion_key_index: Vec<(String, u32)>,
+    minion_name_index: Vec<(String, u32)>,
 }
 
 #[inline]
@@ -745,6 +755,112 @@ impl PatchData {
             });
         }
 
+        // 12. Optional Minion & Gem-Minion Sections (`MNTB`, `MINI`, `MLVL`, `GMNI`)
+        let minion_tables = if let Ok((_, mntb_bytes)) = find_section(bytes, &dirs, *b"MNTB") {
+            let mut mtr = LeReader::new(mntb_bytes);
+            let mut monster_ally_damage_table = [0.0f64; 100];
+            let mut monster_ally_life_table = [0.0f64; 100];
+            let mut minion_level_table = [0u16; 40];
+            for v in &mut monster_ally_damage_table {
+                *v = mtr.read_f64()?;
+            }
+            for v in &mut monster_ally_life_table {
+                *v = mtr.read_f64()?;
+            }
+            for v in &mut minion_level_table {
+                *v = mtr.read_u16()?;
+            }
+            let spectre_beast_damage_fixup = mtr.read_f64()?;
+            let minion_base_crit_mult_bonus = mtr.read_f64()?;
+            PatchMinionTables {
+                monster_ally_damage_table,
+                monster_ally_life_table,
+                minion_level_table,
+                spectre_beast_damage_fixup,
+                minion_base_crit_mult_bonus,
+            }
+        } else {
+            PatchMinionTables::default()
+        };
+
+        let mut minions = Vec::new();
+        if let Ok((n_mini, mini_bytes)) = find_section(bytes, &dirs, *b"MINI") {
+            let mut mir = LeReader::new(mini_bytes);
+            minions.reserve(n_mini as usize);
+            for _ in 0..n_mini {
+                minions.push(PatchMinion {
+                    skill_mod_flags: mir.read_u64()?,
+                    key_str_id: mir.read_u32()?,
+                    name_str_id: mir.read_u32()?,
+                    skill_kw_flags: mir.read_u32()?,
+                    minion_flags: mir.read_u32()?,
+                    innate_mod_start: mir.read_u32()?,
+                    mlvl_start: mir.read_u32()?,
+                    life_mult: mir.read_f32()?,
+                    damage_mult: mir.read_f32()?,
+                    damage_spread: mir.read_f32()?,
+                    attack_time: mir.read_f32()?,
+                    crit_chance: mir.read_f32()?,
+                    base_multiplier: mir.read_f32()?,
+                    damage_effectiveness: mir.read_f32()?,
+                    cast_time: mir.read_f32()?,
+                    attack_speed_final: mir.read_f32()?,
+                    innate_mod_len: mir.read_u16()?,
+                    mlvl_count: mir.read_u16()?,
+                });
+            }
+        }
+
+        let mut minion_levels = Vec::new();
+        if let Ok((n_mlvl, mlvl_bytes)) = find_section(bytes, &dirs, *b"MLVL") {
+            let mut mlr = LeReader::new(mlvl_bytes);
+            minion_levels.reserve(n_mlvl as usize);
+            for _ in 0..n_mlvl {
+                let mut base_min = [0.0f32; 5];
+                let mut base_max = [0.0f32; 5];
+                for v in &mut base_min {
+                    *v = mlr.read_f32()?;
+                }
+                for v in &mut base_max {
+                    *v = mlr.read_f32()?;
+                }
+                minion_levels.push(PatchMinionLevel {
+                    base_min,
+                    base_max,
+                    base_multiplier: mlr.read_f32()?,
+                    crit_chance: mlr.read_f32()?,
+                    mod_start: mlr.read_u32()?,
+                    mod_len: mlr.read_u16()?,
+                    minion_level: mlr.read_u16()?,
+                });
+            }
+        }
+
+        let mut gem_minion_info = Vec::new();
+        if let Ok((n_gmni, gmni_bytes)) = find_section(bytes, &dirs, *b"GMNI") {
+            let mut gmr = LeReader::new(gmni_bytes);
+            gem_minion_info.reserve(n_gmni as usize);
+            for _ in 0..n_gmni {
+                let default_minion_idx = gmr.read_u32()?;
+                let spirit_reservation_flat = gmr.read_f32()?;
+                let slvl_start = gmr.read_u32()?;
+                let slvl_len = gmr.read_u16()?;
+                let extra_gem_flags = gmr.read_u16()?;
+                let limit_stat_id = gmr.read_u16()?;
+                let default_active_count = gmr.read_u16()?;
+                let _reserved = gmr.read_u32()?;
+                gem_minion_info.push(PatchGemMinionInfo {
+                    default_minion_idx,
+                    spirit_reservation_flat,
+                    slvl_start,
+                    slvl_len,
+                    extra_gem_flags,
+                    limit_stat_id,
+                    default_active_count,
+                });
+            }
+        }
+
         // Pre-resolve WellKnownStats, ExtraStats, LocalItemStatIds, and O(log N) indices ONCE!
         let well_known_stats = WellKnownStats::resolve(&stat_names);
         let extra_stats = ExtraStats::resolve(&stat_names);
@@ -770,6 +886,9 @@ impl PatchData {
             block_chance: well_known_stats.block_chance,
             spirit: well_known_stats.spirit,
             movement_speed: find_stat_in(&stat_names, "MovementSpeed"),
+            shield_armour: find_stat_in(&stat_names, "ShieldArmour"),
+            shield_evasion: find_stat_in(&stat_names, "ShieldEvasion"),
+            shield_es: find_stat_in(&stat_names, "ShieldEnergyShield"),
         };
 
         let mut stat_index: Vec<(String, u16)> = stat_names
@@ -888,6 +1007,16 @@ impl PatchData {
         affix_id_index.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         affix_tmpl_index.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
+        let mut minion_key_index: Vec<(String, u32)> = Vec::with_capacity(minions.len());
+        let mut minion_name_index: Vec<(String, u32)> = Vec::with_capacity(minions.len());
+        for (i, m) in minions.iter().enumerate() {
+            let idx = i as u32;
+            minion_key_index.push((to_ascii_lower(get_s(m.key_str_id)), idx));
+            minion_name_index.push((to_ascii_lower(get_s(m.name_str_id)), idx));
+        }
+        minion_key_index.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+        minion_name_index.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
+
         Ok(Self {
             version,
             tree_hash,
@@ -916,6 +1045,10 @@ impl PatchData {
             uniques,
             runes,
             affixes,
+            minion_tables,
+            minions,
+            minion_levels,
+            gem_minion_info,
             well_known_stats,
             extra_stats,
             local_stats,
@@ -934,6 +1067,8 @@ impl PatchData {
             rune_index,
             affix_id_index,
             affix_tmpl_index,
+            minion_key_index,
+            minion_name_index,
         })
     }
 
@@ -960,6 +1095,7 @@ impl PatchData {
             num_runes: self.runes.len() as u32,
             num_affixes: self.affixes.len() as u32,
             num_skill_level_bonuses: self.skill_level_bonuses.len() as u32,
+            num_minions: self.minions.len() as u32,
         }
     }
 
@@ -1108,6 +1244,14 @@ impl PatchData {
     pub fn find_affix_by_id(&self, id: &str) -> Option<(u32, &PatchAffix)> {
         let idx = lookup_ci_u32(&self.affix_id_index, id)?;
         Some((idx, &self.affixes[idx as usize]))
+    }
+
+    /// Look up a minion by exact key (e.g. `"RaisedSkeletonFrostMage"`, `"RavenousSwarm"`,
+    /// `"Metadata/Monsters/..."`) or display name (e.g. `"Skeletal Frost Mage"`), case-insensitive.
+    pub fn find_minion(&self, key: &str) -> Option<(u32, &PatchMinion)> {
+        let idx = lookup_ci_u32(&self.minion_key_index, key)
+            .or_else(|| lookup_ci_u32(&self.minion_name_index, key))?;
+        Some((idx, &self.minions[idx as usize]))
     }
 
     /// Match a normalized `#`-template line against `AFFX`, preferring affixes matching

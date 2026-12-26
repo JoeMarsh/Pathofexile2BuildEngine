@@ -260,6 +260,7 @@ fn glass_cannon_crushed_by_balanced_survivor_in_all_playstyles() {
         hit_chance: 99.0,
         guard_reasons: 0,
         needs_oracle: false,
+        ..EvalStats::default()
     };
 
     let balanced = EvalStats {
@@ -287,6 +288,7 @@ fn glass_cannon_crushed_by_balanced_survivor_in_all_playstyles() {
         hit_chance: 98.0,
         guard_reasons: 0,
         needs_oracle: false,
+        ..EvalStats::default()
     };
 
     let glass_sim = run_real_combat_sim(&glass, &base_boss, &base_map, &[], 16, 24, 2026);
@@ -1238,4 +1240,200 @@ fn unique_swap_with_skip_source_ids_subtracts_replaced_item_mods_cleanly() {
         "pair must subtract BOTH replaced slots (4500-1200-300+1300+350=4650), got {}",
         top.stats.life
     );
+}
+
+#[test]
+fn test_verified_rules_zero_unverified_credit_and_exact_prereqs() {
+    use poe2_search::{
+        apply_verified_rules, spark_boss_hit_multiplier, VerifiedRulesConfig, VerifiedSkillMeta,
+        ARCHETYPE_DOEDRE_TOADS, ARCHETYPE_ETHEREAL_KNIVES, ARCHETYPE_GREENTUSK_SPENDER,
+        ARCHETYPE_OTHER_ATTACK, ARCHETYPE_SPARK, PREREQ_DOEDRE_UNDOING,
+        PREREQ_ENERGY_SECOND_DRIVER, PREREQ_GREENTUSK_PARRY_SOURCE, PREREQ_GREENTUSK_SINGLE_CHARGE,
+        PREREQ_HERALD_OF_CHAYULA, PREREQ_IMMINENT_DOOM, PREREQ_NO_OTHER_CURSES,
+        PREREQ_SPELL_CASCADE, RULE_DOEDRE_TOADS, RULE_ENERGY_TRIGGERED_SPELL,
+        RULE_GREENTUSK_PAIR_REFILL, RULE_HERALD_CHAYULA_DECAY_EK, RULE_SPARK_REPEAT_HITS,
+    };
+
+    // Default config MUST have enabled_mask == 0 (never hardcoded on!)
+    let off = VerifiedRulesConfig::default();
+    assert_eq!(off.enabled_mask, 0);
+
+    // 1. Spark repeat hits (R=13m bounded arena)
+    let spark_base = EvalStats {
+        dps: 120_000.0, // 100k hit + 20k ignite
+        speed: 3.0,
+        mana: 1000.0,
+        mana_regen: 200.0,
+        mana_cost: 40.0,
+        verified_meta: VerifiedSkillMeta {
+            archetype: ARCHETYPE_SPARK,
+            ignite_dps: 20_000.0,
+            skill_duration_s: 4.5,
+            proj_speed_mod: 1.8,
+            proj_count: 14.0,
+            ..VerifiedSkillMeta::default()
+        },
+        ..EvalStats::default()
+    };
+    // Flag bit == 0 -> exact 1.0x (zero unverified credit!)
+    assert_eq!(apply_verified_rules(&spark_base, &off).dps, spark_base.dps);
+    // Flag bit == 1 -> applies exact spark_boss_hit_multiplier to hit DPS ONLY (Ignite unchanged!)
+    let spark_on = VerifiedRulesConfig {
+        enabled_mask: RULE_SPARK_REPEAT_HITS,
+        ..VerifiedRulesConfig::default()
+    };
+    let mult = spark_boss_hit_multiplier(4.5, 1.8, 14.0, 13.0);
+    assert!(mult > 1.5 && mult <= 5.0, "spark mult={mult}");
+    let spark_adj = apply_verified_rules(&spark_base, &spark_on);
+    let expected_spark_dps = 100_000.0 * mult + 20_000.0;
+    assert!((spark_adj.dps - expected_spark_dps).abs() < 1e-6);
+
+    // 2. Energy triggered spell (main driver + budgeted 2nd driver)
+    let coea_base = EvalStats {
+        dps: 100_000.0,
+        speed: 2.0,
+        mana: 1000.0,
+        mana_regen: 300.0,
+        mana_cost: 30.0,
+        verified_meta: VerifiedSkillMeta {
+            trigger_rate: 1.5,
+            trigger_avg_dmg: 80_000.0,
+            trigger_mana_cost: 60.0,
+            trigger_cooldown_s: 0.25,
+            ..VerifiedSkillMeta::default()
+        },
+        ..EvalStats::default()
+    };
+    assert_eq!(apply_verified_rules(&coea_base, &off).dps, 100_000.0);
+    let coea_on = VerifiedRulesConfig {
+        enabled_mask: RULE_ENERGY_TRIGGERED_SPELL,
+        ..VerifiedRulesConfig::default()
+    };
+    let coea_adj = apply_verified_rules(&coea_base, &coea_on);
+    // Adds 1.5 * 80k = 120k DPS and charges 1.5 * 60 / 2.0 = +45 Mana per main use!
+    assert!((coea_adj.dps - 220_000.0).abs() < 1e-6);
+    assert!((coea_adj.mana_cost - 75.0).abs() < 1e-6);
+
+    // Second-driver budgeted: mana-starved build gets zero free Energy!
+    let mut starved_2nd = coea_base;
+    starved_2nd.mana = 50.0;
+    starved_2nd.mana_regen = 5.0;
+    starved_2nd.verified_meta.prereq_flags = PREREQ_ENERGY_SECOND_DRIVER;
+    starved_2nd.verified_meta.driver_action_rate = 3.0;
+    starved_2nd.verified_meta.driver_mana_cost = 100.0;
+    starved_2nd.verified_meta.trigger_mana_cost = 200.0;
+    starved_2nd.verified_meta.trigger_avg_dmg = 120_000.0;
+    let starved_adj = apply_verified_rules(&starved_2nd, &coea_on);
+    assert_eq!(starved_adj.dps, starved_2nd.dps);
+
+    // 3. Doedre's Undoing + Imminent Doom + Spell Cascade
+    let toads_base = EvalStats {
+        dps: 400_000.0, // PoB listed 4 explosions/s * 2 areas = 8/s @ 50k/burst
+        speed: 8.0,
+        mana_cost: 0.0,
+        verified_meta: VerifiedSkillMeta {
+            archetype: ARCHETYPE_DOEDRE_TOADS,
+            prereq_flags: PREREQ_DOEDRE_UNDOING
+                | PREREQ_IMMINENT_DOOM
+                | PREREQ_SPELL_CASCADE
+                | PREREQ_NO_OTHER_CURSES,
+            aux_a: 2.0,      // areas
+            aux_b: 2.5,      // curse cast rate
+            aux_c: 0.0,      // activation delay == 0 (Windscream)
+            aux_d: 100_000.0,// Doom Blast average hit
+            aux_e: 2.0,      // area limit <= 2.0
+            aux_f: 60.0,     // curse mana cost per cast
+            ..VerifiedSkillMeta::default()
+        },
+        ..EvalStats::default()
+    };
+    assert_eq!(apply_verified_rules(&toads_base, &off).dps, 400_000.0);
+    let toads_on = VerifiedRulesConfig {
+        enabled_mask: RULE_DOEDRE_TOADS,
+        ..VerifiedRulesConfig::default()
+    };
+    let toads_adj = apply_verified_rules(&toads_base, &toads_on);
+    // rate = min(2 * 1.35, 4 * 2.5) = 2.70; share = 2.70 / 8.0; doom = min(2.5, 2.7) * 0.70 * 100k = 175k
+    let expected_toads = 400_000.0 * (2.70 / 8.0) + 2.5 * 0.70 * 100_000.0;
+    assert!((toads_adj.dps - expected_toads).abs() < 1e-4, "got {}", toads_adj.dps);
+    assert!((toads_adj.mana_cost - 60.0 * (2.5 / 2.70)).abs() < 1e-4);
+
+    // Missing Windscream (delay > 0) -> zero Toads credit!
+    let mut delayed_toads = toads_base;
+    delayed_toads.verified_meta.aux_c = 1.5;
+    assert_eq!(apply_verified_rules(&delayed_toads, &toads_on).dps, toads_base.dps);
+
+    // Missing Spell Cascade -> Toads still pay bursts, but Doom Blast earns 0!
+    let mut no_cascade = toads_base;
+    no_cascade.verified_meta.prereq_flags &= !PREREQ_SPELL_CASCADE;
+    let no_cascade_adj = apply_verified_rules(&no_cascade, &toads_on);
+    assert!((no_cascade_adj.dps - 400_000.0 * (2.70 / 8.0)).abs() < 1e-4);
+
+    // 4. Greentusk Pair Refill (single-charge Glacial Lance)
+    let gt_base = EvalStats {
+        dps: 100_000.0,
+        speed: 2.0,
+        mana_cost: 20.0,
+        verified_meta: VerifiedSkillMeta {
+            archetype: ARCHETYPE_GREENTUSK_SPENDER,
+            prereq_flags: PREREQ_GREENTUSK_PARRY_SOURCE | PREREQ_GREENTUSK_SINGLE_CHARGE,
+            aux_a: 1.0,  // required charges
+            aux_b: 1.0,  // charges per refill
+            aux_c: 2.0,  // refill speed (0.5s setup)
+            aux_d: 100.0,// 100% hit chance
+            aux_e: 0.25, // swap_s (2*0.25 + 0.90 = 1.40s swap+pause)
+            aux_f: 15.0, // refill mana
+            aux_g: 8.0,  // 8x charged damage gain
+            ..VerifiedSkillMeta::default()
+        },
+        ..EvalStats::default()
+    };
+    assert_eq!(apply_verified_rules(&gt_base, &off).dps, 100_000.0);
+    let gt_on = VerifiedRulesConfig {
+        enabled_mask: RULE_GREENTUSK_PAIR_REFILL,
+        ..VerifiedRulesConfig::default()
+    };
+    let gt_adj = apply_verified_rules(&gt_base, &gt_on);
+    // attack=0.5s, setup=0.5s, swap=1.4s -> period=2.4s, uptime=0.5/2.4 -> net = 8 * 0.5/2.4 = 1.6667x
+    assert!((gt_adj.dps - 100_000.0 * (8.0 * 0.5 / 2.4)).abs() < 1e-3);
+    assert!((gt_adj.mana_cost - 35.0).abs() < 1e-6);
+
+    // 5. Herald of Chayula Decay — strictly Ethereal Knives (0.25 volley share), ZERO for Whirling Blades!
+    let ek_base = EvalStats {
+        dps: 100_000.0,
+        speed: 2.5,
+        hit_chance: 100.0,
+        verified_meta: VerifiedSkillMeta {
+            archetype: ARCHETYPE_ETHEREAL_KNIVES,
+            prereq_flags: PREREQ_HERALD_OF_CHAYULA,
+            proj_count: 12.0, // 0.25 * 12 = 3.0 fed hits/volley
+            aux_b: 500.0,     // decay_on_hit
+            aux_c: 2.0,       // payoff cast rate (0.5s)
+            aux_d: 50.0,      // blast dmg per 1.0 accumulated decay
+            aux_e: 6.0,       // volley overlap
+            ..VerifiedSkillMeta::default()
+        },
+        ..EvalStats::default()
+    };
+    let ek_on = VerifiedRulesConfig {
+        enabled_mask: RULE_HERALD_CHAYULA_DECAY_EK,
+        ..VerifiedRulesConfig::default()
+    };
+    // Flag bit == 0 -> 0 credit
+    assert_eq!(apply_verified_rules(&ek_base, &off).dps, 100_000.0);
+    // Flag bit == 1 + Ethereal Knives + Herald of Chayula -> positive verified credit!
+    let ek_adj = apply_verified_rules(&ek_base, &ek_on);
+    assert!(ek_adj.dps > ek_base.dps * 1.2, "ek_adj.dps={}", ek_adj.dps);
+    // Missing prerequisite: Whirling Blades (`ARCHETYPE_OTHER_ATTACK`) MUST earn 0 credit!
+    let mut whirling = ek_base;
+    whirling.verified_meta.archetype = ARCHETYPE_OTHER_ATTACK;
+    assert_eq!(
+        apply_verified_rules(&whirling, &ek_on).dps,
+        whirling.dps,
+        "Whirling Blades must earn ZERO credit under herald_of_chayula_decay_any_attack!"
+    );
+    // Missing Herald of Chayula prerequisite -> 0 credit!
+    let mut no_herald = ek_base;
+    no_herald.verified_meta.prereq_flags = 0;
+    assert_eq!(apply_verified_rules(&no_herald, &ek_on).dps, no_herald.dps);
 }

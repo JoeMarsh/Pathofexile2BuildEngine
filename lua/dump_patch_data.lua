@@ -450,6 +450,14 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 		"ReloadSpeed", "CooldownRecovery", "PhysicalDamageReduction",
 		"ChaosInoculation", "IronReflexes", "CannotHaveEnergyShield", "MindOverMatter",
 		"BloodMagic", "EldritchBattery", "MovementSpeed",
+		"Minion:Damage", "Minion:Speed", "Minion:CritChance", "Minion:CritMultiplier",
+		"Minion:Life", "Minion:SpiritReservationEfficiency", "Minion:ActionSpeed",
+		"MinionAccuracyEqualsAccuracy",
+		"ActiveMinionLimit", "ActiveSkeletonLimit", "ActiveRagingSpiritLimit",
+		"ActiveZombieLimit", "ActiveWolfLimit", "RavenousSwarmLimit",
+		"ActiveLivingLightningLimit", "ActiveInfernalHoundLimit",
+		"ActiveUnearthBoneConstructLimit", "UniqueBeastLimit",
+		"ShieldArmour", "ShieldEvasion", "ShieldEnergyShield",
 	}
 	for _, st in ipairs(PREINTERN_STATS) do internStat(st) end
 
@@ -707,6 +715,68 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 		end
 	end
 
+	-- Helper to write a single already-validated scalar/flag mod into `modsBuf`.
+	local function writeOneMod(mod, statNameOverride, defSrcId, extraOuterMod)
+		local tCode = MOD_TYPE_CODE[mod.type]
+		if tCode == nil or tCode == 7 then return end
+		local vOut = 0
+		local vt = type(mod.value)
+		if vt == "number" then
+			if mod.value == mod.value and mod.value ~= math.huge and mod.value ~= -math.huge then
+				vOut = mod.value
+			else
+				return
+			end
+		elseif vt == "boolean" then
+			vOut = mod.value and 1.0 or 0.0
+		elseif vt == "nil" then
+			vOut = 0.0
+		else
+			return
+		end
+		local sId = internStat(statNameOverride or mod.name)
+		if sId == 65535 then return end
+		local tOff = tagsCount
+		local tLen = 0
+		if #mod > 0 then
+			for ti = 1, #mod do
+				local rawTag = mod[ti]
+				if not (type(rawTag) == "table" and META_NOOP_TAGS[rawTag.type]) then
+					encodeTag(rawTag)
+					tLen = tLen + 1
+					if tLen >= 255 then break end
+				end
+			end
+		end
+		if type(extraOuterMod) == "table" and #extraOuterMod > 0 and tLen < 255 then
+			for ti = 1, #extraOuterMod do
+				local rawTag = extraOuterMod[ti]
+				if not (type(rawTag) == "table" and META_NOOP_TAGS[rawTag.type]) then
+					encodeTag(rawTag)
+					tLen = tLen + 1
+					if tLen >= 255 then break end
+				end
+			end
+		end
+		if tLen == 0 then tOff = 0 end
+		local srcId = mod.source ~= nil and internSrc(mod.source) or defSrcId
+		local flags = cleanNum(mod.flags)
+		local kw = cleanNum(mod.keywordFlags)
+		if kw > 0xFFFFFFFF then
+			tCode = 255
+			kw = 0
+		end
+		putF64(modsBuf, vOut)
+		putU64(modsBuf, flags)
+		putU32(modsBuf, kw)
+		putU32(modsBuf, tOff)
+		putU32(modsBuf, srcId)
+		putU16(modsBuf, sId)
+		putU8(modsBuf, tCode)
+		putU8(modsBuf, tLen)
+		modsCount = modsCount + 1
+	end
+
 	-- Append a Lua ModList into flat `modsBuf` + `slvlBuf`.
 	-- Returns (mod_start, mod_len, slvl_start, slvl_len).
 	local function appendModList(modList, defaultSrc, skillDataOut)
@@ -719,9 +789,12 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 		for i = 1, #modList do
 			local mod = modList[i]
 			if type(mod) == "table" and type(mod.name) == "string" then
-				-- Intercept GemProperty { key == "level" } so `+X to Level of ... Skills` works in pure Rust!
-				if mod.name == "GemProperty" and mod.type == "LIST" and type(mod.value) == "table" and mod.value.key == "level" and type(mod.value.value) == "number" then
+				-- Intercept GemProperty & SupportedGemProperty { key == "level" } so `+X to Level of ... Skills` and Mastery supports work in pure Rust!
+				if (mod.name == "GemProperty" or mod.name == "SupportedGemProperty") and mod.type == "LIST" and type(mod.value) == "table" and mod.value.key == "level" and type(mod.value.value) == "number" then
 					local mask = keywordToTagMask(mod.value.keyword, mod.value.keywordList)
+					if mod.name == "SupportedGemProperty" and mask == 0 then
+						mask = GEM_TAG_BIT.all
+					end
 					if mask ~= 0 and mod.value.value ~= 0 then
 						putU32(slvlBuf, mask)
 						putI16(slvlBuf, mod.value.value)
@@ -733,66 +806,17 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 					if k ~= nil then
 						skillDataOut[k] = mod.value.value
 					end
+				elseif mod.name == "MinionModifier" and mod.type == "LIST" and type(mod.value) == "table" and type(mod.value.mod) == "table" and type(mod.value.mod.name) == "string" then
+					-- Unwrap PoB2 MinionModifier into `"Minion:" .. inner.name` (strictly isolated from player stats!)
+					writeOneMod(mod.value.mod, "Minion:" .. mod.value.mod.name, defSrcId, mod)
+				elseif mod.name == "ExtraAura" and mod.type == "LIST" and type(mod.value) == "table" and type(mod.value.mod) == "table" and type(mod.value.mod.name) == "string" then
+					-- Unwrap Sceptre/Presence ExtraAura into minion aura + (if not onlyAllies) player aura
+					writeOneMod(mod.value.mod, "Minion:" .. mod.value.mod.name, defSrcId, mod)
+					if not mod.value.onlyAllies then
+						writeOneMod(mod.value.mod, mod.value.mod.name, defSrcId, mod)
+					end
 				else
-					local tCode = MOD_TYPE_CODE[mod.type]
-					local vOut = 0
-					local skip = false
-					if tCode == nil then
-						skip = true
-					elseif tCode == 7 then
-						-- Skip non-numeric LIST entries (ExtraSkill, GrantedEffect, etc.)
-						skip = true
-					else
-						local vt = type(mod.value)
-						if vt == "number" then
-							if mod.value == mod.value and mod.value ~= math.huge and mod.value ~= -math.huge then
-								vOut = mod.value
-							else
-								skip = true
-							end
-						elseif vt == "boolean" then
-							vOut = mod.value and 1.0 or 0.0
-						elseif vt == "nil" then
-							vOut = 0.0
-						else
-							skip = true
-						end
-					end
-
-					if not skip then
-						local sId = internStat(mod.name)
-						if sId ~= 65535 then
-							local tOff = tagsCount
-							local tLen = 0
-							if #mod > 0 then
-								for ti = 1, #mod do
-									local rawTag = mod[ti]
-									if not (type(rawTag) == "table" and META_NOOP_TAGS[rawTag.type]) then
-										encodeTag(rawTag)
-										tLen = tLen + 1
-										if tLen >= 255 then break end
-									end
-								end
-							end
-							if tLen == 0 then tOff = 0 end
-							local srcId = mod.source ~= nil and internSrc(mod.source) or defSrcId
-							local flags = cleanNum(mod.flags)
-							local kw = cleanNum(mod.keywordFlags)
-							if kw > 0xFFFFFFFF then
-								tCode = 255
-								kw = 0
-							end
-							putF64(modsBuf, vOut)
-							putU64(modsBuf, flags)
-							putU32(modsBuf, kw)
-							putU32(modsBuf, tOff)
-							putU32(modsBuf, srcId)
-							putU16(modsBuf, sId)
-							putU8(modsBuf, tCode)
-							putU8(modsBuf, tLen)
-							modsCount = modsCount + 1
-						end
-					end
+					writeOneMod(mod, nil, defSrcId, nil)
 				end
 			end
 		end
@@ -1007,10 +1031,207 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 	end
 
 	-- =========================================================================
-	-- 4. Gems & Supports (`GEMS`, `GLVL`, `SKTY`) — Level 1..35 scaling tables!
+	-- 3B. Minion Tables (`MNTB`), Minion Definitions (`MINI`), and Skill Scaling (`MLVL`)
+	-- =========================================================================
+	local mntbBuf = newBuf(2048)
+	for lvl = 1, 100 do
+		putF64(mntbBuf, cleanNum(data.monsterAllyDamageTable and data.monsterAllyDamageTable[lvl] or 0))
+	end
+	for lvl = 1, 100 do
+		putF64(mntbBuf, cleanNum(data.monsterAllyLifeTable and data.monsterAllyLifeTable[lvl] or 0))
+	end
+	for lvl = 1, 40 do
+		putU16(mntbBuf, cleanNum(data.minionLevelTable and data.minionLevelTable[lvl] or (lvl * 2)))
+	end
+	local mCritBonus = cleanNum(data.monsterConstants and data.monsterConstants["base_critical_hit_damage_bonus"] or 30)
+		+ cleanNum(data.playerMinionIntrinsicStats and data.playerMinionIntrinsicStats["base_critical_hit_damage_bonus"] or 70)
+	putF64(mntbBuf, cleanNum(dm.SpectreBeastDamageFixup or 1.25))
+	putF64(mntbBuf, mCritBonus)
+
+	local minionKeys = {}
+	for mk, md in pairs(data.minions or {}) do
+		if type(mk) == "string" and type(md) == "table" then
+			minionKeys[#minionKeys + 1] = mk
+		end
+	end
+	table.sort(minionKeys)
+
+	local minionKeyToIdx = {}
+	local miniBuf = newBuf(#minionKeys * 72 + 64)
+	local mlvlBuf = newBuf(2048 * 56)
+	local mlvlCount = 0
+
+	local dummyEnvMinion = { useAltGemQualityStats = false }
+	for idx0, mk in ipairs(minionKeys) do
+		local md = data.minions[mk]
+		minionKeyToIdx[mk] = idx0 - 1
+
+		-- Resolve primary minion skill (first valid skill in skillList, fallback MeleeAtAnimationSpeed)
+		local pSkillId = nil
+		if type(md.skillList) == "table" then
+			for _, skId in ipairs(md.skillList) do
+				if data.skills[skId] then
+					pSkillId = skId
+					break
+				end
+			end
+		end
+		if not pSkillId then pSkillId = "MeleeAtAnimationSpeed" end
+		local mge = data.skills[pSkillId]
+		local mss = mge and mge.statSets and mge.statSets[1]
+		local mst = (mge and mge.skillTypes) or {}
+		local mbf = (mss and mss.baseFlags) or {}
+
+		local mIsSpell = (mbf.spell == true) or (mst[SkillType.Spell] == true)
+		local mIsAttack = (not mIsSpell) and ((mbf.attack == true) or (mst[SkillType.Attack] == true) or true)
+		local mIsMelee = (mbf.melee == true) or (mst[SkillType.Melee] == true)
+		local mIsProj = (mbf.projectile == true) or (not mIsMelee and mst[SkillType.Projectile] == true)
+		-- PoB2 CalcActiveSkill.lua sets ModFlag.Area strictly from baseFlags.area (not skillTypes[SkillType.Area],
+		-- e.g. FrostBoltSkeletonMageMinion is a Projectile spell whose bolt does NOT inherit ModFlag.Area!)
+		local mIsArea = (mbf.area == true)
+		local isBeastOrSpectre = mk:match("^Metadata/Monsters/") ~= nil
+		local isUniqueBoss = (type(md.extraFlags) == "table" and md.extraFlags.uniqueBoss == true)
+
+		local mMf = ModFlag.Hit
+		if mIsAttack then
+			mMf = OR64(mMf, ModFlag.Attack)
+		else
+			mMf = OR64(mMf, ModFlag.Cast)
+			if mIsSpell then mMf = OR64(mMf, ModFlag.Spell) end
+		end
+		if mIsMelee then
+			mMf = OR64(mMf, ModFlag.Melee)
+			mMf = OR64(mMf, ModFlag.MeleeHit)
+		end
+		if mIsProj then mMf = OR64(mMf, ModFlag.Projectile) end
+		if mIsArea then mMf = OR64(mMf, ModFlag.Area) end
+
+		local mKf = bit.bor(KeywordFlag.Hit, KeywordFlag.Minion)
+		if mIsAttack then mKf = bit.bor(mKf, KeywordFlag.Attack) end
+		if mIsSpell then mKf = bit.bor(mKf, KeywordFlag.Spell) end
+		if mst[SkillType.Fire] then mKf = bit.bor(mKf, KeywordFlag.Fire) end
+		if mst[SkillType.Cold] then mKf = bit.bor(mKf, KeywordFlag.Cold) end
+		if mst[SkillType.Lightning] then mKf = bit.bor(mKf, KeywordFlag.Lightning) end
+		if mst[SkillType.Chaos] then mKf = bit.bor(mKf, KeywordFlag.Chaos) end
+		if mst[SkillType.Physical] then mKf = bit.bor(mKf, KeywordFlag.Physical) end
+
+		-- Innate minion mods (minionData.modList + damageFixup if present)
+		local innateList = {}
+		if type(md.modList) == "table" then
+			for _, im in ipairs(md.modList) do innateList[#innateList + 1] = im end
+		end
+		if type(md.damageFixup) == "number" and md.damageFixup ~= 0 then
+			innateList[#innateList + 1] = modLib.createMod("Damage", "MORE", -100 * md.damageFixup, "Damage Fixup", ModFlag.Attack)
+			innateList[#innateList + 1] = modLib.createMod("Speed", "MORE", 100 * md.damageFixup, "Damage Fixup", ModFlag.Attack)
+		end
+		-- For attack minions with a non-trivial primary skill (like RavenousSwarmAttack / FireBombSkeletonMinion),
+		-- also include level-1 primary skill mods if not emitting a full 35-level MLVL table.
+		local mgl1 = (mge and mge.levels and mge.levels[1]) or {}
+		local msl1 = (mss and mss.levels and mss.levels[1]) or {}
+		local baseMult = cleanNumOrNil(mgl1.baseMultiplier) or cleanNumOrNil(msl1.baseMultiplier) or 1.0
+		local dmgEff = cleanNumOrNil(mgl1.damageEffectiveness) or cleanNumOrNil(msl1.damageEffectiveness) or 1.0
+		local castTime = cleanNumOrNil(mgl1.castTime) or cleanNumOrNil(mge and mge.castTime) or 1.0
+		local atkSpdFinal = cleanNumOrNil(mgl1.attackSpeedMultiplier) or cleanNumOrNil(msl1.attackSpeedMultiplier) or 0.0
+		local skillCrit = cleanNumOrNil(mgl1.critChance) or cleanNumOrNil(msl1.critChance) or cleanNumOrNil(md.critChance) or 5.0
+
+		local mLvlStart = 0
+		local mLvlCount = 0
+		-- Emit 35-level MLVL scaling table for spell minions OR built-in player minions (non-Metadata/Monsters)
+		local emitLevels = mIsSpell or (not isBeastOrSpectre and mge ~= nil and mss ~= nil and pSkillId ~= "MeleeAtAnimationSpeed" and pSkillId ~= "MinionMelee" and pSkillId ~= "MinionMeleeStep" and pSkillId ~= "MinionMeleeBow")
+		if emitLevels and mge and mss then
+			mLvlStart = mlvlCount
+			for gemLvl = 1, 35 do
+				local mActorLvl = cleanNum(data.minionLevelTable and data.minionLevelTable[gemLvl] or (gemLvl * 2))
+				if mActorLvl < 1 then mActorLvl = 1 end
+				if mActorLvl > 100 then mActorLvl = 100 end
+				local mSkLvl = 1
+				if type(mge.levels) == "table" and #mge.levels > 1 then
+					for lv, ldata in ipairs(mge.levels) do
+						if (ldata.levelRequirement or 0) > mActorLvl then
+							break
+						else
+							mSkLvl = lv
+						end
+					end
+				end
+				local mml = new("ModList"):ModList()
+				local meff = { grantedEffect = mge, level = mSkLvl, quality = 0, actorLevel = mActorLvl, srcInstance = {} }
+				pcall(calcs.mergeSkillInstanceMods, dummyEnvMinion, mml, meff, mss)
+				local mgCur = (mge.levels and (mge.levels[mSkLvl] or mge.levels[1])) or {}
+				local msCur = (mss.levels and (mss.levels[mSkLvl] or mss.levels[1])) or {}
+				local dmv = mgCur.damageMultiplier or msCur.damageMultiplier
+				if type(dmv) == "number" and dmv ~= 0 then
+					mml:NewMod("Damage", "MORE", dmv, "MinionSkill:" .. pSkillId, ModFlag.Attack)
+				end
+				local msData = {}
+				local mmStart, mmLen = appendModList(mml, "MinionSkill:" .. pSkillId, msData)
+				local mbMin = {
+					cleanNum(msData.PhysicalMin), cleanNum(msData.LightningMin),
+					cleanNum(msData.ColdMin), cleanNum(msData.FireMin), cleanNum(msData.ChaosMin),
+				}
+				local mbMax = {
+					cleanNum(msData.PhysicalMax), cleanNum(msData.LightningMax),
+					cleanNum(msData.ColdMax), cleanNum(msData.FireMax), cleanNum(msData.ChaosMax),
+				}
+				local bm = cleanNumOrNil(mgCur.baseMultiplier) or cleanNumOrNil(msCur.baseMultiplier) or 1.0
+				local cc = cleanNumOrNil(mgCur.critChance) or cleanNumOrNil(msCur.critChance) or cleanNumOrNil(msData.CritChance) or skillCrit
+				for di = 1, 5 do putF32(mlvlBuf, mbMin[di]) end
+				for di = 1, 5 do putF32(mlvlBuf, mbMax[di]) end
+				putF32(mlvlBuf, bm)
+				putF32(mlvlBuf, cc)
+				putU32(mlvlBuf, mmStart)
+				putU16(mlvlBuf, mmLen)
+				putU16(mlvlBuf, mActorLvl)
+				mlvlCount = mlvlCount + 1
+				mLvlCount = mLvlCount + 1
+			end
+		end
+
+		local inStart, inLen = appendModList(innateList, "Minion:" .. mk)
+
+		local mFlags = 0
+		if mIsAttack then mFlags = bit.bor(mFlags, 1) end
+		if mIsSpell then mFlags = bit.bor(mFlags, 2) end
+		if mIsMelee then mFlags = bit.bor(mFlags, 4) end
+		if mIsProj then mFlags = bit.bor(mFlags, 8) end
+		if mIsArea then mFlags = bit.bor(mFlags, 16) end
+		if md.baseDamageIgnoresAttackSpeed then mFlags = bit.bor(mFlags, 32) end
+		if isBeastOrSpectre then mFlags = bit.bor(mFlags, 64) end
+		if md.hostile then mFlags = bit.bor(mFlags, 128) end
+		if isUniqueBoss then mFlags = bit.bor(mFlags, 256) end
+		if mLvlCount > 0 then mFlags = bit.bor(mFlags, 512) end
+
+		local atkT = cleanNum(md.attackTime)
+		if atkT <= 0 then atkT = 1.5 end
+
+		-- MINI record (72 bytes, 8-byte aligned)
+		putU64(miniBuf, mMf)
+		putU32(miniBuf, internStr(mk))
+		putU32(miniBuf, internStr(md.name or mk))
+		putU32(miniBuf, mKf)
+		putU32(miniBuf, mFlags)
+		putU32(miniBuf, inStart)
+		putU32(miniBuf, mLvlStart)
+		putF32(miniBuf, cleanNum(md.life or 1.0))
+		putF32(miniBuf, cleanNum(md.damage or 1.0))
+		putF32(miniBuf, cleanNum(md.damageSpread or 0.2))
+		putF32(miniBuf, atkT)
+		putF32(miniBuf, skillCrit)
+		putF32(miniBuf, baseMult)
+		putF32(miniBuf, dmgEff)
+		putF32(miniBuf, castTime)
+		putF32(miniBuf, atkSpdFinal)
+		putU16(miniBuf, inLen)
+		putU16(miniBuf, mLvlCount)
+	end
+	local miniCount = #minionKeys
+
+	-- =========================================================================
+	-- 4. Gems & Supports (`GEMS`, `GLVL`, `SKTY`, `GMNI`) — Level 1..35 scaling tables!
 	-- =========================================================================
 	local dummyEnv = { useAltGemQualityStats = false }
 	local gemsBuf = newBuf(2000 * 72)
+	local gmniBuf = newBuf(2000 * 24)
 	local glvlBuf = newBuf(25000 * 96)
 	local sktyBuf = newBuf(32000)
 	local gemsCount = 0
@@ -1187,6 +1408,9 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 		end
 
 		local lvlCount = 0
+		local gemSlvlStart = 0
+		local gemSlvlLen = 0
+		local gemExtraFlags = 0
 		for lvl = 1, maxLvl do
 			local gl = (ge.levels and (ge.levels[lvl] or ge.levels[1])) or {}
 			local sl = (ss and ss.levels and (ss.levels[lvl] or ss.levels[1])) or {}
@@ -1209,7 +1433,14 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 			end
 
 			local sData = {}
-			local lmStart, lmLen = appendModList(ml, "Skill:" .. (ge.id or gid), sData)
+			local lmStart, lmLen, lsStart, lsLen = appendModList(ml, "Skill:" .. (ge.id or gid), sData)
+			if lvl == 1 and lsLen > 0 then
+				gemSlvlStart = lsStart
+				gemSlvlLen = lsLen
+			end
+			if lvl == 1 then
+				if sData.minionUseBowAndQuiver then gemExtraFlags = bit.bor(gemExtraFlags, 8) end
+			end
 
 			local bMin = {
 				cleanNum(sData.PhysicalMin),
@@ -1289,17 +1520,20 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 					end
 				end
 			end
-			if next(qStats) ~= nil and type(ss.statMap) == "table" then
+			if next(qStats) ~= nil then
 				local qml = new("ModList"):ModList()
 				for stName, stVal in pairs(qStats) do
-					local map = ss.statMap[stName]
+					local map = (type(ss.statMap) == "table" and ss.statMap[stName]) or (data.skillStatMap and data.skillStatMap[stName])
 					if type(map) == "table" then
 						for _, modOrGroup in ipairs(map) do
 							if modOrGroup.name then
 								local cm = copyTable(modOrGroup, true)
 								cm.source = "Quality:" .. (ge.id or gid)
-								if type(cm.value) ~= "table" then
-									cm.value = map.value or (stVal * (map.mult or 1) / (map.div or 1) + (map.base or 0))
+								local computedVal = map.value or (stVal * (map.mult or 1) / (map.div or 1) + (map.base or 0))
+								if type(cm.value) == "table" and type(cm.value.mod) == "table" and cm.value.mod.value == nil then
+									cm.value.mod.value = computedVal
+								elseif type(cm.value) ~= "table" then
+									cm.value = computedVal
 								end
 								qml:AddMod(cm)
 							elseif type(modOrGroup) == "table" then
@@ -1307,8 +1541,11 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 									if type(subMod) == "table" and subMod.name then
 										local cm = copyTable(subMod, true)
 										cm.source = "Quality:" .. (ge.id or gid)
-										if type(cm.value) ~= "table" then
-											cm.value = modOrGroup.value or (stVal * (modOrGroup.mult or 1) / (modOrGroup.div or 1) + (modOrGroup.base or 0))
+										local computedVal = modOrGroup.value or (stVal * (modOrGroup.mult or 1) / (modOrGroup.div or 1) + (modOrGroup.base or 0))
+										if type(cm.value) == "table" and type(cm.value.mod) == "table" and cm.value.mod.value == nil then
+											cm.value.mod.value = computedVal
+										elseif type(cm.value) ~= "table" then
+											cm.value = computedVal
 										end
 										qml:AddMod(cm)
 									end
@@ -1345,6 +1582,40 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 		putU8(gemsBuf, math.min(255, cleanNum(g and g.naturalMaxLevel or 20)))
 		putU8(gemsBuf, math.min(255, cleanNum(ge.color or 4)))
 		putZeros(gemsBuf, 6)
+
+		-- Write paired GMNI record (24 bytes, 8-byte aligned)
+		local defMinionIdx = 0xFFFFFFFF
+		if type(ge.minionList) == "table" and ge.minionList[1] ~= nil then
+			local mIdx = minionKeyToIdx[ge.minionList[1]]
+			if mIdx ~= nil then defMinionIdx = mIdx end
+		end
+		local gRefLvl = (ge.levels and (ge.levels[20] or ge.levels[1])) or {}
+		local sRefLvl = (ss and ss.levels and (ss.levels[20] or ss.levels[1])) or {}
+		local spiritResFlat = cleanNum(gRefLvl.spiritReservationFlat or sRefLvl.spiritReservationFlat or 0)
+		local isSpectreOrBeast = (ge.id == "SummonBeastPlayer") or (tostring(ge.name or ""):match("^Spectre") ~= nil) or (tostring(ge.name or ""):match("^Companion") ~= nil) or (baseFlags.summonBeast == true)
+		if isSpectreOrBeast then gemExtraFlags = bit.bor(gemExtraFlags, 4) end
+		if skillTypes[SkillType.CreatesGasCloud] then gemExtraFlags = bit.bor(gemExtraFlags, 2) end
+		local limitStatId = 65535
+		local defActCount = 0
+		if ge.id == "RagingSpiritsPlayer" then
+			limitStatId = internStat("ActiveRagingSpiritLimit")
+		elseif ge.id == "RavenousSwarmPlayer" then
+			limitStatId = internStat("RavenousSwarmLimit")
+			defActCount = 1
+		elseif ge.id == "WolfPackPlayer" then
+			limitStatId = internStat("ActiveWolfLimit")
+		elseif isSpectreOrBeast then
+			defActCount = 1
+		end
+		putU32(gmniBuf, defMinionIdx)
+		putF32(gmniBuf, spiritResFlat)
+		putU32(gmniBuf, gemSlvlStart)
+		putU16(gmniBuf, gemSlvlLen)
+		putU16(gmniBuf, gemExtraFlags)
+		putU16(gmniBuf, limitStatId)
+		putU16(gmniBuf, defActCount)
+		putU32(gmniBuf, 0)
+
 		gemsCount = gemsCount + 1
 	end
 
@@ -1742,6 +2013,10 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 		{ tag = "UNIQ", buf = uniqBuf, count = uniqCount },
 		{ tag = "RUNE", buf = runeBuf, count = runeCount },
 		{ tag = "AFFX", buf = affxBuf, count = affxCount },
+		{ tag = "MNTB", buf = mntbBuf, count = 1 },
+		{ tag = "MINI", buf = miniBuf, count = miniCount },
+		{ tag = "MLVL", buf = mlvlBuf, count = mlvlCount },
+		{ tag = "GMNI", buf = gmniBuf, count = gemsCount },
 	}
 
 	local headerSize = 96
@@ -1827,6 +2102,8 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 			uniques = uniqCount,
 			runes = runeCount,
 			affixes = affxCount,
+			minions = miniCount,
+			minion_levels = mlvlCount,
 			default_quest_nodes = #defaultQuestNodeIds,
 		},
 	})

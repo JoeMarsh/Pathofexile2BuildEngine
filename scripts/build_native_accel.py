@@ -33,6 +33,7 @@ WASM_CORE_CRATES = (
     "poe2_moddb",
     "poe2_calcs",
     "poe2_search",
+    "poe2_patchdata",
 )
 
 

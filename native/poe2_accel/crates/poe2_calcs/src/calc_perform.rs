@@ -75,6 +75,9 @@ pub fn perform(env: &mut CalcEnv) -> PerformResult {
 
     // 4. Spirit reservation bookkeeping
     let spirit = env.compute_spirit(defence.pools.spirit);
+    env.last_unreserved_spirit = spirit.unreserved;
+    let spirit_stat = env.stats.spirit;
+    env.set_player_stat(spirit_stat, defence.pools.spirit);
 
     // 5. Offence (flat + added, conversion/gain, accuracy, crit, speed, ailments, mana cost)
     let offence = compute_offence(env, dex_val);

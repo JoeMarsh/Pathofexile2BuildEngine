@@ -616,3 +616,224 @@ fn test_two_stage_skill_then_global_conversion_chaining() {
     assert!((conv.remain[3] - 0.01).abs() < 1e-12);
     assert!((conv.convert[3][3] - 0.33).abs() < 1e-12);
 }
+
+#[test]
+fn test_resolved_minion_offence_clears_oracle_and_isolates_player_mods() {
+    use poe2_calcs::{MinionConfig, SkillFlags};
+    let mut names = make_names();
+    for extra in [
+        "Minion:Damage",
+        "Minion:Speed",
+        "Minion:CritChance",
+        "Minion:CritMultiplier",
+        "Minion:Life",
+        "MinionDamage",
+        "MaxPhysicalDamage",
+        "DealNoFire",
+        "ActiveMinionLimit",
+        "ActiveSkeletonLimit",
+    ] {
+        names.push(extra.to_string());
+    }
+
+    // Player has +500% non-minion Damage (must NOT leak to minions!),
+    // +100% Minion:Damage, +20% Minion:Speed (attack+cast), +50% Minion:CritChance,
+    // +50% Minion:CritMultiplier, +40% Minion:Life.
+    let p_mods = vec![
+        Mod::new(sid(&names, "Damage"), ModType::Inc, 500.0, 0, 0, 0),
+        Mod::new(sid(&names, "Minion:Damage"), ModType::Inc, 100.0, 0, 0, 0),
+        Mod::new(sid(&names, "Minion:Speed"), ModType::Inc, 20.0, 0, 0, 0),
+        Mod::new(sid(&names, "Minion:CritChance"), ModType::Inc, 50.0, 0, 0, 0),
+        Mod::new(sid(&names, "Minion:CritMultiplier"), ModType::Base, 50.0, 0, 0, 0),
+        Mod::new(sid(&names, "Minion:Life"), ModType::Inc, 40.0, 0, 0, 0),
+    ];
+    // Linked supports: Feeding Frenzy (+30% MORE Minion:Damage), Heft (+30% MORE MaxPhysicalDamage),
+    // Brutality (+25% MORE PhysicalDamage + DealNoFire).
+    let s_mods = vec![
+        Mod::new(sid(&names, "Minion:Damage"), ModType::More, 30.0, 0, 0, 0),
+        Mod::new(sid(&names, "PhysicalDamage"), ModType::More, 25.0, 0, 0, 0),
+        Mod::new(sid(&names, "MaxPhysicalDamage"), ModType::More, 30.0, 0, 0, 0),
+        Mod::new(sid(&names, "DealNoFire"), ModType::Flag, 1.0, 0, 0, 0),
+    ];
+
+    let mut mc = MinionConfig::default();
+    mc.minion_name = "Skeletal Reaver".to_string();
+    mc.resolved = true;
+    mc.is_attack = true;
+    mc.is_spell = false;
+    mc.mod_flags = ModFlag::Attack | ModFlag::Hit | ModFlag::Melee;
+    mc.kw_flags = KeywordFlag::Attack | KeywordFlag::Hit | KeywordFlag::Minion;
+    mc.base_min = [100.0, 0.0, 0.0, 50.0, 0.0];
+    mc.base_max = [100.0, 0.0, 0.0, 50.0, 0.0];
+    mc.base_crit = 10.0;
+    mc.base_crit_mult_bonus = 50.0; // +50 base + 50 Minion:CritMultiplier = +100% -> 2.0x crit mult
+    mc.base_time = 1.0;
+    mc.base_life = 2000.0;
+    mc.active_count = 6;
+
+    let mut skill = ActiveSkillConfig::default();
+    skill.skill_name = "Skeletal Reaver".to_string();
+    skill.flags = SkillFlags {
+        is_minion: true,
+        hit: true,
+        ..SkillFlags::default()
+    };
+    skill.kw_flags = KeywordFlag::Minion;
+    skill.minion = Some(mc);
+
+    let mut env = CalcEnv::new(
+        &names,
+        ModDB::from_mods(names.len(), p_mods, vec![], vec![], vec![]),
+        ModDB::from_mods(names.len(), s_mods, vec![], vec![], vec![]),
+        ModDB::default(),
+        EvalContext::default(),
+        skill,
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out = run_full_calc(&mut env);
+
+    // Resolved minion clears ORACLE_MINION_OFFENCE!
+    assert!(!out.needs_oracle, "resolved minion should clear oracle");
+    assert_eq!(out.oracle_reasons, 0);
+    assert_eq!(out.minion_active_count, 6);
+    // Minion life = 2000 * 1.40 = 2800
+    assert!((out.minion_life - 2800.0).abs() < 1e-6);
+    // Fire blocked by DealNoFire -> 0
+    assert_eq!(out.offence.hit_min[3], 0.0);
+    // Phys damage mult = (1 + 1.00) * 1.30 * 1.25 = 3.25 -> hit_min = 325, hit_max = round(325 * 1.30) = 423
+    assert!((out.offence.hit_min[0] - 325.0).abs() < 1e-6);
+    assert!((out.offence.hit_max[0] - 423.0).abs() < 1e-6);
+    // Crit = 10% * 1.5 = 15%, crit_mult = 2.0, hit = 100% (minions cannot be evaded)
+    assert!((out.crit_chance - 15.0).abs() < 1e-6);
+    assert!((out.crit_multiplier - 2.0).abs() < 1e-6);
+    assert!((out.speed - 1.2).abs() < 1e-6);
+    let expected_per = 0.5 * (325.0 + 423.0) * (1.0 + 0.15 * 1.0) * 1.2;
+    assert!((out.offence.minion_per_dps - expected_per).abs() < 1e-4);
+    assert!((out.total_dps - expected_per * 6.0).abs() < 1e-3);
+    assert!((out.effective_dps - out.total_dps).abs() < 1e-3);
+
+    // Exotic unresolved spectre (`resolved == false`) MUST keep ORACLE_MINION_OFFENCE!
+    env.skill.minion.as_mut().unwrap().resolved = false;
+    let out_exotic = run_full_calc(&mut env);
+    assert!(out_exotic.needs_oracle);
+    assert_eq!(out_exotic.oracle_reasons, ORACLE_MINION_OFFENCE);
+    assert_eq!(out_exotic.total_dps, 0.0);
+}
+
+#[test]
+fn test_multi_group_full_dps_merges_hits_and_non_overlapping_ailments() {
+    use poe2_calcs::{ExtraFullDpsGroup, MinionConfig, SkillFlags};
+    let mut names = make_names();
+    names.push("Minion:Damage".to_string());
+
+    // Group 1 (main): Gas Arrow (fake_hit=true, gas_cloud_poison=true, 100% poison, Chaos 100 -> 20/s gas cloud poison)
+    // Group 2: Toxic Growth (hit=true, Phys 200 @ 2.0/s = 400 hit DPS + 100% poison -> 40/s regular poison + 100% bleed -> 60/s bleed)
+    // Group 3: Ravenous Swarm (resolved minion, 100 phys @ 1.0/s * 1 minion = 100 hit DPS + 100% bleed -> 30/s bleed; must take max(60, 30)=60!)
+    let p_mods = vec![
+        Mod::new(sid(&names, "PoisonChance"), ModType::Base, 100.0, 0, 0, 0),
+        Mod::new(sid(&names, "BleedChance"), ModType::Base, 100.0, 0, 0, 0),
+    ];
+
+    let mut main_sk = ActiveSkillConfig::default();
+    main_sk.skill_name = "Gas Arrow".to_string();
+    main_sk.flags = SkillFlags {
+        attack: true,
+        projectile: true,
+        hit: true,
+        fake_hit: true,
+        gas_cloud_poison: true,
+        cannot_be_evaded: true,
+        use_full_dps: true,
+        self_cast: true,
+        ..SkillFlags::default()
+    };
+    main_sk.base_min = [0.0, 0.0, 0.0, 0.0, 100.0];
+    main_sk.base_max = [0.0, 0.0, 0.0, 0.0, 100.0];
+    main_sk.base_crit = 0.0;
+    main_sk.base_time = 1.0;
+    main_sk.full_dps_groups = 3;
+
+    let mut grp2_sk = ActiveSkillConfig::default();
+    grp2_sk.skill_name = "Toxic Growth".to_string();
+    grp2_sk.flags = SkillFlags {
+        attack: true,
+        area: true,
+        hit: true,
+        cannot_be_evaded: true,
+        self_cast: true,
+        ..SkillFlags::default()
+    };
+    grp2_sk.base_min = [200.0, 0.0, 0.0, 0.0, 0.0];
+    grp2_sk.base_max = [200.0, 0.0, 0.0, 0.0, 0.0];
+    grp2_sk.base_crit = 0.0;
+    grp2_sk.base_time = 0.5;
+
+    let mut mc = MinionConfig::default();
+    mc.minion_name = "Ravenous Swarm".to_string();
+    mc.resolved = true;
+    mc.base_min = [100.0, 0.0, 0.0, 0.0, 0.0];
+    mc.base_max = [100.0, 0.0, 0.0, 0.0, 0.0];
+    mc.base_crit = 0.0;
+    mc.base_time = 1.0;
+    mc.active_count = 1;
+
+    let mut grp3_sk = ActiveSkillConfig::default();
+    grp3_sk.skill_name = "Ravenous Swarm".to_string();
+    grp3_sk.flags = SkillFlags {
+        is_minion: true,
+        hit: true,
+        ..SkillFlags::default()
+    };
+    grp3_sk.kw_flags = KeywordFlag::Minion;
+    grp3_sk.minion = Some(mc);
+    let grp3_s_mods = vec![Mod::new(sid(&names, "BleedChance"), ModType::Base, 100.0, 0, 0, 0)];
+
+    let mut env = CalcEnv::new(
+        &names,
+        ModDB::from_mods(names.len(), p_mods, vec![], vec![], vec![]),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        main_sk,
+        RawEnvInputs::default(),
+        vec![],
+    );
+    env.extra_full_dps_groups = vec![
+        ExtraFullDpsGroup {
+            skill: grp2_sk,
+            skill_db: ModDB::default(),
+            minion_db: ModDB::default(),
+            active_count: 1,
+            skill_types: vec![],
+            unsupported_exotic: false,
+        },
+        ExtraFullDpsGroup {
+            skill: grp3_sk,
+            skill_db: ModDB::from_mods(names.len(), grp3_s_mods, vec![], vec![], vec![]),
+            minion_db: ModDB::default(),
+            active_count: 1,
+            skill_types: vec![],
+            unsupported_exotic: false,
+        },
+    ];
+
+    let out = run_full_calc(&mut env);
+    // All 3 groups supported -> clears ORACLE_MULTI_FULL_DPS and ORACLE_MINION_OFFENCE!
+    assert!(!out.needs_oracle);
+    assert_eq!(out.oracle_reasons, 0);
+    // Hits = 0 (Gas Arrow fake_hit) + 400 (Toxic Growth) + 100 (Swarm) = 500
+    // Gas cloud poison = 20, regular poison = 40 -> total poison = 60
+    // Bleed = max(60, 30) = 60 (non-overlapping!)
+    // Total full_dps = 500 + 20 + 40 + 60 = 620
+    assert!((out.bleed_dps - 60.0).abs() < 1e-6, "bleed={}", out.bleed_dps);
+    assert!((out.poison_dps - 60.0).abs() < 1e-6, "poison={}", out.poison_dps);
+    assert!((out.full_dps - 620.0).abs() < 1e-5, "full_dps={}", out.full_dps);
+    assert!((out.effective_dps - 620.0).abs() < 1e-5);
+
+    // If an extra group is flagged unsupported_exotic, ORACLE_MULTI_FULL_DPS MUST remain tripped!
+    env.extra_full_dps_groups[0].unsupported_exotic = true;
+    let out_exotic = run_full_calc(&mut env);
+    assert!(out_exotic.needs_oracle);
+    assert_eq!(out_exotic.oracle_reasons, ORACLE_MULTI_FULL_DPS);
+}

@@ -23,11 +23,13 @@ from typing import Any
 try:
     import ctypes
     from ctypes import (
+        CFUNCTYPE,
         POINTER,
         Structure,
         byref,
         c_char_p,
         c_double,
+        c_float,
         c_int32,
         c_int64,
         c_size_t,
@@ -44,6 +46,31 @@ except Exception:  # pragma: no cover - Pyodide / restricted runtimes
     _HAS_CTYPES = False
 
 EXPECTED_ABI_VERSION = 1
+
+# Registry-driven verified engine-layer rule bitflags mirroring `crates/poe2_search/src/verified_rules.rs`
+# NEVER hardcoded ON in Rust — populated dynamically via `build_verified_rules_config(...)`!
+RULE_SPARK_REPEAT_HITS = 1 << 0
+RULE_ENERGY_TRIGGERED_SPELL = 1 << 1
+RULE_DOEDRE_TOADS = 1 << 2
+RULE_GREENTUSK_PAIR_REFILL = 1 << 3
+RULE_HERALD_CHAYULA_DECAY_EK = 1 << 4
+
+ARCHETYPE_GENERIC = 0
+ARCHETYPE_SPARK = 1
+ARCHETYPE_DOEDRE_TOADS = 2
+ARCHETYPE_GREENTUSK_SPENDER = 3
+ARCHETYPE_ETHEREAL_KNIVES = 4
+ARCHETYPE_OTHER_ATTACK = 5
+
+PREREQ_DOEDRE_UNDOING = 1 << 0
+PREREQ_IMMINENT_DOOM = 1 << 1
+PREREQ_SPELL_CASCADE = 1 << 2
+PREREQ_NO_OTHER_CURSES = 1 << 3
+PREREQ_HERALD_OF_CHAYULA = 1 << 4
+PREREQ_ENERGY_SECOND_DRIVER = 1 << 5
+PREREQ_GREENTUSK_PARRY_SOURCE = 1 << 6
+PREREQ_GREENTUSK_SINGLE_CHARGE = 1 << 7
+PREREQ_PERIODIC_DOT_MAIN = 1 << 8
 
 # Node flag bits mirroring `crates/poe2_graph/src/lib.rs`
 FLAG_CLASS_START = 1 << 0
@@ -299,6 +326,139 @@ if _HAS_CTYPES:
             ("total_boss_kill_ttk", c_double),
             ("total_boss_dps", c_double),
         ]
+
+    class CVerifiedRulesConfig(Structure):
+        _fields_ = [
+            ("enabled_mask", c_uint64),
+            ("doedre_toads_rate", c_double),
+            ("doom_blast_rate", c_double),
+            ("greentusk_refill_pause_s", c_double),
+            ("ek_decay_volley_share", c_double),
+            ("spark_arena_radius_m", c_double),
+        ]
+
+    class CVerifiedSkillMeta(Structure):
+        _fields_ = [
+            ("archetype", c_uint8),
+            ("_pad0", c_uint8 * 3),
+            ("prereq_flags", c_uint32),
+            ("ignite_dps", c_double),
+            ("total_dot_dps", c_double),
+            ("skill_duration_s", c_double),
+            ("proj_speed_mod", c_double),
+            ("proj_count", c_double),
+            ("trigger_rate", c_double),
+            ("trigger_avg_dmg", c_double),
+            ("trigger_mana_cost", c_double),
+            ("trigger_cooldown_s", c_double),
+            ("driver_action_rate", c_double),
+            ("driver_cooldown_s", c_double),
+            ("driver_mana_cost", c_double),
+            ("aux_a", c_double),
+            ("aux_b", c_double),
+            ("aux_c", c_double),
+            ("aux_d", c_double),
+            ("aux_e", c_double),
+            ("aux_f", c_double),
+            ("aux_g", c_double),
+        ]
+
+    class CEvalStatsFunnel(Structure):
+        _fields_ = [
+            ("dps", c_double),
+            ("ehp", c_double),
+            ("life", c_double),
+            ("mana", c_double),
+            ("es", c_double),
+            ("armour", c_double),
+            ("evasion", c_double),
+            ("phys_max_hit", c_double),
+            ("ele_max_hit", c_double),
+            ("chaos_max_hit", c_double),
+            ("resists", c_double * 5),
+            ("block_chance", c_double),
+            ("deflect_chance", c_double),
+            ("evade_chance", c_double),
+            ("spirit", c_double),
+            ("spirit_unreserved", c_double),
+            ("mana_regen", c_double),
+            ("mana_cost", c_double),
+            ("speed", c_double),
+            ("crit_chance", c_double),
+            ("crit_mult", c_double),
+            ("hit_chance", c_double),
+            ("guard_reasons", c_uint32),
+            ("needs_oracle", c_uint8),
+            ("_pad_meta", c_uint8 * 3),
+            ("verified_meta", CVerifiedSkillMeta),
+        ]
+
+    class CTierBResult(Structure):
+        _fields_ = [
+            ("tier_b_fitness", c_double),
+            ("boss_kill_rate", c_double),
+            ("boss_deathless_rate", c_double),
+            ("boss_one_shot_rate", c_double),
+            ("boss_ttk", c_double),
+            ("map_survival_rate", c_double),
+            ("map_clear_rate", c_double),
+            ("maps_per_hour", c_double),
+            ("mana_uptime", c_double),
+            ("effective_dps", c_double),
+            ("total_ehp", c_double),
+            ("life", c_double),
+            ("energy_shield", c_double),
+            ("oracle_reasons", c_uint32),
+            ("needs_oracle", c_uint8),
+            ("_pad", c_uint8 * 3),
+        ]
+
+    class CFunnelCandidateSpec(Structure):
+        _fields_ = [
+            ("edit_id", c_uint32),
+            ("add_nodes_start", c_uint32),
+            ("add_nodes_len", c_uint32),
+            ("rem_nodes_start", c_uint32),
+            ("rem_nodes_len", c_uint32),
+            ("repl_items_start", c_uint32),
+            ("repl_items_len", c_uint32),
+            ("repl_supports_start", c_uint32),
+            ("repl_supports_len", c_uint32),
+            ("skip_sources_start", c_uint32),
+            ("skip_sources_len", c_uint32),
+            ("extra_mods_start", c_uint32),
+            ("extra_mods_len", c_uint32),
+            ("override_gem_level", c_uint8),
+            ("override_active_count", c_uint8),
+            ("_pad", c_uint16),
+            ("_pad2", c_uint32),
+        ]
+
+    class CFunnelRankedOut(Structure):
+        _fields_ = [
+            ("candidate_index", c_uint32),
+            ("edit_id", c_uint32),
+            ("tier_a_score", c_double),
+            ("tier_b", CTierBResult),
+        ]
+
+    class CFunnelSummary(Structure):
+        _fields_ = [
+            ("n_candidates", c_uint32),
+            ("n_tier_a_valid", c_uint32),
+            ("n_tier_b_reranked", c_uint32),
+            ("n_exotic_frozen", c_uint32),
+            ("used_gpu_tier_a", c_uint32),
+            ("_pad", c_uint32),
+            ("tier_a_ms", c_double),
+            ("tier_b_ms", c_double),
+            ("total_ms", c_double),
+            ("base_tier_b", CTierBResult),
+        ]
+
+    FUNNEL_GPU_SCREEN_CB = CFUNCTYPE(
+        c_int32, c_void_p, POINTER(c_float), c_uint32, POINTER(c_double)
+    )
 
 
 def _bind_signatures(lib: Any) -> None:
@@ -1321,3 +1481,586 @@ def batch_mitigation_eval(hits: Any, curve: Any, n: int) -> Any | None:
     if rc != 0:
         raise RuntimeError("poe2_sim_batch_mitigation_eval failed")
     return out
+
+
+# =========================================================================
+# Stage-1 Zero-Lua Funnel & Registry-Driven VerifiedRulesConfig bindings
+# =========================================================================
+
+
+def _rule_allowed_with_optional_experiment(
+    rule_id: str,
+    component: str,
+    experimental_rules: set[str] | frozenset[str] | None,
+) -> bool:
+    """Query `official_credit.allowed(...)` dynamically from `verified_interactions.json`.
+
+    Never allows `disproved` or unknown rules even if passed in `experimental_rules`.
+    Only `unverified_hypothesis` rules explicitly listed in `experimental_rules` may
+    be toggled for isolated Tier-2 experiments.
+    """
+    from . import official_credit as oc
+
+    if oc.allowed(rule_id, component, source="native_funnel"):
+        return True
+    if experimental_rules and rule_id in experimental_rules:
+        _, status = oc.status_of(rule_id)
+        if status == "unverified_hypothesis":
+            return True
+    return False
+
+
+def build_verified_rules_config(
+    experimental_rules: Any | None = None,
+) -> Any:
+    """Build a `CVerifiedRulesConfig` dynamically from `official_credit.py` / `verified_interactions.json`.
+
+    `official_credit` remains the single source of truth — Rust never hardcodes any rule ON.
+    Safe on Pyodide / WASM (returns a plain dict when `ctypes` is unavailable).
+    """
+    from . import official_credit as oc
+
+    exp_set: frozenset[str] = (
+        frozenset(str(r) for r in experimental_rules) if experimental_rules else frozenset()
+    )
+    mask = 0
+    if _rule_allowed_with_optional_experiment("spark_repeat_hits", "boss_repeat_hits", exp_set):
+        mask |= RULE_SPARK_REPEAT_HITS
+    if _rule_allowed_with_optional_experiment("energy_triggered_spell", "one_hit_per_use", exp_set):
+        mask |= RULE_ENERGY_TRIGGERED_SPELL
+    if _rule_allowed_with_optional_experiment("doedre_toads", "bursts_on_a_boss", exp_set):
+        mask |= RULE_DOEDRE_TOADS
+    if _rule_allowed_with_optional_experiment("greentusk_pair_refill", "refill", exp_set):
+        mask |= RULE_GREENTUSK_PAIR_REFILL
+    if _rule_allowed_with_optional_experiment("herald_of_chayula_decay_any_attack", "decay", exp_set):
+        mask |= RULE_HERALD_CHAYULA_DECAY_EK
+
+    toads_rate = float(oc.cautious_rate("doedre_toads")) if (mask & RULE_DOEDRE_TOADS) else 0.0
+    doom_rate = (
+        float(oc.cautious_rate("doom_blast_on_recast"))
+        if _rule_allowed_with_optional_experiment("doom_blast_on_recast", "blasts_on_a_boss", exp_set)
+        else 0.0
+    )
+    ek_share = (
+        float(oc.cautious_rate("herald_of_chayula_decay_any_attack"))
+        if (mask & RULE_HERALD_CHAYULA_DECAY_EK)
+        else 0.0
+    )
+    if not _HAS_CTYPES:
+        return {
+            "enabled_mask": mask,
+            "doedre_toads_rate": toads_rate,
+            "doom_blast_rate": doom_rate,
+            "greentusk_refill_pause_s": 0.90,
+            "ek_decay_volley_share": ek_share,
+            "spark_arena_radius_m": 13.0,
+        }
+    return CVerifiedRulesConfig(
+        enabled_mask=mask,
+        doedre_toads_rate=toads_rate,
+        doom_blast_rate=doom_rate,
+        greentusk_refill_pause_s=0.90,
+        ek_decay_volley_share=ek_share,
+        spark_arena_radius_m=13.0,
+    )
+
+
+def _bind_funnel_api(lib: Any) -> bool:
+    if getattr(lib, "_poe2_funnel_bound", False):
+        return True
+    for sym in (
+        "poe2_funnel_struct_sizes",
+        "poe2_funnel_eval_tier_b_batch",
+        "poe2_funnel_screen_and_rerank",
+    ):
+        if not hasattr(lib, sym):
+            return False
+    lib.poe2_funnel_struct_sizes.argtypes = [POINTER(c_uint32)]
+    lib.poe2_funnel_struct_sizes.restype = c_int32
+    got = (c_uint32 * 7)()
+    if int(lib.poe2_funnel_struct_sizes(got)) != 0:
+        return False
+    expected = (
+        sizeof(CVerifiedRulesConfig),
+        sizeof(CEvalStatsFunnel),
+        sizeof(CTierBResult),
+        sizeof(CFunnelCandidateSpec),
+        sizeof(CFunnelRankedOut),
+        sizeof(CFunnelSummary),
+        24,  # CExtraSkillGroup
+    )
+    if tuple(int(x) for x in got) != expected:
+        raise RuntimeError(
+            f"poe2_funnel ABI struct size mismatch: dll={tuple(int(x) for x in got)} py={expected}"
+        )
+
+    lib.poe2_funnel_eval_tier_b_batch.argtypes = [
+        POINTER(CEvalStatsFunnel),
+        c_uint32,
+        POINTER(CVerifiedRulesConfig),
+        c_void_p,
+        c_void_p,
+        c_void_p,
+        c_uint32,
+        c_uint8,
+        c_int32,
+        c_int32,
+        c_int64,
+        c_uint32,
+        POINTER(CTierBResult),
+    ]
+    lib.poe2_funnel_eval_tier_b_batch.restype = c_int32
+
+    lib.poe2_funnel_screen_and_rerank.argtypes = [
+        c_void_p,  # pd_handle
+        c_void_p,  # base_build
+        POINTER(c_uint32), c_uint32,  # base_nodes
+        POINTER(c_uint32), POINTER(c_uint8), c_uint32,  # base_attrs
+        c_void_p, c_uint32,  # base_items
+        c_void_p, c_uint32,  # base_affixes
+        POINTER(c_uint32), c_uint32,  # base_runes
+        c_void_p, c_uint32,  # base_slvls
+        POINTER(c_uint32), c_uint32,  # base_supports
+        POINTER(c_uint32), c_uint32,  # base_conds
+        POINTER(c_uint32), c_uint32,  # base_econds
+        POINTER(c_uint32), POINTER(c_double), c_uint32,  # base_mults
+        c_void_p, c_uint32,  # base_extra_groups
+        POINTER(CVerifiedSkillMeta),  # base_verified_meta_opt
+        c_double,  # frozen_exotic_dps
+        POINTER(CFunnelCandidateSpec), c_uint32,  # candidates
+        POINTER(c_uint32), c_uint32,  # cand_add_nodes
+        POINTER(c_uint32), c_uint32,  # cand_rem_nodes
+        c_void_p, c_uint32,  # cand_repl_items
+        c_void_p, c_uint32,  # cand_affixes
+        POINTER(c_uint32), c_uint32,  # cand_runes
+        c_void_p, c_uint32,  # cand_slvls
+        POINTER(c_uint32), c_uint32,  # cand_repl_supports
+        POINTER(c_uint32), c_uint32,  # cand_skip_sources
+        POINTER(CMod), c_uint32,  # cand_extra_mods
+        POINTER(CVerifiedRulesConfig),  # verified_rules_opt
+        c_void_p,  # gpu_boss_profile_opt
+        c_void_p,  # gpu_screen_cb
+        c_void_p,  # gpu_user_data
+        c_void_p,  # boss_params_opt
+        c_void_p,  # map_params_opt
+        c_void_p, c_uint32,  # map_packs
+        c_uint8,  # playstyle
+        c_uint32,  # top_k_tier_b
+        c_int32,  # tier_b_boss_runs
+        c_int32,  # tier_b_map_runs
+        c_int64,  # seed
+        c_uint32,  # n_threads
+        POINTER(CFunnelRankedOut), c_uint32,  # out_ranked
+        POINTER(CFunnelSummary),  # out_summary
+    ]
+    lib.poe2_funnel_screen_and_rerank.restype = c_int32
+    lib._poe2_funnel_bound = True
+    return True
+
+
+def is_funnel_available() -> bool:
+    if not _HAS_CTYPES:
+        return False
+    lib = _load_library()
+    return lib is not None and _bind_funnel_api(lib)
+
+
+def _tier_b_to_dict(r: Any) -> dict[str, Any]:
+    return {
+        "tier_b_fitness": float(r.tier_b_fitness),
+        "boss_kill_rate": float(r.boss_kill_rate),
+        "boss_deathless_rate": float(r.boss_deathless_rate),
+        "boss_one_shot_rate": float(r.boss_one_shot_rate),
+        "boss_ttk": float(r.boss_ttk),
+        "map_survival_rate": float(r.map_survival_rate),
+        "map_clear_rate": float(r.map_clear_rate),
+        "maps_per_hour": float(r.maps_per_hour),
+        "mana_uptime": float(r.mana_uptime),
+        "effective_dps": float(r.effective_dps),
+        "total_ehp": float(r.total_ehp),
+        "life": float(r.life),
+        "energy_shield": float(r.energy_shield),
+        "oracle_reasons": int(r.oracle_reasons),
+        "needs_oracle": bool(int(r.needs_oracle) != 0),
+    }
+
+
+def eval_tier_b_batch(
+    stats_list: list[Any],
+    *,
+    verified_rules: Any | None = None,
+    playstyle: int | str = 1,
+    boss_runs: int = 16,
+    map_runs: int = 24,
+    seed: int = 2026,
+    n_threads: int = 0,
+    boss_params: Any | None = None,
+    map_params: Any | None = None,
+) -> list[dict[str, Any]]:
+    """Run parallel bit-exact Tier-B (`poe2_sim` Kernel D MT19937) evaluation on N `EvalStats`.
+
+    Pass BOTH candidate finalists AND the current archive incumbent into this exact function
+    for apples-to-apples Tier-B gating on the identical scale.
+    """
+    lib = _load_library()
+    if lib is None or not _bind_funnel_api(lib):
+        raise RuntimeError("poe2_accel funnel Tier-B API unavailable")
+    n = len(stats_list)
+    if n == 0:
+        return []
+    ps_map = {"softcore": 0, "balanced": 1, "hardcore": 2}
+    ps = ps_map.get(playstyle.lower(), 1) if isinstance(playstyle, str) else int(playstyle)
+
+    c_stats = (CEvalStatsFunnel * n)()
+    for i, st in enumerate(stats_list):
+        if isinstance(st, CEvalStatsFunnel):
+            c_stats[i] = st
+        elif isinstance(st, dict):
+            dst = c_stats[i]
+            for k in (
+                "dps", "ehp", "life", "mana", "es", "armour", "evasion",
+                "phys_max_hit", "ele_max_hit", "chaos_max_hit",
+                "block_chance", "deflect_chance", "evade_chance",
+                "spirit", "spirit_unreserved", "mana_regen", "mana_cost",
+                "speed", "crit_chance", "crit_mult", "hit_chance",
+            ):
+                if k in st:
+                    setattr(dst, k, float(st[k]))
+            if "resists" in st:
+                for j in range(5):
+                    dst.resists[j] = float(st["resists"][j])
+            dst.guard_reasons = int(st.get("guard_reasons", 0))
+            dst.needs_oracle = 1 if st.get("needs_oracle") else 0
+            vm = st.get("verified_meta")
+            if isinstance(vm, CVerifiedSkillMeta):
+                dst.verified_meta = vm
+            elif isinstance(vm, dict):
+                for mk, mv in vm.items():
+                    if hasattr(dst.verified_meta, mk):
+                        setattr(dst.verified_meta, mk, mv)
+        else:
+            # Duck-typed PatchBuildCalc or EvalStats-like object
+            dst = c_stats[i]
+            dst.dps = float(getattr(st, "effective_dps", getattr(st, "dps", 0.0)))
+            dst.ehp = float(getattr(st, "total_ehp", getattr(st, "ehp", 0.0)))
+            dst.life = float(getattr(st, "life", 1.0))
+            dst.mana = float(getattr(st, "mana", 0.0))
+            dst.es = float(getattr(st, "energy_shield", getattr(st, "es", 0.0)))
+            dst.armour = float(getattr(st, "armour", 0.0))
+            dst.evasion = float(getattr(st, "evasion", 0.0))
+            dst.phys_max_hit = float(getattr(st, "phys_max_hit", 0.0))
+            dst.ele_max_hit = float(getattr(st, "min_ele_max_hit", getattr(st, "ele_max_hit", 0.0)))
+            dst.chaos_max_hit = float(getattr(st, "chaos_max_hit", 0.0))
+            dst.resists[0] = 0.0
+            dst.resists[1] = float(getattr(st, "lightning_res", 0.0))
+            dst.resists[2] = float(getattr(st, "cold_res", 0.0))
+            dst.resists[3] = float(getattr(st, "fire_res", 0.0))
+            dst.resists[4] = float(getattr(st, "chaos_res", 0.0))
+            dst.block_chance = float(getattr(st, "block_chance", 0.0))
+            dst.deflect_chance = float(getattr(st, "deflect_chance", 0.0))
+            dst.evade_chance = float(getattr(st, "evade_chance", 0.0))
+            dst.spirit = float(getattr(st, "spirit", 0.0))
+            dst.spirit_unreserved = float(getattr(st, "spirit_unreserved", 0.0))
+            dst.mana_regen = float(getattr(st, "mana_regen", 0.0))
+            dst.mana_cost = float(getattr(st, "mana_cost", 0.0))
+            dst.speed = float(getattr(st, "speed", 1.0))
+            dst.crit_chance = float(getattr(st, "crit_chance", 0.0))
+            dst.crit_mult = float(getattr(st, "crit_multiplier", getattr(st, "crit_mult", 1.0)))
+            dst.hit_chance = float(getattr(st, "hit_chance", 100.0))
+            dst.guard_reasons = int(getattr(st, "oracle_reasons", getattr(st, "guard_reasons", 0)))
+            dst.needs_oracle = 1 if getattr(st, "needs_oracle", False) else 0
+
+    vr_ptr = byref(verified_rules) if verified_rules is not None else None
+    bp_ptr = byref(boss_params) if boss_params is not None else None
+    mp_ptr = byref(map_params) if map_params is not None else None
+    out_arr = (CTierBResult * n)()
+    rc = int(
+        lib.poe2_funnel_eval_tier_b_batch(
+            c_stats,
+            n,
+            vr_ptr,
+            bp_ptr,
+            mp_ptr,
+            None,
+            0,
+            ps,
+            int(boss_runs),
+            int(map_runs),
+            int(seed),
+            int(n_threads),
+            out_arr,
+        )
+    )
+    if rc < 0:
+        raise RuntimeError(f"poe2_funnel_eval_tier_b_batch failed ({rc})")
+    return [_tier_b_to_dict(out_arr[i]) for i in range(n)]
+
+
+def funnel_screen_and_rerank(
+    patch_data: Any,
+    base_spec: Any,
+    candidates: list[dict[str, Any]],
+    *,
+    verified_rules: Any | None = None,
+    base_verified_meta: Any | None = None,
+    frozen_exotic_dps: float = 0.0,
+    playstyle: int | str = 1,
+    top_k_tier_b: int = 16,
+    tier_b_boss_runs: int = 16,
+    tier_b_map_runs: int = 24,
+    seed: int = 2026,
+    n_threads: int = 0,
+    use_gpu_tier_a: bool = False,
+    gpu_session: Any | None = None,
+    gpu_n_trials: int = 1024,
+) -> dict[str, Any]:
+    """Run the zero-Lua Tier-A -> Tier-B Funnel over `candidates` applied to `base_spec`.
+
+    Each entry in `candidates` is a dict supporting any coupled combination of:
+      - `edit_id` (int, default index)
+      - `add_nodes` (list[int]), `rem_nodes` (list[int])
+      - `repl_items` (list[CompiledItem]): replaces base items in matching slots!
+      - `repl_supports` (list[int]): replaces base support gem indices
+      - `skip_source_ids` (list[int]): explicit ModDB source IDs subtracted
+      - `extra_mods` (list[CMod]): optional direct ModDB overlays
+      - `override_gem_level` (int), `override_active_count` (int)
+    """
+    from array import array
+    from . import gpu_megabatch as _gm
+    from . import patch_data as pdm
+
+    lib = _load_library()
+    if lib is None or not _bind_funnel_api(lib):
+        raise RuntimeError("poe2_accel funnel API unavailable")
+
+    base_compiled = pdm.compile_build_spec(patch_data, base_spec, label="base")
+    base_packed = pdm._pack_flat_batch([base_compiled])
+
+    nc = len(candidates)
+    if nc == 0:
+        return {"ranked": [], "summary": {"n_candidates": 0, "tier_a_ms": 0.0, "tier_b_ms": 0.0, "total_ms": 0.0}}
+
+    c_cands = (CFunnelCandidateSpec * nc)()
+    add_nodes = array("I")
+    rem_nodes = array("I")
+    repl_items_list: list[Any] = []
+    cand_affixes_list: list[Any] = []
+    cand_runes = array("I")
+    cand_slvls_list: list[Any] = []
+    repl_sups = array("I")
+    skip_srcs = array("I")
+    extra_mods_list: list[Any] = []
+
+    for i, c in enumerate(candidates):
+        spec = c_cands[i]
+        spec.edit_id = int(c.get("edit_id", i))
+        an = c.get("add_nodes") or ()
+        spec.add_nodes_start = len(add_nodes)
+        spec.add_nodes_len = len(an)
+        if an:
+            add_nodes.extend(int(x) for x in an)
+        rn = c.get("rem_nodes") or ()
+        spec.rem_nodes_start = len(rem_nodes)
+        spec.rem_nodes_len = len(rn)
+        if rn:
+            rem_nodes.extend(int(x) for x in rn)
+
+        ri = c.get("repl_items") or ()
+        spec.repl_items_start = len(repl_items_list)
+        spec.repl_items_len = len(ri)
+        for it in ri:
+            af_s = len(cand_affixes_list)
+            for aidx, hv, v0, v1 in it.affixes:
+                cand_affixes_list.append(pdm.CAffixInst(affix_idx=aidx, has_values=hv, val0=v0, val1=v1))
+            rn_s = len(cand_runes)
+            if it.runes:
+                cand_runes.extend(int(r) for r in it.runes)
+            sl_s = len(cand_slvls_list)
+            for tm, dl in it.extra_slvl:
+                cand_slvls_list.append(pdm.CSkillLevelBonus(tag_mask=tm, delta=dl))
+            repl_items_list.append(
+                pdm.CBuildItem(
+                    slot=it.slot,
+                    quality=it.quality,
+                    unique_idx=it.unique_idx,
+                    base_idx=it.base_idx,
+                    affix_start=af_s,
+                    affix_len=len(cand_affixes_list) - af_s,
+                    rune_start=rn_s,
+                    rune_len=len(cand_runes) - rn_s,
+                    slvl_start=sl_s,
+                    slvl_len=len(cand_slvls_list) - sl_s,
+                )
+            )
+
+        rs = c.get("repl_supports") or ()
+        spec.repl_supports_start = len(repl_sups)
+        spec.repl_supports_len = len(rs)
+        if rs:
+            repl_sups.extend(int(x) for x in rs)
+
+        ss = c.get("skip_source_ids") or ()
+        spec.skip_sources_start = len(skip_srcs)
+        spec.skip_sources_len = len(ss)
+        if ss:
+            skip_srcs.extend(int(x) for x in ss)
+
+        em = c.get("extra_mods") or ()
+        spec.extra_mods_start = len(extra_mods_list)
+        spec.extra_mods_len = len(em)
+        for m in em:
+            extra_mods_list.append(m)
+
+        spec.override_gem_level = int(c.get("override_gem_level", 0)) & 0xFF
+        spec.override_active_count = int(c.get("override_active_count", 0)) & 0xFF
+
+    add_n_arr = (c_uint32 * len(add_nodes)).from_buffer(add_nodes) if add_nodes else None
+    rem_n_arr = (c_uint32 * len(rem_nodes)).from_buffer(rem_nodes) if rem_nodes else None
+    repl_it_arr = (pdm.CBuildItem * len(repl_items_list))(*repl_items_list) if repl_items_list else None
+    cand_af_arr = (pdm.CAffixInst * len(cand_affixes_list))(*cand_affixes_list) if cand_affixes_list else None
+    cand_rn_arr = (c_uint32 * len(cand_runes)).from_buffer(cand_runes) if cand_runes else None
+    cand_sl_arr = (pdm.CSkillLevelBonus * len(cand_slvls_list))(*cand_slvls_list) if cand_slvls_list else None
+    repl_sp_arr = (c_uint32 * len(repl_sups)).from_buffer(repl_sups) if repl_sups else None
+    skip_sr_arr = (c_uint32 * len(skip_srcs)).from_buffer(skip_srcs) if skip_srcs else None
+    extra_m_arr = (CMod * len(extra_mods_list))(*extra_mods_list) if extra_mods_list else None
+
+    ps_map = {"softcore": 0, "balanced": 1, "hardcore": 2}
+    ps = ps_map.get(playstyle.lower(), 1) if isinstance(playstyle, str) else int(playstyle)
+
+    gpu_cb_keep = None
+    gpu_cb_ptr = None
+    owned_sess = None
+    if use_gpu_tier_a and _gm.is_available():
+        sess = gpu_session
+        if sess is None:
+            owned_sess = _gm.GpuMegabatchSession()
+            sess = owned_sess
+
+        def _gpu_cb(_ctx: Any, params_f32_ptr: Any, n_b: int, out_scores_ptr: Any) -> int:
+            try:
+                import math as _math
+
+                nb_i = int(n_b)
+                if nb_i <= 0:
+                    return 0
+                ptr = sess._check_open()
+                c_builds_ptr = ctypes.cast(params_f32_ptr, POINTER(_gm.GpuCombatBuildParams))
+                c_out = (_gm.GpuCombatBuildSummary * nb_i)()
+                seed_lo, seed_hi = _gm._split_seed(int(seed))
+                kms = c_float(0.0)
+                tms = c_double(0.0)
+                rc_gpu = int(
+                    sess._lib.poe2_gpu_session_mc_combat_megabatch_fp32(
+                        c_void_p(ptr),
+                        c_builds_ptr,
+                        c_out,
+                        nb_i,
+                        int(gpu_n_trials),
+                        seed_lo,
+                        seed_hi,
+                        byref(kms),
+                        byref(tms),
+                    )
+                )
+                if rc_gpu != 0:
+                    return 0
+                trials = max(1, int(gpu_n_trials))
+                for k in range(nb_i):
+                    s_k = c_out[k]
+                    kr = float(s_k.kills) / trials
+                    dr = float(s_k.deaths) / trials
+                    osr = float(s_k.one_shots) / trials
+                    rdps = float(s_k.sum_realized_dps) / trials
+                    out_scores_ptr[k] = (
+                        25.0 * kr
+                        + 35.0 * (1.0 - dr)
+                        - 40.0 * osr
+                        + 12.0 * _math.log10(1.0 + max(0.0, rdps) / 10_000.0)
+                    )
+                return 1
+            except Exception:
+                return 0
+
+        gpu_cb_keep = FUNNEL_GPU_SCREEN_CB(_gpu_cb)
+        gpu_cb_ptr = ctypes.cast(gpu_cb_keep, c_void_p)
+
+    k_cap = max(1, min(int(top_k_tier_b) if top_k_tier_b > 0 else 16, nc))
+    out_ranked = (CFunnelRankedOut * k_cap)()
+    out_summary = CFunnelSummary()
+
+    vr_ptr = byref(verified_rules) if verified_rules is not None else None
+    bm_ptr = byref(base_verified_meta) if base_verified_meta is not None else None
+
+    try:
+        rc = int(
+            lib.poe2_funnel_screen_and_rerank(
+                patch_data._handle(),
+                base_packed[0],
+                base_packed[1], base_packed[2],
+                base_packed[3], base_packed[4], base_packed[5],
+                base_packed[6], base_packed[7],
+                base_packed[8], base_packed[9],
+                base_packed[10], base_packed[11],
+                base_packed[12], base_packed[13],
+                base_packed[14], base_packed[15],
+                base_packed[16], base_packed[17],
+                base_packed[18], base_packed[19],
+                base_packed[20], base_packed[21], base_packed[22],
+                base_packed[23], base_packed[24],
+                bm_ptr,
+                float(frozen_exotic_dps),
+                c_cands, nc,
+                add_n_arr, len(add_nodes),
+                rem_n_arr, len(rem_nodes),
+                repl_it_arr, len(repl_items_list),
+                cand_af_arr, len(cand_affixes_list),
+                cand_rn_arr, len(cand_runes),
+                cand_sl_arr, len(cand_slvls_list),
+                repl_sp_arr, len(repl_sups),
+                skip_sr_arr, len(skip_srcs),
+                extra_m_arr, len(extra_mods_list),
+                vr_ptr,
+                None,
+                gpu_cb_ptr,
+                None,
+                None,
+                None,
+                None, 0,
+                ps,
+                k_cap,
+                int(tier_b_boss_runs),
+                int(tier_b_map_runs),
+                int(seed),
+                int(n_threads),
+                out_ranked, k_cap,
+                byref(out_summary),
+            )
+        )
+    finally:
+        if owned_sess is not None:
+            owned_sess.close()
+
+    if rc < 0:
+        raise RuntimeError(f"poe2_funnel_screen_and_rerank failed ({rc})")
+
+    ranked = [
+        {
+            "candidate_index": int(out_ranked[i].candidate_index),
+            "edit_id": int(out_ranked[i].edit_id),
+            "tier_a_score": float(out_ranked[i].tier_a_score),
+            "tier_b": _tier_b_to_dict(out_ranked[i].tier_b),
+        }
+        for i in range(rc)
+    ]
+    summary = {
+        "n_candidates": int(out_summary.n_candidates),
+        "n_tier_a_valid": int(out_summary.n_tier_a_valid),
+        "n_tier_b_reranked": int(out_summary.n_tier_b_reranked),
+        "n_exotic_frozen": int(out_summary.n_exotic_frozen),
+        "used_gpu_tier_a": bool(int(out_summary.used_gpu_tier_a) != 0),
+        "tier_a_ms": float(out_summary.tier_a_ms),
+        "tier_b_ms": float(out_summary.tier_b_ms),
+        "total_ms": float(out_summary.total_ms),
+        "base_tier_b": _tier_b_to_dict(out_summary.base_tier_b),
+    }
+    return {"ranked": ranked, "summary": summary}

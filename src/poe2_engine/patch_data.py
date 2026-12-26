@@ -113,6 +113,7 @@ _REQUIRED_PATCHDATA_SYMBOLS: tuple[str, ...] = (
     "poe2_patchdata_lookup_mult",
     "poe2_patchdata_lookup_stat",
     "poe2_patchdata_lookup_node_by_name",
+    "poe2_patchdata_lookup_minion",
     "poe2_patchdata_assemble_and_calc_batch",
 )
 
@@ -137,6 +138,8 @@ if _HAS_CTYPES:
             ("num_runes", c_uint32),
             ("num_affixes", c_uint32),
             ("num_skill_level_bonuses", c_uint32),
+            ("num_minions", c_uint32),
+            ("_pad_info", c_uint32),
             ("tree_hash", c_uint64),
             ("pob_commit_hash", c_uint64),
             ("tree_version", c_char * 32),
@@ -174,6 +177,18 @@ if _HAS_CTYPES:
             ("slvl_len", c_uint32),
         ]
 
+    class CExtraSkillGroup(Structure):
+        _fields_ = [
+            ("gem_idx", c_uint32),
+            ("gem_level", c_uint8),
+            ("gem_quality", c_uint8),
+            ("flags", c_uint16),
+            ("minion_idx", c_uint32),
+            ("active_count", c_uint32),
+            ("support_start", c_uint32),
+            ("support_len", c_uint32),
+        ]
+
     class CBuildReq(Structure):
         _fields_ = [
             ("class_id", c_uint32),
@@ -199,6 +214,10 @@ if _HAS_CTYPES:
             ("enemy_cond_len", c_uint32),
             ("mult_start", c_uint32),
             ("mult_len", c_uint32),
+            ("main_minion_idx", c_uint32),
+            ("main_active_count", c_uint32),
+            ("extra_group_start", c_uint32),
+            ("extra_group_len", c_uint32),
         ]
 
     class CGpuBossProfile(Structure):
@@ -253,13 +272,15 @@ if _HAS_CTYPES:
             ("total_dps", c_double),
             ("total_dot_dps", c_double),
             ("combined_dps", c_double),
+            ("full_dps", c_double),
             ("effective_dps", c_double),
+            ("minion_life", c_double),
             ("life_regen", c_double),
             ("mana_regen", c_double),
             ("es_regen", c_double),
             ("mana_cost", c_double),
             ("bool_flags", c_uint32),
-            ("_pad", c_uint32),
+            ("minion_active_count", c_uint32),
         ]
 
 
@@ -285,6 +306,7 @@ class PatchDataInfo:
     num_runes: int
     num_affixes: int
     num_skill_level_bonuses: int
+    num_minions: int = 0
 
 
 @dataclass(frozen=True)
@@ -359,6 +381,20 @@ class PatchBuildCalc:
     iron_reflexes: bool
     mind_over_matter: bool
     needs_oracle: bool
+    full_dps: float = 0.0
+    minion_life: float = 0.0
+    minion_active_count: int = 0
+
+
+@dataclass
+class CompiledExtraSkillGroup:
+    gem_idx: int
+    gem_level: int = 20
+    gem_quality: int = 20
+    supports: list[int] = field(default_factory=list)
+    minion_idx: int = 0xFFFFFFFF
+    active_count: int = 0
+    unsupported_exotic: bool = False
 
 
 @dataclass
@@ -381,6 +417,9 @@ class CompiledBuildSpec:
     main_gem_idx: int
     main_gem_level: int = 20
     main_gem_quality: int = 20
+    main_minion_idx: int = 0xFFFFFFFF
+    main_active_count: int = 0
+    extra_full_dps_groups: list[CompiledExtraSkillGroup] = field(default_factory=list)
     nodes: list[int] = field(default_factory=list)
     attribute_choices: list[tuple[int, int]] = field(default_factory=list)
     items: list[CompiledItem] = field(default_factory=list)
@@ -503,6 +542,7 @@ def _bind_accel_lib(lib: Any) -> None:
         "poe2_patchdata_lookup_mult",
         "poe2_patchdata_lookup_stat",
         "poe2_patchdata_lookup_node_by_name",
+        "poe2_patchdata_lookup_minion",
     ):
         fn = getattr(lib, fn_name)
         fn.argtypes = [c_void_p, c_char_p, c_size_t]
@@ -539,6 +579,8 @@ def _bind_accel_lib(lib: Any) -> None:
         c_uint32,
         POINTER(c_uint32),
         POINTER(c_double),
+        c_uint32,
+        POINTER(CExtraSkillGroup),
         c_uint32,
         POINTER(CGpuBossProfile),
         c_uint32,
@@ -648,6 +690,7 @@ class PatchData:
         self._cache_mult: dict[str, int] = {}
         self._cache_stat: dict[str, int] = {}
         self._cache_node_name: dict[str, int] = {}
+        self._cache_minion: dict[str, int] = {}
         self._info = self._query_info()
 
     @classmethod
@@ -712,6 +755,7 @@ class PatchData:
             num_runes=int(ci.num_runes),
             num_affixes=int(ci.num_affixes),
             num_skill_level_bonuses=int(ci.num_skill_level_bonuses),
+            num_minions=int(ci.num_minions),
         )
 
     @property
@@ -728,6 +772,18 @@ class PatchData:
         b = k.encode("utf-8")
         res = int(self._lib.poe2_patchdata_lookup_gem(self._handle(), b, len(b)))
         self._cache_gem[k] = res
+        return res
+
+    def lookup_minion(self, key: str) -> int:
+        k = key.strip()
+        if not k:
+            return -1
+        hit = self._cache_minion.get(k)
+        if hit is not None:
+            return hit
+        b = k.encode("utf-8")
+        res = int(self._lib.poe2_patchdata_lookup_minion(self._handle(), b, len(b)))
+        self._cache_minion[k] = res
         return res
 
     def lookup_unique(self, name: str) -> int:
@@ -1058,9 +1114,57 @@ def compile_build_spec(
 
     # Skills: either PoB2 `skills` list + `mainSocketGroup` OR direct `main_gem` + `supports`
     main_gem_idx = -1
-    main_gem_level = int(inner.get("main_gem_level", 20) or 20)
-    main_gem_quality = int(inner.get("main_gem_quality", 20) or 20)
+    main_gem_level = int(inner["main_gem_level"]) if inner.get("main_gem_level") is not None else 20
+    main_gem_quality = int(inner["main_gem_quality"]) if inner.get("main_gem_quality") is not None else 20
+    main_minion_idx = int(inner.get("main_minion_idx", 0xFFFFFFFF))
+    if main_minion_idx == 0xFFFFFFFF and inner.get("main_minion"):
+        mi = patch_data.lookup_minion(str(inner["main_minion"]))
+        if mi >= 0:
+            main_minion_idx = mi
+    main_active_count = int(inner.get("main_active_count", 0) or 0)
     supports: list[int] = []
+    extra_full_dps_groups: list[CompiledExtraSkillGroup] = []
+
+    def _extract_group(grp: Mapping[str, Any]) -> tuple[int, int, int, list[int], int, int]:
+        gems = grp.get("gems") or []
+        active_pos = max(0, int(grp.get("mainActiveSkill", 1) or 1) - 1)
+        g_idx = -1
+        g_lvl = 20
+        g_qual = 20
+        g_sups: list[int] = []
+        g_midx = 0xFFFFFFFF
+        g_cnt = 0
+        if gems:
+            ap = min(active_pos, len(gems) - 1)
+            ag = gems[ap]
+            for k in ("id", "name", "gemId", "gem_id"):
+                val = ag.get(k)
+                if val:
+                    cand = patch_data.lookup_gem(str(val))
+                    if cand >= 0:
+                        g_idx = cand
+                        break
+            g_lvl = int(ag["level"]) if ag.get("level") is not None else 20
+            g_qual = int(ag["quality"]) if ag.get("quality") is not None else 20
+            if ag.get("count"):
+                g_cnt = int(ag["count"])
+            for mk in ("skillMinion", "skill_minion", "minion", "minion_key"):
+                mv = ag.get(mk) or grp.get(mk)
+                if mv:
+                    mi = patch_data.lookup_minion(str(mv))
+                    g_midx = mi if mi >= 0 else (0xFFFFFFFF - 1)
+                    break
+            for gi, g in enumerate(gems):
+                if gi == ap or not g.get("enabled", True):
+                    continue
+                for k in ("id", "name", "gemId", "gem_id"):
+                    val = g.get(k)
+                    if val:
+                        sidx = patch_data.lookup_gem(str(val))
+                        if sidx >= 0:
+                            g_sups.append(sidx)
+                            break
+        return g_idx, g_lvl, g_qual, g_sups, g_midx, g_cnt
 
     if "main_gem_idx" in inner:
         main_gem_idx = int(inner["main_gem_idx"])
@@ -1073,35 +1177,66 @@ def compile_build_spec(
                 supports.append(sidx)
     else:
         skills_list = inner.get("skills") or []
-        main_sg = int(inner.get("mainSocketGroup", 1) or 1)
-        group = None
-        if skills_list:
-            idx = max(0, min(len(skills_list) - 1, main_sg - 1))
-            group = skills_list[idx]
-        if isinstance(group, Mapping):
-            gems = group.get("gems") or []
-            active_pos = max(0, int(group.get("mainActiveSkill", 1) or 1) - 1)
-            if gems:
-                ag = gems[min(active_pos, len(gems) - 1)]
-                for k in ("id", "name", "gemId"):
-                    val = ag.get(k)
-                    if val:
-                        cand = patch_data.lookup_gem(str(val))
-                        if cand >= 0:
-                            main_gem_idx = cand
-                            break
-                main_gem_level = int(ag.get("level", 20) or 20)
-                main_gem_quality = int(ag.get("quality", 20) or 20)
-                for gi, g in enumerate(gems):
-                    if gi == min(active_pos, len(gems) - 1):
-                        continue
-                    for k in ("id", "name", "gemId"):
-                        val = g.get(k)
-                        if val:
-                            sidx = patch_data.lookup_gem(str(val))
-                            if sidx >= 0:
-                                supports.append(sidx)
-                                break
+        main_sg = int(inner.get("mainSocketGroup", inner.get("main_socket_group", 1)) or 1)
+        main_idx0 = max(0, min(len(skills_list) - 1, main_sg - 1)) if skills_list else -1
+        if main_idx0 >= 0 and isinstance(skills_list[main_idx0], Mapping):
+            g_idx, g_lvl, g_qual, g_sups, g_midx, g_cnt = _extract_group(skills_list[main_idx0])
+            main_gem_idx = g_idx
+            main_gem_level = g_lvl
+            main_gem_quality = g_qual
+            supports = g_sups
+            if main_minion_idx == 0xFFFFFFFF and g_midx != 0xFFFFFFFF:
+                main_minion_idx = g_midx
+            if main_active_count == 0 and g_cnt > 0:
+                main_active_count = g_cnt
+        # Collect any additional `includeInFullDPS` / `include_in_full_dps` groups!
+        for sgi, grp in enumerate(skills_list):
+            if sgi == main_idx0 or not isinstance(grp, Mapping):
+                continue
+            if not grp.get("enabled", True):
+                continue
+            if not (grp.get("includeInFullDPS") or grp.get("include_in_full_dps")):
+                continue
+            eg_idx, eg_lvl, eg_qual, eg_sups, eg_midx, eg_cnt = _extract_group(grp)
+            if eg_idx >= 0:
+                extra_full_dps_groups.append(
+                    CompiledExtraSkillGroup(
+                        gem_idx=eg_idx,
+                        gem_level=eg_lvl,
+                        gem_quality=eg_qual,
+                        supports=eg_sups,
+                        minion_idx=eg_midx,
+                        active_count=eg_cnt,
+                        unsupported_exotic=bool(grp.get("unsupported_exotic", False)),
+                    )
+                )
+
+    for eg in inner.get("extra_full_dps_groups") or ():
+        if isinstance(eg, CompiledExtraSkillGroup):
+            extra_full_dps_groups.append(eg)
+        elif isinstance(eg, Mapping):
+            eg_idx = int(eg["gem_idx"]) if "gem_idx" in eg else patch_data.lookup_gem(str(eg.get("gem", "")))
+            if eg_idx >= 0:
+                eg_sups = [
+                    s if isinstance(s, int) else patch_data.lookup_gem(str(s))
+                    for s in (eg.get("supports") or ())
+                ]
+                eg_sups = [s for s in eg_sups if s >= 0]
+                eg_midx = int(eg.get("minion_idx", 0xFFFFFFFF))
+                if eg_midx == 0xFFFFFFFF and eg.get("minion"):
+                    mi = patch_data.lookup_minion(str(eg["minion"]))
+                    eg_midx = mi if mi >= 0 else (0xFFFFFFFF - 1)
+                extra_full_dps_groups.append(
+                    CompiledExtraSkillGroup(
+                        gem_idx=eg_idx,
+                        gem_level=int(eg["level"]) if eg.get("level") is not None else 20,
+                        gem_quality=int(eg["quality"]) if eg.get("quality") is not None else 20,
+                        supports=eg_sups,
+                        minion_idx=eg_midx,
+                        active_count=int(eg.get("active_count", 0) or 0),
+                        unsupported_exotic=bool(eg.get("unsupported_exotic", False)),
+                    )
+                )
 
     if main_gem_idx < 0:
         main_gem_idx = max(0, patch_data.lookup_gem("Arc"))
@@ -1237,6 +1372,9 @@ def compile_build_spec(
         main_gem_idx=main_gem_idx,
         main_gem_level=main_gem_level,
         main_gem_quality=main_gem_quality,
+        main_minion_idx=main_minion_idx,
+        main_active_count=main_active_count,
+        extra_full_dps_groups=extra_full_dps_groups,
         nodes=nodes,
         attribute_choices=attr_choices,
         items=compiled_items,
@@ -1311,18 +1449,23 @@ def _calc_out_to_dataclass(o: Any) -> PatchBuildCalc:
         iron_reflexes=bool(bf & (1 << 2)),
         mind_over_matter=bool(bf & (1 << 3)),
         needs_oracle=bool(bf & (1 << 4)),
+        full_dps=float(o.full_dps),
+        minion_life=float(o.minion_life),
+        minion_active_count=int(o.minion_active_count),
     )
 
 
 _AFF_ST = struct.Struct("<IB3xdd")
 _SLVL_ST = struct.Struct("<IhH")
 _ITEM_ST = struct.Struct("<BBHIIIIIIII")
-_REQ_ST = struct.Struct("<IIIIdIBBHIIIIIIIIIIIIII")
+_EGRP_ST = struct.Struct("<IBBHIIII")
+_REQ_ST = struct.Struct("<IIIIdIBBHIIIIIIIIIIIIIIIIII")
 
 if _HAS_CTYPES:
     assert _AFF_ST.size == sizeof(CAffixInst)
     assert _SLVL_ST.size == sizeof(CSkillLevelBonus)
     assert _ITEM_ST.size == sizeof(CBuildItem)
+    assert _EGRP_ST.size == sizeof(CExtraSkillGroup)
     assert _REQ_ST.size == sizeof(CBuildReq)
 
 
@@ -1333,8 +1476,10 @@ def _pack_flat_batch(
     total_items = 0
     total_affixes = 0
     total_slvls = 0
+    total_egrps = 0
     for b in compiled:
         total_items += len(b.items)
+        total_egrps += len(b.extra_full_dps_groups)
         for it in b.items:
             total_affixes += len(it.affixes)
             total_slvls += len(it.extra_slvl)
@@ -1343,6 +1488,7 @@ def _pack_flat_batch(
     items_buf = bytearray(total_items * _ITEM_ST.size)
     affixes_buf = bytearray(total_affixes * _AFF_ST.size)
     slvls_buf = bytearray(total_slvls * _SLVL_ST.size)
+    egrps_buf = bytearray(total_egrps * _EGRP_ST.size)
 
     nodes_flat = array("I")
     attr_nids = array("I")
@@ -1358,14 +1504,17 @@ def _pack_flat_batch(
     pack_item = _ITEM_ST.pack_into
     pack_aff = _AFF_ST.pack_into
     pack_slvl = _SLVL_ST.pack_into
+    pack_egrp = _EGRP_ST.pack_into
     req_sz = _REQ_ST.size
     item_sz = _ITEM_ST.size
     aff_sz = _AFF_ST.size
     slvl_sz = _SLVL_ST.size
+    egrp_sz = _EGRP_ST.size
 
     item_idx = 0
     aff_idx = 0
     slvl_idx = 0
+    egrp_idx = 0
 
     for bi, b in enumerate(compiled):
         n_start = len(nodes_flat)
@@ -1419,6 +1568,24 @@ def _pack_flat_batch(
             for mid, mval in b.multipliers:
                 mult_ids.append(mid)
                 mult_vals.append(mval)
+        eg_start = egrp_idx
+        for eg in b.extra_full_dps_groups:
+            egs_start = len(supports_flat)
+            if eg.supports:
+                supports_flat.extend(eg.supports)
+            pack_egrp(
+                egrps_buf,
+                egrp_idx * egrp_sz,
+                eg.gem_idx,
+                eg.gem_level,
+                eg.gem_quality,
+                1 if eg.unsupported_exotic else 0,
+                eg.minion_idx,
+                eg.active_count,
+                egs_start,
+                len(eg.supports),
+            )
+            egrp_idx += 1
 
         flags = (1 if b.enemy_is_pinnacle else 0) | (2 if b.include_default_quests else 0)
         pack_req(
@@ -1447,6 +1614,10 @@ def _pack_flat_batch(
             len(b.enemy_conditions),
             m_start,
             len(b.multipliers),
+            b.main_minion_idx,
+            b.main_active_count,
+            eg_start,
+            egrp_idx - eg_start,
         )
 
     keepalive = (
@@ -1454,6 +1625,7 @@ def _pack_flat_batch(
         items_buf,
         affixes_buf,
         slvls_buf,
+        egrps_buf,
         nodes_flat,
         attr_nids,
         attr_ch,
@@ -1488,6 +1660,8 @@ def _pack_flat_batch(
         (c_uint32 * len(mult_ids)).from_buffer(mult_ids) if mult_ids else None,
         (c_double * len(mult_vals)).from_buffer(mult_vals) if mult_vals else None,
         len(mult_ids),
+        (CExtraSkillGroup * egrp_idx).from_buffer(egrps_buf) if egrp_idx else None,
+        egrp_idx,
         keepalive,
     )
 
@@ -1561,6 +1735,8 @@ def assemble_and_eval_batch(
             packed[20],
             packed[21],
             packed[22],
+            packed[23],
+            packed[24],
             byref(c_boss),
             int(n_threads),
             out_arr,
@@ -1817,6 +1993,8 @@ def gpu_megabatch_screen_builds(
             packed[20],
             packed[21],
             packed[22],
+            packed[23],
+            packed[24],
             byref(c_boss),
             int(n_threads),
             out_arr,
@@ -1962,3 +2140,29 @@ def gpu_megabatch_screen_builds(
         max_ehp_drift_pct=max_ehp_drift,
         all_zero_drift=all_zero_drift,
     )
+
+
+def build_verified_rules_config(experimental_rules: Any | None = None) -> Any:
+    """Delegate to `native_accel.build_verified_rules_config` (`official_credit.py` source of truth)."""
+    from poe2_engine import native_accel as _na
+
+    return _na.build_verified_rules_config(experimental_rules=experimental_rules)
+
+
+def eval_tier_b_batch(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+    """Delegate to `native_accel.eval_tier_b_batch` (parallel bit-exact Tier-B `poe2_sim`)."""
+    from poe2_engine import native_accel as _na
+
+    return _na.eval_tier_b_batch(*args, **kwargs)
+
+
+def funnel_screen_and_rerank(
+    patch_data: PatchData,
+    base_spec: Any,
+    candidates: list[dict[str, Any]],
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Delegate to `native_accel.funnel_screen_and_rerank` (Zero-Lua Tier-A -> Tier-B Funnel)."""
+    from poe2_engine import native_accel as _na
+
+    return _na.funnel_screen_and_rerank(patch_data, base_spec, candidates, **kwargs)

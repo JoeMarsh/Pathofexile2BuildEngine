@@ -12,6 +12,7 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+pub mod funnel_ffi;
 pub mod patchdata_ffi;
 
 use poe2_graph::{CsrGraph, GraphScratch};
@@ -1842,6 +1843,7 @@ pub unsafe extern "C" fn poe2_search_coupled_beam(
             diversity_fraction: cc.diversity_fraction.clamp(0.0, 0.5),
             max_unique_pairs: cc.max_unique_pairs as usize,
             seed: cc.seed,
+            verified_rules: Default::default(),
         };
         let boss_owned = if base_boss_opt.is_null() { default_boss_params() } else { *base_boss_opt };
         let map_owned = if base_map_opt.is_null() { default_map_params() } else { *base_map_opt };

@@ -14,10 +14,10 @@
 //! - `CombinedDPS` + multi-group `FullDpsAccumulator`!
 
 use poe2_moddb::math_nostd::{f64_clamp, f64_floor, f64_max, f64_min, pob_round, pob_round2};
-use poe2_moddb::{DamageType, ModType, STAT_UNSET};
+use poe2_moddb::{ConversionMatrix, DamageType, ModType, STAT_UNSET};
 
 use crate::calc_active_skill::{
-    apply_conversion_and_gain_matrix, build_conversion_table, resolve_base_damage,
+    apply_conversion_and_gain_matrix, build_conversion_table, resolve_base_damage, MinionConfig,
 };
 use crate::calc_setup::CalcEnv;
 use crate::calc_tools::{calc_mod, calc_mods, damage_stats_for_types, pow_f};
@@ -229,6 +229,10 @@ pub struct OffenceOutputs {
     pub ailments: AilmentOutputs,
     pub combined_dps: f64,
     pub mana_cost: f64,
+    pub minion_per_dps: f64,
+    pub minion_active_count: u32,
+    pub minion_life: f64,
+    pub minion_total_dps: f64,
 }
 
 impl Default for OffenceOutputs {
@@ -264,13 +268,29 @@ impl Default for OffenceOutputs {
             ailments: AilmentOutputs::default(),
             combined_dps: 0.0,
             mana_cost: 0.0,
+            minion_per_dps: 0.0,
+            minion_active_count: 0,
+            minion_life: 0.0,
+            minion_total_dps: 0.0,
         }
     }
 }
 
-/// Multi-group `FullDPS` accumulator mirroring `Calcs.lua` / `BuildDisplayStats.lua`.
+/// Multi-group `FullDPS` accumulator mirroring PoB2 Preview `Calcs.lua:540-595`.
+///
+/// Direct hit DPS sums across active groups (`total_dps * active_count`), while
+/// overlapping ailments (`Ignite`, `Bleed`, `Poison`, `Gas Cloud Poison`) take the
+/// strongest contributor (`max`), capped at `DOT_DPS_CAP`, and the highest culling
+/// multiplier applies across the combined sum.
 #[derive(Copy, Clone, Debug, Default, PartialEq)]
 pub struct FullDpsAccumulator {
+    pub hit_dps: f64,
+    pub best_ignite_dps: f64,
+    pub best_bleed_dps: f64,
+    pub best_poison_dps: f64,
+    pub best_gas_cloud_poison_dps: f64,
+    pub total_dot_dps: f64,
+    pub max_cull_mult: f64,
     pub total_dps: f64,
     pub group_count: u32,
 }
@@ -284,9 +304,603 @@ impl FullDpsAccumulator {
             } else {
                 1.0
             };
-            self.total_dps += group_dps * mult;
+            self.hit_dps += group_dps * mult;
+            self.group_count += 1;
+            self.finalize();
+        }
+    }
+
+    /// Merge a full `OffenceOutputs` contribution with exact non-overlapping ailment rules.
+    #[inline]
+    pub fn add_offence(
+        &mut self,
+        off: &OffenceOutputs,
+        skill_count: u32,
+        is_gas_cloud_poison: bool,
+        cull_mult: f64,
+    ) {
+        // Resolved minion `off.total_dps` already includes `minion_active_count`.
+        let count = if off.minion_active_count > 0 {
+            1.0
+        } else {
+            f64_max(1.0, skill_count as f64)
+        };
+        let mut contributed = false;
+        if off.total_dps > 0.0 && off.total_dps.is_finite() {
+            self.hit_dps += off.total_dps * count;
+            contributed = true;
+        }
+        if off.ailments.ignite_dps > self.best_ignite_dps && off.ailments.ignite_dps.is_finite() {
+            self.best_ignite_dps = off.ailments.ignite_dps;
+            contributed = true;
+        }
+        if off.ailments.bleed_dps > self.best_bleed_dps && off.ailments.bleed_dps.is_finite() {
+            self.best_bleed_dps = off.ailments.bleed_dps;
+            contributed = true;
+        }
+        if is_gas_cloud_poison {
+            if off.ailments.poison_dps > self.best_gas_cloud_poison_dps
+                && off.ailments.poison_dps.is_finite()
+            {
+                self.best_gas_cloud_poison_dps = off.ailments.poison_dps;
+                contributed = true;
+            }
+        } else if off.ailments.poison_dps > self.best_poison_dps
+            && off.ailments.poison_dps.is_finite()
+        {
+            self.best_poison_dps = off.ailments.poison_dps;
+            contributed = true;
+        }
+        if cull_mult > self.max_cull_mult && cull_mult.is_finite() {
+            self.max_cull_mult = cull_mult;
+        }
+        if contributed {
             self.group_count += 1;
         }
+        self.finalize();
+    }
+
+    #[inline]
+    pub fn finalize(&mut self) -> f64 {
+        self.total_dot_dps = f64_min(
+            self.best_ignite_dps
+                + self.best_bleed_dps
+                + self.best_poison_dps
+                + self.best_gas_cloud_poison_dps,
+            DOT_DPS_CAP,
+        );
+        let cm = if self.max_cull_mult > 1.0 {
+            self.max_cull_mult
+        } else {
+            1.0
+        };
+        self.total_dps = (self.hit_dps + self.total_dot_dps) * cm;
+        self.total_dps
+    }
+}
+
+/// Exact PoE2 Preview `physicalHitReduction` (`CalcOffence.lua:541-545`) for enemy Armour + flat PDR.
+/// When `enemy_armour == 0.0`, returns `flat_pdr` unchanged (preserving snapshot compatibility).
+#[inline]
+fn enemy_phys_hit_reduction(raw_hit: f64, enemy_armour: f64, flat_pdr: f64) -> f64 {
+    if enemy_armour == 0.0 {
+        return flat_pdr;
+    }
+    let arm_dr = crate::calc_defence::armour_reduction_f(enemy_armour, f64_max(0.0, raw_hit));
+    f64_clamp(flat_pdr + arm_dr, -100.0, 75.0)
+}
+
+/// Full from-scratch minion offence calculation (`CalcActiveSkill.lua` + `CalcPerform.lua` + `CalcOffence.lua`).
+///
+/// Aggregates:
+/// - Player + support-gem `Minion:*` / `MinionDamage` / `MinionSpeed` / `MinionCrit*` / `MinionLife` / `Active*Limit`
+///   modifiers via `env.minion_player_view(mc.mod_flags, mc.kw_flags)`
+/// - Linked generic support gems (`Brutality`, `Heft`, `Heavy Swing`, `Rapid Attacks`, `Concentrated Area`,
+///   `Elemental Focus`, `Cold Attunement`, `Rage`, etc.) and innate minion skill mods via
+///   `env.minion_skill_view(mc.mod_flags, mc.kw_flags)` (strictly isolated from non-minion `player_db` stats!)
+pub fn compute_minion_offence(env: &CalcEnv, mc: &MinionConfig, dex_val: f64) -> OffenceOutputs {
+    let mpv = env.minion_player_view(mc.mod_flags, mc.kw_flags);
+    let mpv0 = env.minion_player_view(0, 0);
+    let msv = env.minion_skill_view(mc.mod_flags, mc.kw_flags);
+    let msv0 = env.minion_skill_view(0, 0);
+    let sv = env.skill_view();
+    let pv = env.player_view();
+    let ev = env.enemy_view();
+    let ehv = env.enemy_db.query(&env.enemy_ctx).with_flags(mc.mod_flags, mc.kw_flags);
+    let s = &env.stats;
+    let ex = &env.extra;
+    let sk = &env.skill;
+    let raw = &env.raw;
+
+    // 1. Resolve active minion count (explicit > limit-based > spirit-based > 1)
+    let active_count: u32 = if mc.active_count > 0 {
+        mc.active_count
+    } else if sk.active_skill_count > 1 {
+        sk.active_skill_count
+    } else if mc.count_from_limit {
+        let lim_ids = [mc.limit_stat_id, ex.active_minion_limit];
+        let base_lim = mpv0.sum_multi(ModType::Base, &lim_ids)
+            + env.minion_db.query(&env.ctx).with_flags(0, 0).sum(ModType::Base, mc.limit_stat_id);
+        let lim_mod = calc_mod(&mpv0, &lim_ids);
+        let lim = f64_floor(base_lim * lim_mod);
+        if lim >= 1.0 { lim as u32 } else { 1 }
+    } else if mc.spirit_cost_per_minion > 0.0 && env.last_unreserved_spirit > 0.0 {
+        let res_ids = [
+            ex.minion_reservation_eff,
+            ex.minion_spirit_res_eff,
+            ex.spirit_reservation_eff,
+            ex.reservation_eff,
+        ];
+        let eff = f64_max(0.01, calc_mod(&mpv0, &res_ids));
+        let per_cost = f64_max(1.0, f64_floor(mc.spirit_cost_per_minion / eff));
+        let cnt = f64_floor(env.last_unreserved_spirit / per_cost);
+        if cnt >= 1.0 { cnt as u32 } else { 1 }
+    } else {
+        1
+    };
+
+    // 2. Minion Life (`mc.base_life` + Minion:Life / MinionLife + minion/support Life)
+    let life_m_ids = [ex.minion_life, ex.minion_life_legacy];
+    let life_base = mc.base_life
+        + mpv0.sum_multi(ModType::Base, &life_m_ids)
+        + msv0.sum(ModType::Base, s.life);
+    let life_inc = 1.0
+        + (mpv0.sum_multi(ModType::Inc, &life_m_ids) + msv0.sum(ModType::Inc, s.life)) * 0.01;
+    let life_more = mpv0.more_multi(&life_m_ids) * msv0.more(s.life);
+    let minion_life = f64_max(1.0, pob_round(life_base * f64_max(0.0, life_inc) * life_more));
+
+    // 3. Minion Accuracy & HitChance (PoE2 >= 0.3.0: minions cannot be evaded unless MinionAccuracyEqualsAccuracy)
+    let acc_equals_player =
+        ex.minion_accuracy_equals_accuracy != STAT_UNSET && pv.flag(ex.minion_accuracy_equals_accuracy);
+    let accuracy = if acc_equals_player {
+        let dex_acc_mult = if s.no_dex_bonus_accuracy != STAT_UNSET && pv.flag(s.no_dex_bonus_accuracy)
+        {
+            0.0
+        } else {
+            ACCURACY_PER_DEX_BASE
+        };
+        let acc_b = pv.sum(ModType::Base, s.accuracy) + dex_val * dex_acc_mult;
+        f64_max(0.0, pob_round(acc_b * calc_mod(&pv, &[s.accuracy])))
+    } else {
+        let acc_b = mc.base_accuracy
+            + mpv.sum(ModType::Base, ex.minion_accuracy)
+            + msv.sum(ModType::Base, s.accuracy);
+        let acc_inc = 1.0
+            + (mpv.sum(ModType::Inc, ex.minion_accuracy) + msv.sum(ModType::Inc, s.accuracy)) * 0.01;
+        let acc_more = mpv.more(ex.minion_accuracy) * msv.more(s.accuracy);
+        f64_max(0.0, pob_round(acc_b * f64_max(0.0, acc_inc) * acc_more))
+    };
+    let cannot_be_evaded = !mc.is_attack
+        || (mc.cannot_be_evaded && !acc_equals_player)
+        || (s.cannot_be_evaded != STAT_UNSET && msv.flag(s.cannot_be_evaded));
+    let accuracy_hit_chance = if cannot_be_evaded {
+        100.0
+    } else {
+        let hc_inc = 1.0
+            + (mpv.sum(ModType::Inc, ex.minion_hit_chance) + msv.sum(ModType::Inc, s.hit_chance))
+                * 0.01;
+        let hc_more = mpv.more(ex.minion_hit_chance) * msv.more(s.hit_chance);
+        f64_clamp(
+            player_hit_chance(raw.enemy_evasion, accuracy) * f64_max(0.0, hc_inc) * hc_more,
+            5.0,
+            100.0,
+        )
+    };
+    let enemy_blk = if raw.enemy_block_chance > 0.0 {
+        raw.enemy_block_chance
+    } else if ex.self_block_chance != STAT_UNSET {
+        ev.sum(ModType::Base, ex.self_block_chance)
+    } else {
+        0.0
+    };
+    let hit_chance = accuracy_hit_chance * (1.0 - f64_clamp(enemy_blk, 0.0, 100.0) * 0.01);
+
+    // 4. Minion CritChance & CritMultiplier
+    let cc_m_ids = [ex.minion_crit_chance, ex.minion_crit_chance_legacy];
+    let cc_base = mpv.sum_multi(ModType::Base, &cc_m_ids) + msv.sum(ModType::Base, s.crit_chance);
+    let enemy_cc = if ex.self_crit_chance != STAT_UNSET {
+        ev.sum(ModType::Base, ex.self_crit_chance)
+    } else {
+        0.0
+    };
+    let cc_inc = mpv.sum_multi(ModType::Inc, &cc_m_ids)
+        + msv.sum(ModType::Inc, s.crit_chance)
+        + if ex.self_crit_chance != STAT_UNSET {
+            ev.sum(ModType::Inc, ex.self_crit_chance)
+        } else {
+            0.0
+        };
+    let cc_more = mpv.more_multi(&cc_m_ids) * msv.more(s.crit_chance);
+    let pre_crit = f64_clamp(
+        pob_round(((mc.base_crit + cc_base) * f64_max(0.0, 1.0 + cc_inc * 0.01) * cc_more + enemy_cc) * 100.0)
+            * 0.01,
+        0.0,
+        100.0,
+    );
+    let never_crit = ex.never_crit != STAT_UNSET && msv.flag(ex.never_crit);
+    let crit_chance = if never_crit {
+        0.0
+    } else {
+        f64_clamp(pre_crit * (accuracy_hit_chance * 0.01), 0.0, 100.0)
+    };
+
+    let cm_m_ids = [ex.minion_crit_multiplier, ex.minion_crit_multiplier_legacy];
+    let crit_multiplier = if s.no_crit_multiplier != STAT_UNSET && msv.flag(s.no_crit_multiplier) {
+        1.0
+    } else {
+        let cm_b = (mc.base_crit_mult_bonus
+            + mpv.sum_multi(ModType::Base, &cm_m_ids)
+            + msv.sum(ModType::Base, s.crit_multiplier))
+            * 0.01;
+        let cm_i = 1.0
+            + (mpv.sum_multi(ModType::Inc, &cm_m_ids) + msv.sum(ModType::Inc, s.crit_multiplier))
+                * 0.01;
+        let cm_m = mpv.more_multi(&cm_m_ids) * msv.more(s.crit_multiplier);
+        let mut extra = cm_b * f64_max(0.0, cm_i) * cm_m;
+        if ex.self_crit_multiplier != STAT_UNSET {
+            extra += ev.sum(ModType::Base, ex.self_crit_multiplier) * 0.01;
+            let e_inc = 1.0 + ev.sum(ModType::Inc, ex.self_crit_multiplier) * 0.01;
+            extra = pob_round2(extra * f64_max(0.0, e_inc));
+        }
+        1.0 + f64_max(0.0, extra)
+    };
+
+    // 5. Minion Speed (Attack Speed or Cast Speed + Minion:ActionSpeed)
+    let base_time = f64_max(0.01, mc.base_time);
+    let mut base_rate = 1.0 / base_time;
+    if mc.is_attack && mc.attack_speed_final != 0.0 {
+        base_rate *= 1.0 + mc.attack_speed_final * 0.01;
+    }
+    let sp_type_id = if mc.is_attack {
+        ex.minion_attack_speed
+    } else if mc.is_spell {
+        ex.minion_cast_speed
+    } else {
+        STAT_UNSET
+    };
+    let sp_m_ids = [ex.minion_speed, ex.minion_speed_legacy, sp_type_id];
+    let sp_inc = 1.0 + (mpv.sum_multi(ModType::Inc, &sp_m_ids) + msv.sum(ModType::Inc, s.speed)) * 0.01;
+    let sp_more = mpv.more_multi(&sp_m_ids) * msv.more(s.speed);
+    let rate_m = f64_max(0.01, pob_round2(f64_max(0.0, sp_inc) * sp_more));
+    let action_speed_mod = f64_max(
+        0.01,
+        (1.0 + (mpv.sum(ModType::Inc, ex.minion_action_speed) + msv.sum(ModType::Inc, s.action_speed)) * 0.01)
+            * mpv.more(ex.minion_action_speed)
+            * msv.more(s.action_speed),
+    );
+    let add_time = msv.sum_multi(ModType::Base, &[s.total_attack_time, s.total_cast_time]);
+    let raw_speed = if add_time != 0.0 {
+        1.0 / f64_max(1e-6, (1.0 / base_rate) / rate_m + add_time)
+    } else {
+        base_rate * rate_m
+    };
+    let speed = f64_min(raw_speed * action_speed_mod, SERVER_TICK_RATE);
+
+    // 6. Minion Base + Added Damage -> Conversion & Gain
+    let eff = if mc.damage_effectiveness > 0.0 {
+        mc.damage_effectiveness
+    } else if mc.base_multiplier > 0.0 {
+        mc.base_multiplier
+    } else {
+        1.0
+    };
+    let base_mult = if mc.base_multiplier > 0.0 {
+        mc.base_multiplier
+    } else {
+        1.0
+    };
+    let mut base_min = [0.0f64; 5];
+    let mut base_max = [0.0f64; 5];
+    for i in 0..5 {
+        let flat_min = mpv.sum(ModType::Base, ex.minion_min_damage[i])
+            + msv.sum(ModType::Base, s.min_damage[i]);
+        let flat_max = mpv.sum(ModType::Base, ex.minion_max_damage[i])
+            + msv.sum(ModType::Base, s.max_damage[i]);
+        if mc.is_attack {
+            base_min[i] = f64_max(0.0, (mc.base_min[i] + flat_min) * base_mult);
+            base_max[i] = f64_max(0.0, (mc.base_max[i] + flat_max) * base_mult);
+        } else {
+            base_min[i] = f64_max(0.0, mc.base_min[i] + flat_min * eff);
+            base_max[i] = f64_max(0.0, mc.base_max[i] + flat_max * eff);
+        }
+    }
+
+    // Conversion / Gain from both `msv` (skill/minion innate) and `mpv` (`Minion:*` mods)
+    let mut conv: ConversionMatrix = build_conversion_table(&msv, s, None);
+    for src in 0..5 {
+        let is_ele = src == 1 || src == 2 || src == 3;
+        let is_non_chaos = src != 4;
+        for dst in 0..5 {
+            let mgain = mpv.sum_multi(
+                ModType::Base,
+                &[
+                    ex.minion_gain_as[src][dst],
+                    ex.minion_global_gain_as[dst],
+                    if is_ele { ex.minion_ele_gain_as[dst] } else { STAT_UNSET },
+                    if is_non_chaos { ex.minion_non_chaos_gain_as[dst] } else { STAT_UNSET },
+                ],
+            );
+            if mgain > 0.0 {
+                conv.gain[src][dst] += mgain * 0.01;
+            }
+            if dst != src {
+                let sc_pct = if ex.minion_skill_convert_to[src][dst] != STAT_UNSET {
+                    mpv.sum(ModType::Base, ex.minion_skill_convert_to[src][dst])
+                } else {
+                    0.0
+                };
+                let mc_pct = if ex.minion_convert_to[src][dst] != STAT_UNSET {
+                    mpv.sum(ModType::Base, ex.minion_convert_to[src][dst])
+                } else {
+                    0.0
+                };
+                let tot_pct = sc_pct + mc_pct;
+                if tot_pct > 0.0 {
+                    let take = f64_min(conv.remain[src], tot_pct * 0.01);
+                    conv.convert[src][dst] += take;
+                    conv.remain[src] = f64_max(0.0, conv.remain[src] - take);
+                }
+            }
+        }
+    }
+    let (summed_min, summed_max) = apply_conversion_and_gain_matrix(&base_min, &base_max, &conv);
+
+    // 7. Enemy Resists + Minion Penetration + Enemy Taken + Non-Inheriting INC/MORE
+    let fixup_mult = f64_max(0.0, 1.0 + mc.hidden_damage_fixup);
+    let mut enemy_eff_mult = [1.0f64; 5];
+    let mut hit_min = [0.0f64; 5];
+    let mut hit_max = [0.0f64; 5];
+    let mut hit_avg = [0.0f64; 5];
+    let mut crit_avg = [0.0f64; 5];
+    let mut total_hit_avg = 0.0;
+    let mut total_crit_avg = 0.0;
+
+    for dt in DamageType::ALL {
+        let i = dt as usize;
+        let is_ele = dt.is_elemental();
+        let deal_no = (ex.deal_no_type[i] != STAT_UNSET && msv.flag(ex.deal_no_type[i]))
+            || (ex.minion_deal_no_type[i] != STAT_UNSET && mpv.flag(ex.minion_deal_no_type[i]));
+
+        let e_res = match raw.enemy_resist_override {
+            Some(ov) => ov[i],
+            None => {
+                let ele_r = if is_ele { ex.enemy_ele_resist } else { STAT_UNSET };
+                ev.sum_multi(ModType::Base, &[ex.enemy_resist[i], ele_r])
+            }
+        };
+        let pen = if i == 0 {
+            0.0
+        } else {
+            msv.sum_multi(
+                ModType::Base,
+                &[ex.enemy_pen[i], if is_ele { ex.ele_pen } else { STAT_UNSET }],
+            ) + mpv.sum_multi(
+                ModType::Base,
+                &[ex.minion_pen[i], if is_ele { ex.minion_ele_pen } else { STAT_UNSET }],
+            )
+        };
+        let eff_res = if i == 0 {
+            ev.sum(ModType::Base, s.phys_damage_reduction)
+        } else if e_res > 0.0 {
+            f64_max(e_res - pen, 0.0)
+        } else {
+            e_res
+        };
+        let t_inc = ehv.sum_multi(
+            ModType::Inc,
+            &[
+                ex.dmg_taken,
+                ex.hit_dmg_taken,
+                ex.dmg_taken_type[i],
+                if is_ele { ex.ele_dmg_taken } else { STAT_UNSET },
+            ],
+        );
+        let t_more = ehv.more_multi(&[
+            ex.dmg_taken,
+            ex.hit_dmg_taken,
+            ex.dmg_taken_type[i],
+            if is_ele { ex.ele_dmg_taken } else { STAT_UNSET },
+        ]);
+        let taken_mult = f64_max(0.0, 1.0 + t_inc * 0.01) * t_more;
+        enemy_eff_mult[i] = f64_max(0.0, (1.0 - eff_res * 0.01) * taken_mult);
+
+        let (l, r) = if deal_no || (summed_min[i] == 0.0 && summed_max[i] == 0.0) {
+            (0.0, 0.0)
+        } else {
+            let s_ids = damage_stats_for_types(s, dt);
+            let m_ids = [
+                ex.minion_damage,
+                ex.minion_damage_legacy,
+                ex.minion_type_damage[i],
+                if is_ele { ex.minion_ele_damage } else { STAT_UNSET },
+            ];
+            let inc = 1.0 + (mpv.sum_multi(ModType::Inc, &m_ids) + msv.sum_multi(ModType::Inc, &s_ids)) * 0.01;
+            let more = mpv.more_multi(&m_ids) * msv.more_multi(&s_ids) * fixup_mult;
+            let m = f64_max(0.0, inc) * more;
+            let m_min = (if ex.min_type_more[i] != STAT_UNSET { msv.more(ex.min_type_more[i]) } else { 1.0 })
+                * (if ex.minion_min_type_more[i] != STAT_UNSET { mpv.more(ex.minion_min_type_more[i]) } else { 1.0 });
+            let m_max = (if ex.max_type_more[i] != STAT_UNSET { msv.more(ex.max_type_more[i]) } else { 1.0 })
+                * (if ex.minion_max_type_more[i] != STAT_UNSET { mpv.more(ex.minion_max_type_more[i]) } else { 1.0 });
+            (pob_round(summed_min[i] * m * m_min), pob_round(summed_max[i] * m * m_max))
+        };
+        hit_min[i] = l;
+        hit_max[i] = r;
+        let raw_avg = 0.5 * (l + r);
+        let (avg, c_avg) = if i == 0 && raw.enemy_armour != 0.0 && raw_avg > 0.0 {
+            let hit_res = enemy_phys_hit_reduction(raw_avg, raw.enemy_armour, eff_res);
+            let crit_raw = raw_avg * crit_multiplier;
+            let crit_res = enemy_phys_hit_reduction(crit_raw, raw.enemy_armour, eff_res);
+            (
+                raw_avg * f64_max(0.0, 1.0 - hit_res * 0.01) * taken_mult,
+                crit_raw * f64_max(0.0, 1.0 - crit_res * 0.01) * taken_mult,
+            )
+        } else {
+            let a = raw_avg * enemy_eff_mult[i];
+            (a, a * crit_multiplier)
+        };
+        hit_avg[i] = avg;
+        crit_avg[i] = c_avg;
+        total_hit_avg += avg;
+        total_crit_avg += c_avg;
+    }
+
+    let cc_frac = crit_chance * 0.01;
+    let average_hit = total_hit_avg * (1.0 - cc_frac) + total_crit_avg * cc_frac;
+    let average_damage = average_hit * (hit_chance * 0.01);
+    let dps_mult = if mc.dps_multiplier > 0.0 {
+        mc.dps_multiplier
+    } else if sk.dps_multiplier > 0.0 {
+        sk.dps_multiplier
+    } else {
+        1.0
+    };
+    let per_minion_dps = average_damage * speed * dps_mult;
+    let total_dps = per_minion_dps * (active_count as f64);
+
+    // 8. Minion Ailments (Ignite / Bleed / Poison across `active_count` minions)
+    let ailment_mag = f64_max(
+        0.0,
+        (1.0 + (mpv.sum(ModType::Inc, ex.minion_ailment_magnitude)
+            + msv.sum(ModType::Inc, ex.ailment_magnitude)) * 0.01)
+            * mpv.more(ex.minion_ailment_magnitude)
+            * msv.more(ex.ailment_magnitude),
+    );
+    let calc_m_ailment = |m_ch_stat: u16,
+                          s_ch_stat: u16,
+                          pct_base: f64,
+                          dur_base: f64,
+                          src_min: f64,
+                          src_max: f64,
+                          max_stacks: f64,
+                          dot_dt_idx: usize|
+     -> (f64, f64, f64) {
+        if src_max <= 0.0 {
+            return (0.0, dur_base, 0.0);
+        }
+        let ch_b = mpv.sum(ModType::Base, m_ch_stat)
+            + msv.sum_multi(ModType::Base, &[s_ch_stat, ex.ailment_chance]);
+        let ch_m = f64_max(
+            0.0,
+            (1.0 + (mpv.sum(ModType::Inc, m_ch_stat) + msv.sum(ModType::Inc, s_ch_stat)) * 0.01)
+                * mpv.more(m_ch_stat)
+                * msv.more(s_ch_stat),
+        );
+        let chance_pct = f64_clamp(ch_b * ch_m, 0.0, 100.0);
+        if chance_pct <= 0.0 {
+            return (0.0, dur_base, 0.0);
+        }
+        let stacks = (hit_chance * 0.01) * (chance_pct * 0.01) * speed * dur_base * (active_count as f64);
+        let active_stacks = f64_min(stacks, max_stacks);
+        let dmg_avg = 0.5 * (src_min + src_max) * (1.0 - cc_frac + cc_frac * crit_multiplier);
+        let e_res = match raw.enemy_resist_override {
+            Some(ov) => ov[dot_dt_idx],
+            None => {
+                let is_dot_ele = dot_dt_idx == 1 || dot_dt_idx == 2 || dot_dt_idx == 3;
+                let ele_r = if is_dot_ele { ex.enemy_ele_resist } else { STAT_UNSET };
+                ev.sum_multi(ModType::Base, &[ex.enemy_resist[dot_dt_idx], ele_r])
+            }
+        };
+        let eff_m = f64_max(0.0, 1.0 - f64_clamp(e_res, -200.0, 90.0) * 0.01);
+        let dps = f64_min(dmg_avg * pct_base * ailment_mag * active_stacks * eff_m, DOT_DPS_CAP);
+        (chance_pct, dur_base, dps)
+    };
+    let fire_i = DamageType::Fire as usize;
+    let phys_i = DamageType::Physical as usize;
+    let chaos_i = DamageType::Chaos as usize;
+    let (ig_ch, ig_dur, ig_dps) = calc_m_ailment(
+        ex.minion_ignite_chance,
+        ex.ignite_chance,
+        IGNITE_PERCENT_BASE,
+        IGNITE_DURATION_BASE,
+        hit_min[fire_i],
+        hit_max[fire_i],
+        1.0,
+        fire_i,
+    );
+    let (bl_ch, bl_dur, bl_dps) = calc_m_ailment(
+        ex.minion_bleed_chance,
+        ex.bleed_chance,
+        BLEED_PERCENT_BASE,
+        BLEED_DURATION_BASE,
+        hit_min[phys_i],
+        hit_max[phys_i],
+        1.0,
+        phys_i,
+    );
+    let poison_max_stacks = if ex.poison_can_stack != STAT_UNSET && msv.flag(ex.poison_can_stack) {
+        (1.0 + msv.sum(ModType::Base, ex.poison_stacks)) * msv.more(ex.poison_stacks)
+    } else {
+        1.0
+    };
+    let (po_ch, po_dur, po_dps) = calc_m_ailment(
+        ex.minion_poison_chance,
+        ex.poison_chance,
+        POISON_PERCENT_BASE,
+        POISON_DURATION_BASE,
+        hit_min[phys_i] + hit_min[chaos_i],
+        hit_max[phys_i] + hit_max[chaos_i],
+        poison_max_stacks,
+        chaos_i,
+    );
+    let total_dot_dps = f64_min(ig_dps + bl_dps + po_dps, DOT_DPS_CAP);
+    let cull_mult = if sk.cull_multiplier > 1.0 { sk.cull_multiplier } else { 1.0 };
+    let combined_dps = (total_dps + total_dot_dps) * cull_mult;
+
+    // 9. Summon skill mana cost on player
+    let mana_cost = if sk.mana_cost_base > 0.0 || s.mana_cost != STAT_UNSET {
+        let base_c = sk.mana_cost_base + sv.sum(ModType::Base, s.mana_cost);
+        f64_max(0.0, pob_round(base_c * calc_mod(&sv, &[s.mana_cost])))
+    } else {
+        0.0
+    };
+
+    OffenceOutputs {
+        base_min,
+        base_max,
+        summed_min,
+        summed_max,
+        hit_min,
+        hit_max,
+        hit_avg,
+        crit_avg,
+        enemy_eff_mult,
+        accuracy,
+        accuracy_hit_chance,
+        hit_chance,
+        pre_effective_crit_chance: pre_crit,
+        crit_chance,
+        crit_multiplier,
+        action_speed_mod,
+        speed,
+        hit_speed: speed,
+        hit_time: if speed > 0.0 { 1.0 / speed } else { 0.0 },
+        channel_time: 0.0,
+        channel_speed: 0.0,
+        firing_rate: 0.0,
+        effective_reload_time: 0.0,
+        cooldown: CooldownResult::default(),
+        average_hit,
+        average_damage,
+        total_dps,
+        ailments: AilmentOutputs {
+            ignite_chance_pct: ig_ch,
+            ignite_duration: ig_dur,
+            ignite_dps: ig_dps,
+            bleed_chance_pct: bl_ch,
+            bleed_duration: bl_dur,
+            bleed_dps: bl_dps,
+            poison_chance_pct: po_ch,
+            poison_duration: po_dur,
+            poison_dps: po_dps,
+            poison_max_stacks,
+            total_dot_dps,
+        },
+        combined_dps,
+        mana_cost,
+        minion_per_dps: per_minion_dps,
+        minion_active_count: active_count,
+        minion_life,
+        minion_total_dps: combined_dps,
     }
 }
 
@@ -463,8 +1077,17 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
     };
     let never_crit = ex.never_crit != STAT_UNSET && sv.flag(ex.never_crit);
 
-    // Minion skill player-offence short-circuit (`CalcOffence.lua`: player has 0 DPS on minion summons)
+    // Minion skill offence dispatch:
+    // - When `sk.minion` is resolved (base stats + active count from PatchData/snapshot),
+    //   compute full minion offence (`per_minion_dps * active_count` + ailments + life)!
+    // - When unresolved (exotic/unknown spectre with zero base data), keep player 0-DPS short-circuit
+    //   so `ORACLE_MINION_OFFENCE` remains tripped.
     if sk.flags.is_minion {
+        if let Some(mc) = sk.minion.as_ref() {
+            if mc.resolved {
+                return compute_minion_offence(env, mc, dex_val);
+            }
+        }
         let mana_cost = if sk.mana_cost_base > 0.0 || s.mana_cost != STAT_UNSET {
             let base_c = sk.mana_cost_base + sv.sum(ModType::Base, s.mana_cost);
             f64_max(0.0, pob_round(base_c * calc_mod(&sv, &[s.mana_cost])))
@@ -633,7 +1256,7 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
     // Handles: Shield Attack (OffHand only), Dual-Wield (MainHand + OffHand combine), and single-hand!
     let (mh_base_min, mh_base_max) = resolve_base_damage(sk, &sv, s);
     let mh_any = mh_base_min.iter().chain(mh_base_max.iter()).any(|&v| v > 0.0);
-    let use_oh_only = sk.flags.shield_attack
+    let use_oh_only = (sk.flags.shield_attack && sk.has_offhand_base)
         || (!sk.flags.weapon1_attack && sk.flags.weapon2_attack && sk.has_offhand_base)
         || (!mh_any && sk.has_offhand_base);
     let use_both = !use_oh_only && sk.flags.both_weapon_attack && sk.has_offhand_base;
@@ -641,6 +1264,8 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
     let conv = build_conversion_table(&sv, s, sk.pre_built_conversion.as_ref());
 
     let mut enemy_eff_mult = [1.0f64; 5];
+    let mut enemy_taken_mult = [1.0f64; 5];
+    let mut phys_flat_pdr = 0.0;
     let mut deal_no = [false; 5];
     for dt in DamageType::ALL {
         let i = dt as usize;
@@ -674,7 +1299,9 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
         // PoE2 `calcPenResist` & `CalcOffence.lua:5044`: apply enemy `PhysicalDamageReduction` (e.g. Crushed -15%) for Phys,
         // and clamp enemy resistance penetration at `min_pen` (default 0%) for elemental/chaos.
         let eff_res = if i == 0 {
-            ev.sum(ModType::Base, s.phys_damage_reduction)
+            let p = ev.sum(ModType::Base, s.phys_damage_reduction);
+            phys_flat_pdr = p;
+            p
         } else if e_res > min_pen {
             f64_max(e_res - pen, min_pen)
         } else {
@@ -695,7 +1322,9 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
             ex.dmg_taken_type[i],
             if is_ele { ex.ele_dmg_taken } else { STAT_UNSET },
         ]);
-        enemy_eff_mult[i] = f64_max(0.0, (1.0 - eff_res * 0.01) * f64_max(0.0, 1.0 + t_inc * 0.01) * t_more);
+        let tm = f64_max(0.0, 1.0 + t_inc * 0.01) * t_more;
+        enemy_taken_mult[i] = tm;
+        enemy_eff_mult[i] = f64_max(0.0, (1.0 - eff_res * 0.01) * tm);
     }
 
     let eval_hand = |bmin: &[f64; 5], bmax: &[f64; 5]| -> ([f64; 5], [f64; 5], [f64; 5], [f64; 5], [f64; 5], [f64; 5], f64, f64) {
@@ -731,8 +1360,19 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
             };
             hmin[i] = l;
             hmax[i] = r;
-            let avg = 0.5 * (l + r) * enemy_eff_mult[i];
-            let c_avg = avg * crit_multiplier;
+            let raw_avg = 0.5 * (l + r);
+            let (avg, c_avg) = if i == 0 && raw.enemy_armour != 0.0 && raw_avg > 0.0 {
+                let hit_res = enemy_phys_hit_reduction(raw_avg, raw.enemy_armour, phys_flat_pdr);
+                let crit_raw = raw_avg * crit_multiplier;
+                let crit_res = enemy_phys_hit_reduction(crit_raw, raw.enemy_armour, phys_flat_pdr);
+                (
+                    raw_avg * f64_max(0.0, 1.0 - hit_res * 0.01) * enemy_taken_mult[0],
+                    crit_raw * f64_max(0.0, 1.0 - crit_res * 0.01) * enemy_taken_mult[0],
+                )
+            } else {
+                let a = raw_avg * enemy_eff_mult[i];
+                (a, a * crit_multiplier)
+            };
             havg[i] = avg;
             cavg[i] = c_avg;
             th_avg += avg;
@@ -1178,5 +1818,9 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
         },
         combined_dps,
         mana_cost,
+        minion_per_dps: 0.0,
+        minion_active_count: 0,
+        minion_life: 0.0,
+        minion_total_dps: 0.0,
     }
 }

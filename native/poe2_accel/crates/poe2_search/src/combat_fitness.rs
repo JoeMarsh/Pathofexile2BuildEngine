@@ -11,6 +11,7 @@ use poe2_sim::{
 
 use crate::f64_log10;
 use crate::types::{EvalStats, Playstyle, SimMetrics};
+use crate::verified_rules::{apply_verified_rules, VerifiedRulesConfig};
 
 /// Trait allowing the native host or GPU megabatch backend (e.g., RTX 5070 Ti FP32+Philox)
 /// to score flat candidate batches without adding CUDA or `std` dependencies to `poe2_search`.
@@ -33,6 +34,7 @@ pub struct CpuSimScoreProvider<'a> {
     pub base_boss: &'a BossTrialParams,
     pub base_map: &'a MapRunParams,
     pub map_packs: &'a [MapPlanPackC],
+    pub verified_rules: VerifiedRulesConfig,
 }
 
 impl<'a> GpuBatchScoreProvider for CpuSimScoreProvider<'a> {
@@ -47,8 +49,9 @@ impl<'a> GpuBatchScoreProvider for CpuSimScoreProvider<'a> {
     ) -> bool {
         let n = stats.len().min(out_sim.len());
         for i in 0..n {
+            let adj = apply_verified_rules(&stats[i], &self.verified_rules);
             let mut m = run_real_combat_sim(
-                &stats[i],
+                &adj,
                 self.base_boss,
                 self.base_map,
                 self.map_packs,
@@ -56,7 +59,7 @@ impl<'a> GpuBatchScoreProvider for CpuSimScoreProvider<'a> {
                 map_trials,
                 seed,
             );
-            m.sim_fitness = compute_real_combat_fitness(&stats[i], &m, playstyle);
+            m.sim_fitness = compute_real_combat_fitness(&adj, &m, playstyle);
             out_sim[i] = m;
         }
         true
@@ -711,6 +714,32 @@ pub fn eval_stats_to_map_params(stats: &EvalStats, base: &MapRunParams) -> MapRu
     }
 
     p
+}
+
+/// Execute real `poe2_sim` boss and map loops after applying registry-gated `VerifiedRulesConfig`.
+pub fn run_real_combat_sim_with_rules(
+    stats: &EvalStats,
+    rules: &VerifiedRulesConfig,
+    playstyle: Playstyle,
+    base_boss: &BossTrialParams,
+    base_map: &MapRunParams,
+    map_packs: &[MapPlanPackC],
+    boss_trials: i32,
+    map_trials: i32,
+    seed: i64,
+) -> (EvalStats, SimMetrics) {
+    let adj = apply_verified_rules(stats, rules);
+    let mut m = run_real_combat_sim(
+        &adj,
+        base_boss,
+        base_map,
+        map_packs,
+        boss_trials,
+        map_trials,
+        seed,
+    );
+    m.sim_fitness = compute_real_combat_fitness(&adj, &m, playstyle);
+    (adj, m)
 }
 
 /// Execute real `poe2_sim` boss and map loops using exact CPython 3.12 MT19937 per-index seeds.

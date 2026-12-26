@@ -24,17 +24,22 @@ pub type ModDbSnapshot = poe2_moddb::BuildSnapshot;
 
 pub use assembler::{
     fill_gpu_combat_params, AffixInstance, AssemblyScratch, BuildAssemblyRequest, BuildItemSpec,
-    EquipSlot, GpuBossProfile,
+    EquipSlot, ExtraSkillGroupReq, GpuBossProfile,
 };
 pub use format::{
     PatchAffix, PatchAttrOption, PatchBaseItem, PatchClass, PatchConstants, PatchDataError,
-    PatchDataInfo, PatchGem, PatchGemLevel, PatchPassiveNode, PatchRune, PatchUnique, RawModTag,
-    SkillLevelBonus, AFFIX_FLAG_LOCAL_ARMOUR, AFFIX_FLAG_LOCAL_WEAPON, AFFIX_FLAG_PREFIX,
-    AFFIX_FLAG_SUFFIX, AFFIX_FLAG_TWO_VALUE, FORMAT_VERSION, GEM_FLAG_AREA, GEM_FLAG_ATTACK,
-    GEM_FLAG_DOT, GEM_FLAG_HIT, GEM_FLAG_MELEE, GEM_FLAG_MINION, GEM_FLAG_PROJECTILE,
-    GEM_FLAG_SPELL, GEM_FLAG_SUPPORT, GEM_TAG_ALL, ITEM_FLAG_BOW, ITEM_FLAG_CROSSBOW,
+    PatchDataInfo, PatchGem, PatchGemLevel, PatchGemMinionInfo, PatchMinion, PatchMinionLevel,
+    PatchMinionTables, PatchPassiveNode, PatchRune, PatchUnique, RawModTag, SkillLevelBonus,
+    AFFIX_FLAG_LOCAL_ARMOUR, AFFIX_FLAG_LOCAL_WEAPON, AFFIX_FLAG_PREFIX, AFFIX_FLAG_SUFFIX,
+    AFFIX_FLAG_TWO_VALUE, FORMAT_VERSION, GEM_FLAG_AREA, GEM_FLAG_ATTACK, GEM_FLAG_DOT,
+    GEM_FLAG_HIT, GEM_FLAG_MELEE, GEM_FLAG_MINION, GEM_FLAG_PROJECTILE, GEM_FLAG_SPELL,
+    GEM_FLAG_SUPPORT, GEM_TAG_ALL, GMNI_FLAG_FAKE_HIT, GMNI_FLAG_GAS_CLOUD,
+    GMNI_FLAG_SPECTRE_OR_BEAST, GMNI_FLAG_USES_BOW_QUIVER, ITEM_FLAG_BOW, ITEM_FLAG_CROSSBOW,
     ITEM_FLAG_SHIELD, ITEM_FLAG_TWO_HANDED, ITEM_KIND_ARMOUR, ITEM_KIND_OTHER, ITEM_KIND_WEAPON,
-    MAGIC, NODE_FLAG_ASCENDANCY, NODE_FLAG_ATTRIBUTE, NODE_FLAG_DEFAULT_QUEST,
+    MAGIC, MINION_FLAG_AREA, MINION_FLAG_ATTACK, MINION_FLAG_BASE_DMG_IGNORES_AS,
+    MINION_FLAG_HAS_SKILL_LEVELS, MINION_FLAG_HOSTILE, MINION_FLAG_MELEE,
+    MINION_FLAG_MONSTER_DMG_TABLE, MINION_FLAG_PROJECTILE, MINION_FLAG_SPELL,
+    MINION_FLAG_UNIQUE_BOSS, NODE_FLAG_ASCENDANCY, NODE_FLAG_ATTRIBUTE, NODE_FLAG_DEFAULT_QUEST,
     NODE_FLAG_JEWEL_SOCKET, NODE_FLAG_KEYSTONE, NODE_FLAG_NOTABLE, RUNE_FLAG_LOCAL,
     RUNE_FLAG_SOUL_CORE,
 };
@@ -151,8 +156,76 @@ mod tests {
         let us_per_build = t0.elapsed().as_secs_f64() * 1e6 / (n_bench as f64);
         assert!(acc > 0.0);
         std::eprintln!(
-            "[poe2_patchdata] load={:.2}ms | assemble+calc={:.2} us/build (nodes={} gems={} uniq={} base={} rune={} affx={})",
-            load_ms, us_per_build, info.num_nodes, info.num_gems, info.num_uniques, info.num_bases, info.num_runes, info.num_affixes
+            "[poe2_patchdata] load={:.2}ms | assemble+calc={:.2} us/build (nodes={} gems={} uniq={} base={} rune={} affx={} minions={})",
+            load_ms, us_per_build, info.num_nodes, info.num_gems, info.num_uniques, info.num_bases, info.num_runes, info.num_affixes, info.num_minions
         );
+
+        // Verify resolved Minion Offence (Skeletal Frost Mage + Ravenous Swarm + Skeletal Arsonist)
+        // clears ORACLE_MINION_OFFENCE and computes positive DPS & minion life!
+        assert!(info.num_minions >= 500, "minions={}", info.num_minions);
+        let (fm_idx, _) = pd.find_gem("Skeletal Frost Mage").expect("find Skeletal Frost Mage");
+        let (rs_idx, _) = pd.find_gem("Ravenous Swarm").expect("find Ravenous Swarm");
+        let (ar_idx, _) = pd.find_gem("Skeletal Arsonist").expect("find Skeletal Arsonist");
+        let (tc_idx, _) = pd.find_gem("Tamed Companion").expect("find Tamed Companion");
+
+        let mut fm_req = BuildAssemblyRequest {
+            class_id: 2, // Witch
+            character_level: 95,
+            main_gem_idx: fm_idx,
+            main_gem_level: 20,
+            main_gem_quality: 20,
+            main_active_count: 10,
+            ..BuildAssemblyRequest::default()
+        };
+        let fm_out = pd.assemble_and_calc(&fm_req, &mut env, &mut scratch).expect("calc Frost Mage");
+        assert!(!fm_out.needs_oracle, "Frost Mage should clear oracle: reasons={}", fm_out.oracle_reasons);
+        assert_eq!(fm_out.minion_active_count, 10);
+        // 10 bare L20 Q20 Frost Mages vs Pinnacle 50% Cold Res = 165 * 1.20 * 0.8 * 1.11 * 0.50 * 10 = 879.12 DPS!
+        assert!(fm_out.total_dps > 800.0 && fm_out.total_dps < 960.0, "Frost Mage dps={}", fm_out.total_dps);
+        assert!(fm_out.minion_life > 500.0, "Frost Mage life={}", fm_out.minion_life);
+
+        // Exotic unresolved minion sentinel (u32::MAX - 1) MUST keep ORACLE_MINION_OFFENCE!
+        fm_req.main_minion_idx = u32::MAX - 1;
+        let exotic_out = pd.assemble_and_calc(&fm_req, &mut env, &mut scratch).expect("calc exotic");
+        assert!(exotic_out.needs_oracle);
+        assert_eq!(exotic_out.oracle_reasons, poe2_calcs::ORACLE_MINION_OFFENCE);
+
+        // Multi-group FullDPS (Tamed Companion + Ravenous Swarm + Skeletal Arsonist) clears ORACLE_MULTI_FULL_DPS!
+        let (beast_idx, _) = pd
+            .minions
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.uses_monster_dmg_table() && !m.is_unique_boss() && m.damage_mult > 0.0)
+            .map(|(i, m)| (i as u32, m))
+            .expect("find non-unique beast");
+        let multi_req = BuildAssemblyRequest {
+            class_id: 2,
+            character_level: 95,
+            main_gem_idx: tc_idx,
+            main_gem_level: 20,
+            main_gem_quality: 20,
+            main_minion_idx: beast_idx,
+            main_active_count: 1,
+            extra_full_dps_groups: alloc::vec![
+                ExtraSkillGroupReq {
+                    gem_idx: rs_idx,
+                    gem_level: 20,
+                    gem_quality: 20,
+                    active_count: 1,
+                    ..ExtraSkillGroupReq::default()
+                },
+                ExtraSkillGroupReq {
+                    gem_idx: ar_idx,
+                    gem_level: 20,
+                    gem_quality: 20,
+                    active_count: 5,
+                    ..ExtraSkillGroupReq::default()
+                },
+            ],
+            ..BuildAssemblyRequest::default()
+        };
+        let multi_out = pd.assemble_and_calc(&multi_req, &mut env, &mut scratch).expect("calc multi");
+        assert!(!multi_out.needs_oracle, "3-group minion FullDPS should clear oracle: reasons={}", multi_out.oracle_reasons);
+        assert!(multi_out.full_dps > multi_out.combined_dps, "full_dps={} > main={}", multi_out.full_dps, multi_out.combined_dps);
     }
 }

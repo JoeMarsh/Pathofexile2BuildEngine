@@ -26,14 +26,15 @@ pub mod link_beam;
 pub mod tree_search;
 pub mod types;
 pub mod unique_pairs;
+pub mod verified_rules;
 
 pub use affix_search::{
     co_optimize_affixes_with_tree, search_affixes_and_runes, AffixSearchResult, AffixSelection,
 };
 pub use combat_fitness::{
     compute_real_combat_fitness, default_boss_params, default_map_params,
-    eval_stats_to_boss_params, eval_stats_to_map_params, run_real_combat_sim, CpuSimScoreProvider,
-    GpuBatchScoreProvider,
+    eval_stats_to_boss_params, eval_stats_to_map_params, run_real_combat_sim,
+    run_real_combat_sim_with_rules, CpuSimScoreProvider, GpuBatchScoreProvider,
 };
 pub use coupled_beam::{
     run_coupled_beam, run_coupled_beam_with_provider, CoupledSearchSpace,
@@ -45,6 +46,17 @@ pub use types::{
     SimMetrics,
 };
 pub use unique_pairs::{sweep_unique_pairs, UniqueCombo, UniquePairResult};
+pub use verified_rules::{
+    apply_verified_rules, spark_boss_hit_multiplier, VerifiedRulesConfig, VerifiedSkillMeta,
+    ARCHETYPE_DOEDRE_TOADS, ARCHETYPE_ETHEREAL_KNIVES, ARCHETYPE_GENERIC,
+    ARCHETYPE_GREENTUSK_SPENDER, ARCHETYPE_OTHER_ATTACK, ARCHETYPE_SPARK,
+    DEFAULT_DOEDRE_TOADS_RATE, DEFAULT_DOOM_BLAST_RATE, DEFAULT_EK_DECAY_VOLLEY_SHARE,
+    DEFAULT_GREENTUSK_REFILL_PAUSE_S, PREREQ_DOEDRE_UNDOING, PREREQ_ENERGY_SECOND_DRIVER,
+    PREREQ_GREENTUSK_PARRY_SOURCE, PREREQ_GREENTUSK_SINGLE_CHARGE, PREREQ_HERALD_OF_CHAYULA,
+    PREREQ_IMMINENT_DOOM, PREREQ_NO_OTHER_CURSES, PREREQ_PERIODIC_DOT_MAIN, PREREQ_SPELL_CASCADE,
+    RULE_DOEDRE_TOADS, RULE_ENERGY_TRIGGERED_SPELL, RULE_GREENTUSK_PAIR_REFILL,
+    RULE_HERALD_CHAYULA_DECAY_EK, RULE_SPARK_REPEAT_HITS, SPARK_PINNACLE_ARENA_RADIUS_M,
+};
 
 /// Merge multiple `CandidateDelta` overlays cleanly without duplicating
 /// `skip_base_indices` / `skip_source_ids` and shifting all tag/var/ramp offsets.

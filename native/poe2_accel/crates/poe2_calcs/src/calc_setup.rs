@@ -241,6 +241,56 @@ pub struct ExtraStats {
     pub active_ballista_limit: u16,
     pub totems_summoned: u16,
     pub skill_attack_time: u16,
+    // Minion offence, limits, life & reservation stats
+    pub minion_damage: u16,
+    pub minion_damage_legacy: u16,
+    pub minion_type_damage: [u16; 5],
+    pub minion_ele_damage: u16,
+    pub minion_min_damage: [u16; 5],
+    pub minion_max_damage: [u16; 5],
+    pub minion_min_type_more: [u16; 5],
+    pub minion_max_type_more: [u16; 5],
+    pub minion_speed: u16,
+    pub minion_speed_legacy: u16,
+    pub minion_attack_speed: u16,
+    pub minion_cast_speed: u16,
+    pub minion_action_speed: u16,
+    pub minion_crit_chance: u16,
+    pub minion_crit_chance_legacy: u16,
+    pub minion_crit_multiplier: u16,
+    pub minion_crit_multiplier_legacy: u16,
+    pub minion_accuracy: u16,
+    pub minion_hit_chance: u16,
+    pub minion_accuracy_equals_accuracy: u16,
+    pub minion_life: u16,
+    pub minion_life_legacy: u16,
+    pub minion_pen: [u16; 5],
+    pub minion_ele_pen: u16,
+    pub minion_deal_no_type: [u16; 5],
+    pub minion_convert_to: [[u16; 5]; 5],
+    pub minion_skill_convert_to: [[u16; 5]; 5],
+    pub minion_gain_as: [[u16; 5]; 5],
+    pub minion_global_gain_as: [u16; 5],
+    pub minion_ele_gain_as: [u16; 5],
+    pub minion_non_chaos_gain_as: [u16; 5],
+    pub minion_ignite_chance: u16,
+    pub minion_bleed_chance: u16,
+    pub minion_poison_chance: u16,
+    pub minion_ailment_magnitude: u16,
+    pub active_minion_limit: u16,
+    pub active_skeleton_limit: u16,
+    pub active_raging_spirit_limit: u16,
+    pub active_zombie_limit: u16,
+    pub active_wolf_limit: u16,
+    pub active_living_lightning_limit: u16,
+    pub active_infernal_hound_limit: u16,
+    pub active_unearth_limit: u16,
+    pub ravenous_swarm_limit: u16,
+    pub unique_beast_limit: u16,
+    pub minion_reservation_eff: u16,
+    pub minion_spirit_res_eff: u16,
+    pub spirit_reservation_eff: u16,
+    pub reservation_eff: u16,
 }
 
 const RES_NAMES: [&str; 6] = ["Armour", "Evasion", "EnergyShield", "Ward", "Life", "Mana"];
@@ -285,6 +335,19 @@ impl ExtraStats {
         let mut min_type_more = [STAT_UNSET; 5];
         let mut max_type_more = [STAT_UNSET; 5];
         let mut enemy_resist = [STAT_UNSET; 5];
+        let mut minion_type_damage = [STAT_UNSET; 5];
+        let mut minion_min_damage = [STAT_UNSET; 5];
+        let mut minion_max_damage = [STAT_UNSET; 5];
+        let mut minion_min_type_more = [STAT_UNSET; 5];
+        let mut minion_max_type_more = [STAT_UNSET; 5];
+        let mut minion_pen = [STAT_UNSET; 5];
+        let mut minion_deal_no_type = [STAT_UNSET; 5];
+        let mut minion_convert_to = [[STAT_UNSET; 5]; 5];
+        let mut minion_skill_convert_to = [[STAT_UNSET; 5]; 5];
+        let mut minion_gain_as = [[STAT_UNSET; 5]; 5];
+        let mut minion_global_gain_as = [STAT_UNSET; 5];
+        let mut minion_ele_gain_as = [STAT_UNSET; 5];
+        let mut minion_non_chaos_gain_as = [STAT_UNSET; 5];
 
         for i in 0..5 {
             let dt = DMG_NAMES[i];
@@ -308,12 +371,40 @@ impl ExtraStats {
             min_type_more[i] = find_concat3(names, "Min", dt, "Damage");
             max_type_more[i] = find_concat3(names, "Max", dt, "Damage");
             enemy_resist[i] = find_concat2(names, dt, "Resist");
+            minion_type_damage[i] = find_concat3(names, "Minion:", dt, "Damage");
+            minion_min_damage[i] = find_concat3(names, "Minion:", dt, "Min");
+            minion_max_damage[i] = find_concat3(names, "Minion:", dt, "Max");
+            minion_min_type_more[i] = find_concat3(names, "Minion:Min", dt, "Damage");
+            minion_max_type_more[i] = find_concat3(names, "Minion:Max", dt, "Damage");
+            minion_pen[i] = find_concat3(names, "Minion:", dt, "Penetration");
+            minion_deal_no_type[i] = find_concat2(names, "Minion:DealNo", dt);
+            minion_global_gain_as[i] = find_concat2(names, "Minion:DamageGainAs", dt);
+            minion_ele_gain_as[i] = find_concat2(names, "Minion:ElementalDamageGainAs", dt);
+            minion_non_chaos_gain_as[i] = find_concat2(names, "Minion:NonChaosDamageGainAs", dt);
             for j in 0..5 {
+                let dst = DMG_NAMES[j];
                 if i != j {
-                    let dst = DMG_NAMES[j];
                     taken_as[i][j] = find_concat3(names, dt, "DamageTakenAs", dst);
                     hit_taken_as[i][j] = find_concat3(names, dt, "DamageFromHitsTakenAs", dst);
+                    let mut conv_name = String::with_capacity(32);
+                    conv_name.push_str("Minion:");
+                    conv_name.push_str(dt);
+                    conv_name.push_str("DamageConvertTo");
+                    conv_name.push_str(dst);
+                    minion_convert_to[i][j] = find_stat(names, &conv_name);
+                    let mut sconv_name = String::with_capacity(40);
+                    sconv_name.push_str("Minion:Skill");
+                    sconv_name.push_str(dt);
+                    sconv_name.push_str("DamageConvertTo");
+                    sconv_name.push_str(dst);
+                    minion_skill_convert_to[i][j] = find_stat(names, &sconv_name);
                 }
+                let mut gain_name = String::with_capacity(32);
+                gain_name.push_str("Minion:");
+                gain_name.push_str(dt);
+                gain_name.push_str("DamageGainAs");
+                gain_name.push_str(dst);
+                minion_gain_as[i][j] = find_stat(names, &gain_name);
             }
         }
 
@@ -493,6 +584,55 @@ impl ExtraStats {
             active_ballista_limit: find_stat(names, "ActiveBallistaLimit"),
             totems_summoned: find_stat(names, "TotemsSummoned"),
             skill_attack_time: find_stat(names, "SkillAttackTime"),
+            minion_damage: find_stat(names, "Minion:Damage"),
+            minion_damage_legacy: find_stat(names, "MinionDamage"),
+            minion_type_damage,
+            minion_ele_damage: find_stat(names, "Minion:ElementalDamage"),
+            minion_min_damage,
+            minion_max_damage,
+            minion_min_type_more,
+            minion_max_type_more,
+            minion_speed: find_stat(names, "Minion:Speed"),
+            minion_speed_legacy: find_stat(names, "MinionSpeed"),
+            minion_attack_speed: find_stat(names, "MinionAttackSpeed"),
+            minion_cast_speed: find_stat(names, "MinionCastSpeed"),
+            minion_action_speed: find_stat(names, "Minion:ActionSpeed"),
+            minion_crit_chance: find_stat(names, "Minion:CritChance"),
+            minion_crit_chance_legacy: find_stat(names, "MinionCritChance"),
+            minion_crit_multiplier: find_stat(names, "Minion:CritMultiplier"),
+            minion_crit_multiplier_legacy: find_stat(names, "MinionCritMultiplier"),
+            minion_accuracy: find_stat(names, "Minion:Accuracy"),
+            minion_hit_chance: find_stat(names, "Minion:HitChance"),
+            minion_accuracy_equals_accuracy: find_stat(names, "MinionAccuracyEqualsAccuracy"),
+            minion_life: find_stat(names, "Minion:Life"),
+            minion_life_legacy: find_stat(names, "MinionLife"),
+            minion_pen,
+            minion_ele_pen: find_stat(names, "Minion:ElementalPenetration"),
+            minion_deal_no_type,
+            minion_convert_to,
+            minion_skill_convert_to,
+            minion_gain_as,
+            minion_global_gain_as,
+            minion_ele_gain_as,
+            minion_non_chaos_gain_as,
+            minion_ignite_chance: find_stat(names, "Minion:IgniteChance"),
+            minion_bleed_chance: find_stat(names, "Minion:BleedChance"),
+            minion_poison_chance: find_stat(names, "Minion:PoisonChance"),
+            minion_ailment_magnitude: find_stat(names, "Minion:AilmentMagnitude"),
+            active_minion_limit: find_stat(names, "ActiveMinionLimit"),
+            active_skeleton_limit: find_stat(names, "ActiveSkeletonLimit"),
+            active_raging_spirit_limit: find_stat(names, "ActiveRagingSpiritLimit"),
+            active_zombie_limit: find_stat(names, "ActiveZombieLimit"),
+            active_wolf_limit: find_stat(names, "ActiveWolfLimit"),
+            active_living_lightning_limit: find_stat(names, "ActiveLivingLightningLimit"),
+            active_infernal_hound_limit: find_stat(names, "ActiveInfernalHoundLimit"),
+            active_unearth_limit: find_stat(names, "ActiveUnearthBoneConstructLimit"),
+            ravenous_swarm_limit: find_stat(names, "RavenousSwarmLimit"),
+            unique_beast_limit: find_stat(names, "UniqueBeastLimit"),
+            minion_reservation_eff: find_stat(names, "MinionReservationEfficiency"),
+            minion_spirit_res_eff: find_stat(names, "Minion:SpiritReservationEfficiency"),
+            spirit_reservation_eff: find_stat(names, "SpiritReservationEfficiency"),
+            reservation_eff: find_stat(names, "ReservationEfficiency"),
         }
     }
 }
@@ -576,6 +716,7 @@ pub struct RawEnvInputs {
     pub enemy_level: f64,
     pub enemy_accuracy: f64,
     pub enemy_evasion: f64,
+    pub enemy_armour: f64,
     pub enemy_block_chance: f64,
     pub enemy_ailment_threshold: f64,
     pub enemy_damage: [f64; 5],
@@ -627,6 +768,7 @@ impl Default for RawEnvInputs {
             enemy_level: 82.0,
             enemy_accuracy: 100.0,
             enemy_evasion: 0.0,
+            enemy_armour: 0.0,
             enemy_block_chance: 0.0,
             enemy_ailment_threshold: 0.0,
             enemy_damage: [100.0, 0.0, 0.0, 0.0, 0.0],
@@ -711,6 +853,7 @@ impl RawEnvInputs {
             enemy_level: sm.enemy_level,
             enemy_accuracy: sm.enemy_accuracy,
             enemy_evasion: sm.enemy_evasion,
+            enemy_armour: 0.0,
             enemy_block_chance: sm.enemy_block_chance,
             enemy_ailment_threshold: 0.0,
             enemy_damage: b.enemy_damage,
@@ -768,12 +911,44 @@ pub struct SpiritState {
     pub unreserved: f64,
 }
 
+/// Additional active skill group included in multi-group `FullDPS`.
+#[derive(Clone, Debug)]
+pub struct ExtraFullDpsGroup {
+    pub skill: ActiveSkillConfig,
+    pub skill_db: ModDB,
+    pub minion_db: ModDB,
+    pub active_count: u32,
+    /// Optional per-group skill type bit-vec to swap into `ctx.skill_types` during evaluation.
+    pub skill_types: Vec<bool>,
+    /// True if this group hits an unmodeled exotic mechanic requiring PoB2 oracle fallback.
+    pub unsupported_exotic: bool,
+}
+
+impl Default for ExtraFullDpsGroup {
+    fn default() -> Self {
+        Self {
+            skill: ActiveSkillConfig::default(),
+            skill_db: ModDB::default(),
+            minion_db: ModDB::default(),
+            active_count: 1,
+            skill_types: Vec::new(),
+            unsupported_exotic: false,
+        }
+    }
+}
+
 /// Reusable zero-GC calculation environment (mirrors `env` from `CalcSetup.lua`).
 #[derive(Clone, Debug)]
 pub struct CalcEnv {
     pub player_db: ModDB,
     pub skill_db: ModDB,
     pub enemy_db: ModDB,
+    /// Innate minion skill / actor ModDB for the active minion skill (isolated from player non-minion mods).
+    pub minion_db: ModDB,
+    /// Additional `includeInFullDPS` skill groups for multi-group `FullDPS` evaluation.
+    pub extra_full_dps_groups: Vec<ExtraFullDpsGroup>,
+    /// Last computed unreserved Spirit (set in `perform` before `compute_offence` for reserving minion count).
+    pub last_unreserved_spirit: f64,
     /// Scratch `EvalContext` updated in-place during `perform` (attributes, pools, conditions).
     pub ctx: EvalContext,
     /// Pre-swapped `EvalContext` for `enemy_db` queries (so `Condition` / `Multiplier` read `enemy_*`).
@@ -829,6 +1004,9 @@ impl CalcEnv {
             player_db,
             skill_db,
             enemy_db,
+            minion_db: ModDB::default(),
+            extra_full_dps_groups: Vec::new(),
+            last_unreserved_spirit: 0.0,
             ctx: out_ctx,
             enemy_ctx,
             stats,
@@ -926,6 +1104,7 @@ impl CalcEnv {
             skill_damage_base_added_max: [0.0; 5],
             energy_per_cast_time_ms: 0.0,
             trigger_max_energy: 0.0,
+            minion: None,
         };
         let raw = RawEnvInputs::from_snapshot_raw(snap, source_names, overrides);
         let mut ctx = snap.ctx.clone();
@@ -953,6 +1132,9 @@ impl CalcEnv {
             player_db: snap.player_db.clone(),
             skill_db: snap.skill_db.clone(),
             enemy_db: snap.enemy_db.clone(),
+            minion_db: ModDB::default(),
+            extra_full_dps_groups: Vec::new(),
+            last_unreserved_spirit: 0.0,
             ctx,
             enemy_ctx,
             stats: snap.stats.clone(),
@@ -1035,6 +1217,27 @@ impl CalcEnv {
             .with_flags(mod_flags, kw_flags)
             .with_extra_layer(&self.skill_db)
             .with_overlay(&[], &[], &[], &[], &[], &self.raw.skip_player_source_ids)
+    }
+
+    /// Minion-specific `Minion:*` / `Active*Limit` view (`skill_db` layered over `player_db`).
+    /// Used exclusively for `Minion:*`, `MinionDamage`, `MinionSpeed`, `ActiveMinionLimit`, etc.
+    #[inline(always)]
+    pub fn minion_player_view(&self, mod_flags: u64, kw_flags: u32) -> QueryView<'_> {
+        self.player_db
+            .query(&self.ctx)
+            .with_flags(mod_flags, kw_flags)
+            .with_extra_layer(&self.skill_db)
+            .with_overlay(&[], &[], &[], &[], &[], &self.raw.skip_player_source_ids)
+    }
+
+    /// Minion actor + linked support gems view (`skill_db` layered over `minion_db`,
+    /// intentionally EXCLUDING `player_db` so non-minion player mods never leak onto minions!).
+    #[inline(always)]
+    pub fn minion_skill_view(&self, mod_flags: u64, kw_flags: u32) -> QueryView<'_> {
+        self.minion_db
+            .query(&self.ctx)
+            .with_flags(mod_flags, kw_flags)
+            .with_extra_layer(&self.skill_db)
     }
 
     /// Check attribute requirements against computed `Str`/`Dex`/`Int`.

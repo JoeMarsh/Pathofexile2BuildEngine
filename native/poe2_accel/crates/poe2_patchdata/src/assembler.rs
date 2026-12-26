@@ -5,8 +5,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use poe2_calcs::{
-    run_full_calc, ActiveSkillConfig, CalcEnv, DamageCategory, FullCalcOutput, RawEnvInputs,
-    SkillFlags, SlotDefence, SlotDefenceMod,
+    run_full_calc, ActiveSkillConfig, CalcEnv, DamageCategory, ExtraFullDpsGroup, FullCalcOutput,
+    MinionConfig, RawEnvInputs, SkillFlags, SlotDefence, SlotDefenceMod,
 };
 use poe2_moddb::math_nostd::{f64_clamp, f64_floor, f64_max, f64_min, pob_round, pob_round2};
 use poe2_moddb::{
@@ -15,14 +15,15 @@ use poe2_moddb::{
 };
 
 use crate::format::{
-    PatchDataError, RawModTag, SkillLevelBonus, GEM_FLAG_AREA, GEM_FLAG_ATTACK, GEM_FLAG_BLEED,
-    GEM_FLAG_CHANNEL, GEM_FLAG_CROSSBOW, GEM_FLAG_DOT, GEM_FLAG_HIT, GEM_FLAG_IGNITE,
-    GEM_FLAG_MELEE, GEM_FLAG_MINION, GEM_FLAG_POISON, GEM_FLAG_PROJECTILE, GEM_FLAG_SHIELD_ATTACK,
-    GEM_FLAG_SPELL, GEM_FLAG_TOTEM, GEM_FLAG_TRAP, GEM_FLAG_TRIGGERED, GEM_FLAG_WARCRY,
-    GLVL_FLAG_CAST_TIME_OVERRIDES_ATK, GLVL_FLAG_CHANNEL_RELEASE, GLVL_FLAG_COMBINES_HITS_DW,
-    GLVL_FLAG_DOUBLE_HITS_DW, GLVL_FLAG_FIXED_ATK_SPEED, GLVL_FLAG_SHOW_AVERAGE, ITEM_FLAG_BOW,
-    ITEM_FLAG_CROSSBOW, ITEM_FLAG_SHIELD, ITEM_KIND_ARMOUR, ITEM_KIND_WEAPON,
-    RAW_TAG_SLOT_NAME,
+    PatchClass, PatchDataError, RawModTag, SkillLevelBonus, GEM_FLAG_AREA, GEM_FLAG_ATTACK,
+    GEM_FLAG_BLEED, GEM_FLAG_CHANNEL, GEM_FLAG_CROSSBOW, GEM_FLAG_DOT, GEM_FLAG_HIT,
+    GEM_FLAG_IGNITE, GEM_FLAG_MELEE, GEM_FLAG_MINION, GEM_FLAG_POISON, GEM_FLAG_PROJECTILE,
+    GEM_FLAG_SHIELD_ATTACK, GEM_FLAG_SPELL, GEM_FLAG_TOTEM, GEM_FLAG_TRAP, GEM_FLAG_TRIGGERED,
+    GEM_FLAG_WARCRY, GLVL_FLAG_CAST_TIME_OVERRIDES_ATK, GLVL_FLAG_CHANNEL_RELEASE,
+    GLVL_FLAG_COMBINES_HITS_DW, GLVL_FLAG_DOUBLE_HITS_DW, GLVL_FLAG_FIXED_ATK_SPEED,
+    GLVL_FLAG_SHOW_AVERAGE, GMNI_FLAG_FAKE_HIT, GMNI_FLAG_SPECTRE_OR_BEAST, ITEM_FLAG_BOW,
+    ITEM_FLAG_CROSSBOW, ITEM_FLAG_SHIELD, ITEM_KIND_ARMOUR, ITEM_KIND_WEAPON, MINION_FLAG_AREA,
+    MINION_FLAG_MELEE, MINION_FLAG_PROJECTILE, RAW_TAG_SLOT_NAME,
 };
 use crate::reader::PatchData;
 
@@ -117,6 +118,35 @@ pub struct BuildItemSpec {
     pub extra_slvl_bonuses: Vec<SkillLevelBonus>,
 }
 
+/// Additional `includeInFullDPS` active skill group in a multi-group `FullDPS` build.
+#[derive(Clone, Debug)]
+pub struct ExtraSkillGroupReq {
+    pub gem_idx: u32,
+    pub gem_level: u8,
+    pub gem_quality: u8,
+    pub support_gem_idxs: Vec<u32>,
+    /// Explicit minion index into `PatchData::minions` (`u32::MAX` = use gem default; `u32::MAX - 1` = unresolved exotic).
+    pub minion_idx: u32,
+    /// Explicit active skill/minion count (`0` = auto).
+    pub active_count: u32,
+    /// True if this group hits an unmodeled exotic mechanic requiring PoB2 oracle fallback.
+    pub unsupported_exotic: bool,
+}
+
+impl Default for ExtraSkillGroupReq {
+    fn default() -> Self {
+        Self {
+            gem_idx: 0,
+            gem_level: 20,
+            gem_quality: 20,
+            support_gem_idxs: Vec::new(),
+            minion_idx: u32::MAX,
+            active_count: 0,
+            unsupported_exotic: false,
+        }
+    }
+}
+
 /// Complete zero-Lua build assembly request.
 #[derive(Clone, Debug)]
 pub struct BuildAssemblyRequest {
@@ -129,6 +159,12 @@ pub struct BuildAssemblyRequest {
     pub main_gem_level: u8,
     pub main_gem_quality: u8,
     pub support_gem_idxs: Vec<u32>,
+    /// Optional explicit minion index (`u32::MAX` = use gem default; `u32::MAX - 1` = unresolved exotic spectre).
+    pub main_minion_idx: u32,
+    /// Optional explicit active skill / minion count (`0` = auto).
+    pub main_active_count: u32,
+    /// Additional `includeInFullDPS` skill groups (enables multi-group `FullDPS` when non-empty).
+    pub extra_full_dps_groups: Vec<ExtraSkillGroupReq>,
     pub enemy_level: u32,
     pub enemy_is_pinnacle: bool,
     pub resistance_penalty: f64,
@@ -150,6 +186,9 @@ impl Default for BuildAssemblyRequest {
             main_gem_level: 20,
             main_gem_quality: 20,
             support_gem_idxs: Vec::new(),
+            main_minion_idx: u32::MAX,
+            main_active_count: 0,
+            extra_full_dps_groups: Vec::new(),
             enemy_level: 82,
             enemy_is_pinnacle: true,
             resistance_penalty: -60.0,
@@ -215,6 +254,11 @@ pub struct AssemblyScratch {
     e_vlst: Vec<u32>,
     e_ramp: Vec<(f64, f64)>,
 
+    m_mods: Vec<Mod>,
+    m_tags: Vec<ModTag>,
+    m_vlst: Vec<u32>,
+    m_ramp: Vec<(f64, f64)>,
+
     counts: Vec<u32>,
     cursors: Vec<u32>,
     slvl_bonuses: Vec<SkillLevelBonus>,
@@ -236,6 +280,10 @@ impl AssemblyScratch {
             e_tags: Vec::with_capacity(32),
             e_vlst: Vec::with_capacity(8),
             e_ramp: Vec::with_capacity(8),
+            m_mods: Vec::with_capacity(64),
+            m_tags: Vec::with_capacity(32),
+            m_vlst: Vec::with_capacity(8),
+            m_ramp: Vec::with_capacity(8),
             counts: vec![0u32; num_stats],
             cursors: vec![0u32; num_stats],
             slvl_bonuses: Vec::with_capacity(16),
@@ -257,6 +305,10 @@ impl AssemblyScratch {
         self.e_tags.clear();
         self.e_vlst.clear();
         self.e_ramp.clear();
+        self.m_mods.clear();
+        self.m_tags.clear();
+        self.m_vlst.clear();
+        self.m_ramp.clear();
         self.slvl_bonuses.clear();
         self.item_tmp_mods.clear();
     }
@@ -884,6 +936,15 @@ impl PatchData {
                         if slot == EquipSlot::Weapon2 && ((u.flags & ITEM_FLAG_SHIELD) != 0 || a_blk > 0.0) {
                             has_shield = true;
                             shield_block_chance += a_blk;
+                            if a_arm > 0.0 && ls.shield_armour != STAT_UNSET {
+                                push_simple(&mut scratch.p_mods, ls.shield_armour, ModType::Base, a_arm);
+                            }
+                            if a_eva > 0.0 && ls.shield_evasion != STAT_UNSET {
+                                push_simple(&mut scratch.p_mods, ls.shield_evasion, ModType::Base, a_eva);
+                            }
+                            if a_es > 0.0 && ls.shield_es != STAT_UNSET {
+                                push_simple(&mut scratch.p_mods, ls.shield_es, ModType::Base, a_es);
+                            }
                         }
                         if slot.is_defence_slot() {
                             env.raw.slot_defences.push(SlotDefence {
@@ -1157,6 +1218,15 @@ impl PatchData {
                 if slot == EquipSlot::Weapon2 && ((base.flags & ITEM_FLAG_SHIELD) != 0 || a_blk > 0.0) {
                     has_shield = true;
                     shield_block_chance += a_blk;
+                    if a_arm > 0.0 && ls.shield_armour != STAT_UNSET {
+                        push_simple(&mut scratch.p_mods, ls.shield_armour, ModType::Base, a_arm);
+                    }
+                    if a_eva > 0.0 && ls.shield_evasion != STAT_UNSET {
+                        push_simple(&mut scratch.p_mods, ls.shield_evasion, ModType::Base, a_eva);
+                    }
+                    if a_es > 0.0 && ls.shield_es != STAT_UNSET {
+                        push_simple(&mut scratch.p_mods, ls.shield_es, ModType::Base, a_es);
+                    }
                 }
                 if slot.is_defence_slot() {
                     env.raw.slot_defences.push(SlotDefence {
@@ -1171,312 +1241,153 @@ impl PatchData {
             }
         }
 
-        // 4. Resolve Main Active Skill + `+X to Level of Skills` + Linked Supports!
-        let mut level_delta = 0i32;
-        for sb in &scratch.slvl_bonuses {
-            // Every bit in `sb.tag_mask` must be present in `main_gem.tag_bits`
-            if sb.tag_mask != 0 && (main_gem.tag_bits & sb.tag_mask) == sb.tag_mask {
-                level_delta += sb.delta as i32;
-            }
-        }
-        let max_lvl = main_gem.level_count.max(1) as i32;
-        let base_lvl = if req.main_gem_level == 0 {
-            20
-        } else {
-            req.main_gem_level as i32
-        };
-        let eff_level = (base_lvl + level_delta).clamp(1, max_lvl) as usize;
-        let glvl_idx = (main_gem.level_start as usize) + eff_level.saturating_sub(1);
-        let glvl = self
-            .gem_levels
-            .get(glvl_idx)
-            .ok_or(PatchDataError::InvalidIndex("gem_level", glvl_idx as u32))?;
-
-        // Emit active skill level mods + quality mods into `skill_db`
-        self.emit_mods(
-            self.mod_slice(glvl.mod_start, glvl.mod_len),
+        // 4 & 5. Resolve Main Active Skill (+ MinionConfig & innate minion_db!) via shared helper
+        let (mut main_skill_cfg, applied_supports) = self.assemble_skill_group_into(
+            req.main_gem_idx,
+            req.main_gem_level,
+            req.main_gem_quality,
+            &req.support_gem_idxs,
+            req.main_minion_idx,
+            req.main_active_count,
+            class,
+            &weapon1,
+            &weapon2,
+            &scratch.slvl_bonuses,
             &mut scratch.s_mods,
             &mut scratch.s_tags,
             &mut scratch.s_vlst,
             &mut scratch.s_ramp,
-            None,
-            1.0,
-        );
-        if req.main_gem_quality > 0 && main_gem.qual20_mod_len > 0 {
-            let q_scale = (req.main_gem_quality as f64) / 20.0;
-            self.emit_mods(
-                self.mod_slice(main_gem.qual20_mod_start, main_gem.qual20_mod_len),
-                &mut scratch.s_mods,
-                &mut scratch.s_tags,
-                &mut scratch.s_vlst,
-                &mut scratch.s_ramp,
-                None,
-                q_scale,
-            );
+            &mut scratch.m_mods,
+            &mut scratch.m_tags,
+            &mut scratch.m_vlst,
+            &mut scratch.m_ramp,
+        )?;
+        let is_attack = main_skill_cfg.flags.attack;
+        let is_dual_wielding = main_skill_cfg.flags.dual_wielding;
+        let mod_flags = main_skill_cfg.mod_flags;
+        let kw_flags = main_skill_cfg.kw_flags;
+        if !req.extra_full_dps_groups.is_empty() {
+            main_skill_cfg.flags.use_full_dps = true;
+            main_skill_cfg.full_dps_groups = 1 + req.extra_full_dps_groups.len() as u32;
         }
+        env.skill = main_skill_cfg;
 
-        // Emit linked support gem mods into `skill_db`
-        let mut applied_supports = 0u32;
-        for &sup_idx in &req.support_gem_idxs {
-            if let Some(sup) = self.gems.get(sup_idx as usize) {
-                if sup.level_count > 0 {
-                    if let Some(sgl) = self.gem_levels.get(sup.level_start as usize) {
-                        self.emit_mods(
-                            self.mod_slice(sgl.mod_start, sgl.mod_len),
-                            &mut scratch.s_mods,
-                            &mut scratch.s_tags,
-                            &mut scratch.s_vlst,
-                            &mut scratch.s_ramp,
-                            None,
-                            1.0,
-                        );
-                        applied_supports += 1;
+        // 5B. Assemble any additional `includeInFullDPS` groups for multi-group `FullDPS`
+        env.extra_full_dps_groups.clear();
+        if !req.extra_full_dps_groups.is_empty() {
+            let mut g_s_mods = Vec::new();
+            let mut g_s_tags = Vec::new();
+            let mut g_s_vlst = Vec::new();
+            let mut g_s_ramp = Vec::new();
+            let mut g_m_mods = Vec::new();
+            let mut g_m_tags = Vec::new();
+            let mut g_m_vlst = Vec::new();
+            let mut g_m_ramp = Vec::new();
+            for grp_req in &req.extra_full_dps_groups {
+                if grp_req.unsupported_exotic {
+                    env.extra_full_dps_groups.push(ExtraFullDpsGroup {
+                        unsupported_exotic: true,
+                        ..ExtraFullDpsGroup::default()
+                    });
+                    continue;
+                }
+                g_s_mods.clear();
+                g_s_tags.clear();
+                g_s_vlst.clear();
+                g_s_ramp.clear();
+                g_m_mods.clear();
+                g_m_tags.clear();
+                g_m_vlst.clear();
+                g_m_ramp.clear();
+                let (grp_skill, _) = self.assemble_skill_group_into(
+                    grp_req.gem_idx,
+                    grp_req.gem_level,
+                    grp_req.gem_quality,
+                    &grp_req.support_gem_idxs,
+                    grp_req.minion_idx,
+                    grp_req.active_count,
+                    class,
+                    &weapon1,
+                    &weapon2,
+                    &scratch.slvl_bonuses,
+                    &mut g_s_mods,
+                    &mut g_s_tags,
+                    &mut g_s_vlst,
+                    &mut g_s_ramp,
+                    &mut g_m_mods,
+                    &mut g_m_tags,
+                    &mut g_m_vlst,
+                    &mut g_m_ramp,
+                )?;
+                let mut grp_skill_db = ModDB::default();
+                rebuild_moddb_in_place(
+                    &mut grp_skill_db,
+                    num_stats,
+                    &g_s_mods,
+                    &g_s_tags,
+                    &g_s_vlst,
+                    &g_s_ramp,
+                    &mut scratch.counts,
+                    &mut scratch.cursors,
+                );
+                let mut grp_minion_db = ModDB::default();
+                if !g_m_mods.is_empty() {
+                    rebuild_moddb_in_place(
+                        &mut grp_minion_db,
+                        num_stats,
+                        &g_m_mods,
+                        &g_m_tags,
+                        &g_m_vlst,
+                        &g_m_ramp,
+                        &mut scratch.counts,
+                        &mut scratch.cursors,
+                    );
+                }
+                let mut grp_st_vec = Vec::new();
+                if let Some(gg) = self.gems.get(grp_req.gem_idx as usize) {
+                    let sts = gg.skill_type_start as usize;
+                    let ste = sts
+                        .saturating_add(gg.skill_type_len as usize)
+                        .min(self.skill_types.len());
+                    for &st in &self.skill_types[sts..ste] {
+                        let idx = st as usize;
+                        if idx >= grp_st_vec.len() {
+                            grp_st_vec.resize(idx + 1, false);
+                        }
+                        grp_st_vec[idx] = true;
                     }
                 }
+                env.extra_full_dps_groups.push(ExtraFullDpsGroup {
+                    skill: grp_skill,
+                    skill_db: grp_skill_db,
+                    minion_db: grp_minion_db,
+                    active_count: grp_req.active_count.max(1),
+                    skill_types: grp_st_vec,
+                    unsupported_exotic: false,
+                });
             }
         }
 
-        // 5. Build ActiveSkillConfig & merge Weapon ModFlags / KeywordFlags
-        let is_attack = (main_gem.flags & GEM_FLAG_ATTACK) != 0;
-        let is_spell = (main_gem.flags & GEM_FLAG_SPELL) != 0;
-        let is_melee = (main_gem.flags & GEM_FLAG_MELEE) != 0;
-        let is_proj = (main_gem.flags & GEM_FLAG_PROJECTILE) != 0;
-        let is_area = (main_gem.flags & GEM_FLAG_AREA) != 0;
-        let is_dot = (main_gem.flags & GEM_FLAG_DOT) != 0;
-        let is_hit = (main_gem.flags & GEM_FLAG_HIT) != 0;
-        let is_minion = (main_gem.flags & GEM_FLAG_MINION) != 0;
-        let is_totem = (main_gem.flags & GEM_FLAG_TOTEM) != 0;
-        let is_trap = (main_gem.flags & GEM_FLAG_TRAP) != 0;
-        let is_warcry = (main_gem.flags & GEM_FLAG_WARCRY) != 0;
-        let is_channel = (main_gem.flags & GEM_FLAG_CHANNEL) != 0;
-        let is_triggered = (main_gem.flags & GEM_FLAG_TRIGGERED) != 0;
-        let is_crossbow = (main_gem.flags & GEM_FLAG_CROSSBOW) != 0 || weapon1.is_crossbow;
-        let is_shield_attack = (main_gem.flags & GEM_FLAG_SHIELD_ATTACK) != 0;
-        let is_dual_wielding = weapon1.present && weapon2.present;
-
-        let mut mod_flags = main_gem.mod_flags;
-        let mut kw_flags = main_gem.kw_flags;
-        if is_attack {
-            if weapon1.present {
-                mod_flags |= weapon1.mod_flags;
-                if weapon1.is_bow {
-                    kw_flags |= KeywordFlag::Bow;
-                }
-            } else {
-                mod_flags |= ModFlag::Unarmed;
-            }
-            if is_melee && is_hit {
-                mod_flags |= ModFlag::MeleeHit;
-            }
-        }
-
-        let (src_min, src_max, has_src, base_crit, base_time, oh_min, oh_max, oh_crit, has_oh) =
-            if is_attack {
-                let w1_min = if weapon1.present {
-                    weapon1.dmg_min
-                } else {
-                    [class.unarmed_phys_min, 0.0, 0.0, 0.0, 0.0]
-                };
-                let w1_max = if weapon1.present {
-                    weapon1.dmg_max
-                } else {
-                    [class.unarmed_phys_max, 0.0, 0.0, 0.0, 0.0]
-                };
-                let w1_rate = if weapon1.present {
-                    weapon1.attack_rate
-                } else {
-                    class.unarmed_attack_rate
-                };
-                let w1_crit = if weapon1.present {
-                    weapon1.crit_chance
-                } else {
-                    class.unarmed_crit_chance
-                };
-                let bt = if w1_rate > 0.0 { 1.0 / w1_rate } else { 0.8 };
-                let (om, ox, oc, ho) = if is_dual_wielding {
-                    let bm = f64_max(0.01, glvl.base_multiplier as f64);
-                    (
-                        [
-                            weapon2.dmg_min[0] * bm,
-                            weapon2.dmg_min[1] * bm,
-                            weapon2.dmg_min[2] * bm,
-                            weapon2.dmg_min[3] * bm,
-                            weapon2.dmg_min[4] * bm,
-                        ],
-                        [
-                            weapon2.dmg_max[0] * bm,
-                            weapon2.dmg_max[1] * bm,
-                            weapon2.dmg_max[2] * bm,
-                            weapon2.dmg_max[3] * bm,
-                            weapon2.dmg_max[4] * bm,
-                        ],
-                        weapon2.crit_chance,
-                        true,
-                    )
-                } else {
-                    ([0.0; 5], [0.0; 5], 0.0, false)
-                };
-                (w1_min, w1_max, true, w1_crit, bt, om, ox, oc, ho)
-            } else {
-                let smin = [
-                    glvl.base_min[0] as f64,
-                    glvl.base_min[1] as f64,
-                    glvl.base_min[2] as f64,
-                    glvl.base_min[3] as f64,
-                    glvl.base_min[4] as f64,
-                ];
-                let smax = [
-                    glvl.base_max[0] as f64,
-                    glvl.base_max[1] as f64,
-                    glvl.base_max[2] as f64,
-                    glvl.base_max[3] as f64,
-                    glvl.base_max[4] as f64,
-                ];
-                let ct = if glvl.cast_time > 0.0 {
-                    glvl.cast_time as f64
-                } else if main_gem.cast_time > 0.0 {
-                    main_gem.cast_time as f64
-                } else {
-                    1.0
-                };
-                (
-                    smin,
-                    smax,
-                    false,
-                    glvl.crit_chance as f64,
-                    ct,
-                    [0.0; 5],
-                    [0.0; 5],
-                    0.0,
-                    false,
-                )
-            };
-
-        env.skill = ActiveSkillConfig {
-            main_socket_group: 1,
-            skill_name: String::from(self.str_by_id(main_gem.name_str_id)),
-            flags: SkillFlags {
-                attack: is_attack,
-                spell: is_spell,
-                melee: is_melee,
-                projectile: is_proj,
-                area: is_area,
-                dot: is_dot,
-                hit: is_hit,
-                self_cast: !is_triggered && !is_totem && !is_trap,
-                dual_wielding: is_dual_wielding,
-                both_weapon_attack: is_attack && is_dual_wielding,
-                warcry: is_warcry,
-                totem: is_totem,
-                trap: is_trap,
-                mine: false,
-                channel: is_channel,
-                triggered: is_triggered,
-                show_average: (glvl.extra_flags & GLVL_FLAG_SHOW_AVERAGE) != 0,
-                use_full_dps: false,
-                ignite: (main_gem.flags & GEM_FLAG_IGNITE) != 0,
-                bleed: (main_gem.flags & GEM_FLAG_BLEED) != 0,
-                poison: (main_gem.flags & GEM_FLAG_POISON) != 0,
-                cannot_be_evaded: false,
-                has_triggers_or_minions: is_minion || is_triggered,
-                unscalable_damage: false,
-                fake_hit: false,
-                gas_cloud_poison: false,
-                crossbow: is_crossbow,
-                shield_attack: is_shield_attack,
-                weapon1_attack: is_attack && (weapon1.present || !is_shield_attack),
-                weapon2_attack: is_attack && (is_dual_wielding || is_shield_attack),
-                channel_release: (glvl.extra_flags & GLVL_FLAG_CHANNEL_RELEASE) != 0,
-                combines_hits_when_dw: (glvl.extra_flags & GLVL_FLAG_COMBINES_HITS_DW) != 0,
-                double_hits_when_dw: (glvl.extra_flags & GLVL_FLAG_DOUBLE_HITS_DW) != 0,
-                attack_speed_cannot_be_modified: (glvl.extra_flags & GLVL_FLAG_FIXED_ATK_SPEED) != 0,
-                cast_time_overrides_attack_time: (glvl.extra_flags & GLVL_FLAG_CAST_TIME_OVERRIDES_ATK) != 0,
-                is_minion,
-            },
-            mod_flags,
-            kw_flags,
-            full_dps_groups: 0,
-            active_skill_count: 1,
-            base_min: [0.0; 5],
-            base_max: [0.0; 5],
-            offhand_base_min: oh_min,
-            offhand_base_max: oh_max,
-            has_offhand_base: has_oh,
-            source_min: src_min,
-            source_max: src_max,
-            has_source_damage: has_src,
-            base_multiplier: if glvl.base_multiplier > 0.0 {
-                glvl.base_multiplier as f64
-            } else {
-                1.0
-            },
-            damage_effectiveness: if glvl.damage_effectiveness > 0.0 {
-                glvl.damage_effectiveness as f64
-            } else {
-                1.0
-            },
-            base_crit,
-            offhand_base_crit: oh_crit,
-            crit_chance_cap: 100.0,
-            base_time,
-            action_speed_mod_override: None,
-            cooldown_base: glvl.cooldown as f64,
-            cooldown_override: 0.0,
-            stored_uses: glvl.stored_uses.max(1) as u32,
-            repeats: 1.0,
-            trap_batch_size: 1.0,
-            mana_cost_base: glvl.mana_cost as f64,
-            dps_multiplier: 1.0,
-            quantity_multiplier: 1.0,
-            cull_multiplier: 1.0,
-            reservation_dps_multiplier: 1.0,
-            max_stages: 0.0,
-            channel_time_multiplier: 0.0,
-            hit_time_multiplier: 0.0,
-            min_channel_time: glvl.min_channel_time as f64,
-            hit_time_override: glvl.hit_time_override as f64,
-            time_override: 0.0,
-            reload_time: if is_crossbow { weapon1.reload_time } else { 0.0 },
-            shots_per_reload: if is_crossbow { 1.0 } else { 0.0 },
-            additional_attack_time: glvl.additional_attack_time as f64,
-            attack_speed_multiplier: glvl.attack_speed_mult as f64,
-            attack_speed_final: 0.0,
-            skill_attack_time_more: 1.0,
-            skill_data_attack_time_ms: glvl.attack_time_ms as f64,
-            skill_data_cast_time: if glvl.cast_time > 0.0 {
-                glvl.cast_time as f64
-            } else {
-                1.0
-            },
-            shield_wall_limit: 0.0,
-            totem_limit: 0.0,
-            mh_attack_cond: self.ctx_ids.cond_mh_attack,
-            oh_attack_cond: self.ctx_ids.cond_oh_attack,
-            crit_strike_cond: None,
-            pre_built_conversion: None,
-            skill_damage_base_added_min: [0.0; 5],
-            skill_damage_base_added_max: [0.0; 5],
-            energy_per_cast_time_ms: 0.0,
-            trigger_max_energy: 0.0,
-        };
-
-        // 6. Populate RawEnvInputs (Pinnacle / standard enemy damage, accuracy, evasion, pen)
+        // 6. Populate RawEnvInputs (Pinnacle / standard enemy damage, accuracy, evasion, armour, pen)
         let elvl_idx = (enemy_level as usize).saturating_sub(1).min(99);
         let monster_dmg = c.monster_damage_table[elvl_idx];
         let monster_acc = c.monster_accuracy_table[elvl_idx];
         let monster_eva = c.monster_evasion_table[elvl_idx];
-        let (e_dmg, e_pen, e_eva) = if req.enemy_is_pinnacle {
+        let monster_arm = c.monster_armour_table[elvl_idx];
+        let (e_dmg, e_pen, e_eva, e_arm) = if req.enemy_is_pinnacle {
             let d = pob_round(monster_dmg * 1.5 * c.pinnacle_dps_mult);
             let cd = pob_round(d / 2.5);
             let ev = pob_round(monster_eva * (c.pinnacle_evasion_mean_pct * 0.01));
+            let ar = pob_round(monster_arm * (c.pinnacle_armour_mean_pct * 0.01));
             (
                 [d, d, d, d, cd],
                 [0.0, c.pinnacle_pen, c.pinnacle_pen, c.pinnacle_pen, 0.0],
                 ev,
+                ar,
             )
         } else {
             let d = pob_round(monster_dmg * 1.5 * c.std_boss_dps_mult);
-            ([d, d, d, d, pob_round(d / 2.5)], [0.0; 5], monster_eva)
+            ([d, d, d, d, pob_round(d / 2.5)], [0.0; 5], monster_eva, monster_arm)
         };
 
         env.raw.gear_armour = gear_armour;
@@ -1493,6 +1404,7 @@ impl PatchData {
         env.raw.enemy_level = enemy_level as f64;
         env.raw.enemy_accuracy = monster_acc;
         env.raw.enemy_evasion = e_eva;
+        env.raw.enemy_armour = e_arm;
         env.raw.enemy_block_chance = 0.0;
         env.raw.enemy_damage = e_dmg;
         env.raw.enemy_damage_mult = [1.0; 5];
@@ -1644,8 +1556,514 @@ impl PatchData {
             &mut scratch.counts,
             &mut scratch.cursors,
         );
+        rebuild_moddb_in_place(
+            &mut env.minion_db,
+            num_stats,
+            &scratch.m_mods,
+            &scratch.m_tags,
+            &scratch.m_vlst,
+            &scratch.m_ramp,
+            &mut scratch.counts,
+            &mut scratch.cursors,
+        );
 
         Ok(())
+    }
+
+    /// Assemble one active skill group (player skill or minion skill) into `ActiveSkillConfig`
+    /// plus `skill_db` / `minion_db` scratch buffers.
+    #[allow(clippy::too_many_arguments)]
+    fn assemble_skill_group_into(
+        &self,
+        gem_idx: u32,
+        gem_level: u8,
+        gem_quality: u8,
+        support_gem_idxs: &[u32],
+        explicit_minion_idx: u32,
+        explicit_active_count: u32,
+        class: &PatchClass,
+        weapon1: &ResolvedWeapon,
+        weapon2: &ResolvedWeapon,
+        item_slvl_bonuses: &[SkillLevelBonus],
+        s_mods: &mut Vec<Mod>,
+        s_tags: &mut Vec<ModTag>,
+        s_vlst: &mut Vec<u32>,
+        s_ramp: &mut Vec<(f64, f64)>,
+        m_mods: &mut Vec<Mod>,
+        m_tags: &mut Vec<ModTag>,
+        m_vlst: &mut Vec<u32>,
+        m_ramp: &mut Vec<(f64, f64)>,
+    ) -> Result<(ActiveSkillConfig, u32), PatchDataError> {
+        let gem = self
+            .gems
+            .get(gem_idx as usize)
+            .ok_or(PatchDataError::InvalidGem(gem_idx))?;
+        let gmni = self.gem_minion_info.get(gem_idx as usize).copied();
+
+        // 1. Apply `+X to Level of ... Skills` from items/tree AND linked supports (e.g., Minion Mastery!)
+        let mut level_delta = 0i32;
+        for sb in item_slvl_bonuses {
+            if sb.tag_mask != 0 && (gem.tag_bits & sb.tag_mask) == sb.tag_mask {
+                level_delta += sb.delta as i32;
+            }
+        }
+        for &sup_idx in support_gem_idxs {
+            if let Some(sg) = self.gem_minion_info.get(sup_idx as usize) {
+                for sb in self.slvl_slice(sg.slvl_start, sg.slvl_len) {
+                    if sb.tag_mask == 0 || (gem.tag_bits & sb.tag_mask) == sb.tag_mask {
+                        level_delta += sb.delta as i32;
+                    }
+                }
+            }
+        }
+
+        let max_lvl = gem.level_count.max(1) as i32;
+        let base_lvl = if gem_level == 0 { 20 } else { gem_level as i32 };
+        let eff_level = (base_lvl + level_delta).clamp(1, max_lvl) as usize;
+        let glvl_idx = (gem.level_start as usize) + eff_level.saturating_sub(1);
+        let glvl = self
+            .gem_levels
+            .get(glvl_idx)
+            .ok_or(PatchDataError::InvalidIndex("gem_level", glvl_idx as u32))?;
+
+        // Emit active skill level mods + quality mods into `s_mods`
+        self.emit_mods(
+            self.mod_slice(glvl.mod_start, glvl.mod_len),
+            s_mods,
+            s_tags,
+            s_vlst,
+            s_ramp,
+            None,
+            1.0,
+        );
+        if gem_quality > 0 && gem.qual20_mod_len > 0 {
+            let q_scale = (gem_quality as f64) / 20.0;
+            self.emit_mods(
+                self.mod_slice(gem.qual20_mod_start, gem.qual20_mod_len),
+                s_mods,
+                s_tags,
+                s_vlst,
+                s_ramp,
+                None,
+                q_scale,
+            );
+        }
+
+        // Emit linked support gem mods into `s_mods`
+        let mut applied_supports = 0u32;
+        for &sup_idx in support_gem_idxs {
+            if let Some(sup) = self.gems.get(sup_idx as usize) {
+                if sup.level_count > 0 {
+                    if let Some(sgl) = self.gem_levels.get(sup.level_start as usize) {
+                        self.emit_mods(
+                            self.mod_slice(sgl.mod_start, sgl.mod_len),
+                            s_mods,
+                            s_tags,
+                            s_vlst,
+                            s_ramp,
+                            None,
+                            1.0,
+                        );
+                        applied_supports += 1;
+                    }
+                }
+            }
+        }
+
+        let is_attack = (gem.flags & GEM_FLAG_ATTACK) != 0;
+        let is_spell = (gem.flags & GEM_FLAG_SPELL) != 0;
+        let is_melee = (gem.flags & GEM_FLAG_MELEE) != 0;
+        let is_proj = (gem.flags & GEM_FLAG_PROJECTILE) != 0;
+        let is_area = (gem.flags & GEM_FLAG_AREA) != 0;
+        let is_dot = (gem.flags & GEM_FLAG_DOT) != 0;
+        let is_hit = (gem.flags & GEM_FLAG_HIT) != 0;
+        let is_minion = (gem.flags & GEM_FLAG_MINION) != 0;
+        let is_totem = (gem.flags & GEM_FLAG_TOTEM) != 0;
+        let is_trap = (gem.flags & GEM_FLAG_TRAP) != 0;
+        let is_warcry = (gem.flags & GEM_FLAG_WARCRY) != 0;
+        let is_channel = (gem.flags & GEM_FLAG_CHANNEL) != 0;
+        let is_triggered = (gem.flags & GEM_FLAG_TRIGGERED) != 0;
+        let is_crossbow = (gem.flags & GEM_FLAG_CROSSBOW) != 0 || weapon1.is_crossbow;
+        let is_shield_attack = (gem.flags & GEM_FLAG_SHIELD_ATTACK) != 0;
+        let is_dual_wielding = weapon1.present && weapon2.present;
+
+        let mut mod_flags = gem.mod_flags;
+        let mut kw_flags = gem.kw_flags;
+        if is_attack {
+            if weapon1.present {
+                mod_flags |= weapon1.mod_flags;
+                if weapon1.is_bow {
+                    kw_flags |= KeywordFlag::Bow;
+                }
+            } else {
+                mod_flags |= ModFlag::Unarmed;
+            }
+            if is_melee && is_hit {
+                mod_flags |= ModFlag::MeleeHit;
+            }
+        }
+
+        // Resolve MinionConfig + innate minion_db when `is_minion`
+        let minion_cfg: Option<MinionConfig> = if is_minion {
+            // Sentinel `u32::MAX - 1` explicitly marks an unmodeled exotic spectre (keeps ORACLE_MINION_OFFENCE!)
+            let resolved_m_idx = if explicit_minion_idx == u32::MAX - 1 {
+                None
+            } else if explicit_minion_idx != u32::MAX {
+                Some(explicit_minion_idx)
+            } else {
+                gmni.and_then(|g| {
+                    if g.default_minion_idx != u32::MAX {
+                        Some(g.default_minion_idx)
+                    } else {
+                        None
+                    }
+                })
+            };
+            resolved_m_idx.and_then(|midx| {
+                let md = self.minions.get(midx as usize)?;
+                let mt = &self.minion_tables;
+                let lvl_clamped = eff_level.clamp(1, 40);
+                let m_level = (mt.minion_level_table[lvl_clamped - 1] as usize).clamp(1, 100);
+                let base_life = f64_floor(mt.monster_ally_life_table[m_level - 1] * (md.life_mult as f64));
+
+                // Emit innate minionData mods into `m_mods`
+                self.emit_mods(
+                    self.mod_slice(md.innate_mod_start, md.innate_mod_len),
+                    m_mods,
+                    m_tags,
+                    m_vlst,
+                    m_ramp,
+                    None,
+                    1.0,
+                );
+
+                // Resolve per-level minion skill row (MLVL) if present
+                let mlvl_row = if md.mlvl_count > 0 {
+                    let row_off = eff_level.saturating_sub(1).min(md.mlvl_count as usize - 1);
+                    self.minion_levels.get((md.mlvl_start as usize) + row_off)
+                } else {
+                    None
+                };
+                if let Some(mr) = mlvl_row {
+                    self.emit_mods(
+                        self.mod_slice(mr.mod_start, mr.mod_len),
+                        m_mods,
+                        m_tags,
+                        m_vlst,
+                        m_ramp,
+                        None,
+                        1.0,
+                    );
+                }
+
+                let is_spectre_or_beast = md.uses_monster_dmg_table()
+                    || gmni.is_some_and(|g| (g.extra_gem_flags & GMNI_FLAG_SPECTRE_OR_BEAST) != 0);
+
+                let (m_base_min, m_base_max, hidden_fixup, m_base_mult, m_base_crit, m_base_time) =
+                    if md.is_spell() {
+                        if let Some(mr) = mlvl_row {
+                            (
+                                [
+                                    mr.base_min[0] as f64,
+                                    mr.base_min[1] as f64,
+                                    mr.base_min[2] as f64,
+                                    mr.base_min[3] as f64,
+                                    mr.base_min[4] as f64,
+                                ],
+                                [
+                                    mr.base_max[0] as f64,
+                                    mr.base_max[1] as f64,
+                                    mr.base_max[2] as f64,
+                                    mr.base_max[3] as f64,
+                                    mr.base_max[4] as f64,
+                                ],
+                                0.0,
+                                if mr.base_multiplier > 0.0 { mr.base_multiplier as f64 } else { 1.0 },
+                                if mr.crit_chance > 0.0 { mr.crit_chance as f64 } else { md.crit_chance as f64 },
+                                if md.cast_time > 0.0 { md.cast_time as f64 } else { 1.0 },
+                            )
+                        } else {
+                            return None;
+                        }
+                    } else {
+                        let dmg_tbl = if is_spectre_or_beast {
+                            &self.constants.monster_damage_table
+                        } else {
+                            &mt.monster_ally_damage_table
+                        };
+                        let atk_t = if md.attack_time > 0.0 { md.attack_time as f64 } else { 1.5 };
+                        let mut dmg = f64_floor(dmg_tbl[m_level - 1]) * (md.damage_mult as f64);
+                        if !md.base_dmg_ignores_as() {
+                            dmg *= atk_t;
+                        }
+                        let spread = f64_clamp(md.damage_spread as f64, 0.0, 0.99);
+                        let pmin = f64_floor(dmg * (1.0 - spread));
+                        let pmax = f64_floor(dmg * (1.0 + spread));
+                        let fixup = if is_spectre_or_beast && self.constants.monster_damage_table[m_level - 1] > 0.0 {
+                            pob_round2(
+                                mt.monster_ally_damage_table[m_level - 1]
+                                    / self.constants.monster_damage_table[m_level - 1]
+                                    * mt.spectre_beast_damage_fixup,
+                            ) - 1.0
+                        } else {
+                            0.0
+                        };
+                        let bm = mlvl_row
+                            .map(|mr| if mr.base_multiplier > 0.0 { mr.base_multiplier as f64 } else { 1.0 })
+                            .unwrap_or_else(|| if md.base_multiplier > 0.0 { md.base_multiplier as f64 } else { 1.0 });
+                        let cc = mlvl_row
+                            .map(|mr| if mr.crit_chance > 0.0 { mr.crit_chance as f64 } else { md.crit_chance as f64 })
+                            .unwrap_or(md.crit_chance as f64);
+                        (
+                            [pmin, 0.0, 0.0, 0.0, 0.0],
+                            [pmax, 0.0, 0.0, 0.0, 0.0],
+                            fixup,
+                            bm,
+                            cc,
+                            atk_t,
+                        )
+                    };
+
+                let def_count = gmni.map_or(0, |g| g.default_active_count as u32);
+                let act_count = if explicit_active_count > 0 {
+                    explicit_active_count
+                } else {
+                    def_count
+                };
+                let limit_stat = gmni.map_or(STAT_UNSET, |g| g.limit_stat_id);
+                let spirit_cost = gmni.map_or(0.0, |g| g.spirit_reservation_flat as f64);
+
+                Some(MinionConfig {
+                    minion_name: String::from(self.str_by_id(md.name_str_id)),
+                    resolved: true,
+                    is_attack: md.is_attack(),
+                    is_spell: md.is_spell(),
+                    is_melee: (md.minion_flags & MINION_FLAG_MELEE) != 0,
+                    is_projectile: (md.minion_flags & MINION_FLAG_PROJECTILE) != 0,
+                    is_area: (md.minion_flags & MINION_FLAG_AREA) != 0,
+                    is_dot: false,
+                    is_hit: true,
+                    mod_flags: md.skill_mod_flags,
+                    kw_flags: md.skill_kw_flags,
+                    base_min: m_base_min,
+                    base_max: m_base_max,
+                    base_multiplier: m_base_mult,
+                    damage_effectiveness: if md.damage_effectiveness > 0.0 {
+                        md.damage_effectiveness as f64
+                    } else {
+                        1.0
+                    },
+                    base_crit: m_base_crit,
+                    base_crit_mult_bonus: mt.minion_base_crit_mult_bonus,
+                    base_time: m_base_time,
+                    attack_speed_final: md.attack_speed_final as f64,
+                    base_accuracy: 1000.0,
+                    cannot_be_evaded: true,
+                    base_life: f64_max(1.0, base_life),
+                    active_count: act_count,
+                    spirit_cost_per_minion: spirit_cost,
+                    limit_stat_id: limit_stat,
+                    count_from_limit: limit_stat != STAT_UNSET && act_count == 0,
+                    dps_multiplier: 1.0,
+                    hidden_damage_fixup: hidden_fixup,
+                    minion_level: m_level as u32,
+                })
+            })
+        } else {
+            None
+        };
+
+        let (src_min, src_max, has_src, base_crit, base_time, oh_min, oh_max, oh_crit, has_oh) =
+            if is_attack {
+                let w1_min = if weapon1.present {
+                    weapon1.dmg_min
+                } else {
+                    [class.unarmed_phys_min, 0.0, 0.0, 0.0, 0.0]
+                };
+                let w1_max = if weapon1.present {
+                    weapon1.dmg_max
+                } else {
+                    [class.unarmed_phys_max, 0.0, 0.0, 0.0, 0.0]
+                };
+                let w1_rate = if weapon1.present {
+                    weapon1.attack_rate
+                } else {
+                    class.unarmed_attack_rate
+                };
+                let w1_crit = if weapon1.present {
+                    weapon1.crit_chance
+                } else {
+                    class.unarmed_crit_chance
+                };
+                let bt = if w1_rate > 0.0 { 1.0 / w1_rate } else { 0.8 };
+                let (om, ox, oc, ho) = if is_dual_wielding {
+                    let bm = f64_max(0.01, glvl.base_multiplier as f64);
+                    (
+                        [
+                            weapon2.dmg_min[0] * bm,
+                            weapon2.dmg_min[1] * bm,
+                            weapon2.dmg_min[2] * bm,
+                            weapon2.dmg_min[3] * bm,
+                            weapon2.dmg_min[4] * bm,
+                        ],
+                        [
+                            weapon2.dmg_max[0] * bm,
+                            weapon2.dmg_max[1] * bm,
+                            weapon2.dmg_max[2] * bm,
+                            weapon2.dmg_max[3] * bm,
+                            weapon2.dmg_max[4] * bm,
+                        ],
+                        weapon2.crit_chance,
+                        true,
+                    )
+                } else {
+                    ([0.0; 5], [0.0; 5], 0.0, false)
+                };
+                (w1_min, w1_max, true, w1_crit, bt, om, ox, oc, ho)
+            } else {
+                let smin = [
+                    glvl.base_min[0] as f64,
+                    glvl.base_min[1] as f64,
+                    glvl.base_min[2] as f64,
+                    glvl.base_min[3] as f64,
+                    glvl.base_min[4] as f64,
+                ];
+                let smax = [
+                    glvl.base_max[0] as f64,
+                    glvl.base_max[1] as f64,
+                    glvl.base_max[2] as f64,
+                    glvl.base_max[3] as f64,
+                    glvl.base_max[4] as f64,
+                ];
+                let ct = if glvl.cast_time > 0.0 {
+                    glvl.cast_time as f64
+                } else if gem.cast_time > 0.0 {
+                    gem.cast_time as f64
+                } else {
+                    1.0
+                };
+                (
+                    smin,
+                    smax,
+                    false,
+                    glvl.crit_chance as f64,
+                    ct,
+                    [0.0; 5],
+                    [0.0; 5],
+                    0.0,
+                    false,
+                )
+            };
+
+        let cfg = ActiveSkillConfig {
+            main_socket_group: 1,
+            skill_name: String::from(self.str_by_id(gem.name_str_id)),
+            flags: SkillFlags {
+                attack: is_attack,
+                spell: is_spell,
+                melee: is_melee,
+                projectile: is_proj,
+                area: is_area,
+                dot: is_dot,
+                hit: is_hit,
+                self_cast: !is_triggered && !is_totem && !is_trap,
+                dual_wielding: is_dual_wielding,
+                both_weapon_attack: is_attack && is_dual_wielding,
+                warcry: is_warcry,
+                totem: is_totem,
+                trap: is_trap,
+                mine: false,
+                channel: is_channel,
+                triggered: is_triggered,
+                show_average: (glvl.extra_flags & GLVL_FLAG_SHOW_AVERAGE) != 0,
+                use_full_dps: false,
+                ignite: (gem.flags & GEM_FLAG_IGNITE) != 0,
+                bleed: (gem.flags & GEM_FLAG_BLEED) != 0,
+                poison: (gem.flags & GEM_FLAG_POISON) != 0,
+                cannot_be_evaded: false,
+                has_triggers_or_minions: is_minion || is_triggered,
+                unscalable_damage: false,
+                fake_hit: gmni.is_some_and(|g| (g.extra_gem_flags & GMNI_FLAG_FAKE_HIT) != 0),
+                gas_cloud_poison: false,
+                crossbow: is_crossbow,
+                shield_attack: is_shield_attack,
+                weapon1_attack: is_attack && (weapon1.present || !is_shield_attack),
+                weapon2_attack: is_attack && (is_dual_wielding || is_shield_attack),
+                channel_release: (glvl.extra_flags & GLVL_FLAG_CHANNEL_RELEASE) != 0,
+                combines_hits_when_dw: (glvl.extra_flags & GLVL_FLAG_COMBINES_HITS_DW) != 0,
+                double_hits_when_dw: (glvl.extra_flags & GLVL_FLAG_DOUBLE_HITS_DW) != 0,
+                attack_speed_cannot_be_modified: (glvl.extra_flags & GLVL_FLAG_FIXED_ATK_SPEED) != 0,
+                cast_time_overrides_attack_time: (glvl.extra_flags & GLVL_FLAG_CAST_TIME_OVERRIDES_ATK) != 0,
+                is_minion,
+            },
+            mod_flags,
+            kw_flags,
+            full_dps_groups: 0,
+            active_skill_count: explicit_active_count.max(1),
+            base_min: [0.0; 5],
+            base_max: [0.0; 5],
+            offhand_base_min: oh_min,
+            offhand_base_max: oh_max,
+            has_offhand_base: has_oh,
+            source_min: src_min,
+            source_max: src_max,
+            has_source_damage: has_src,
+            base_multiplier: if glvl.base_multiplier > 0.0 {
+                glvl.base_multiplier as f64
+            } else {
+                1.0
+            },
+            damage_effectiveness: if glvl.damage_effectiveness > 0.0 {
+                glvl.damage_effectiveness as f64
+            } else {
+                1.0
+            },
+            base_crit,
+            offhand_base_crit: oh_crit,
+            crit_chance_cap: 100.0,
+            base_time,
+            action_speed_mod_override: None,
+            cooldown_base: glvl.cooldown as f64,
+            cooldown_override: 0.0,
+            stored_uses: glvl.stored_uses.max(1) as u32,
+            repeats: 1.0,
+            trap_batch_size: 1.0,
+            mana_cost_base: glvl.mana_cost as f64,
+            dps_multiplier: 1.0,
+            quantity_multiplier: 1.0,
+            cull_multiplier: 1.0,
+            reservation_dps_multiplier: 1.0,
+            max_stages: 0.0,
+            channel_time_multiplier: 0.0,
+            hit_time_multiplier: 0.0,
+            min_channel_time: glvl.min_channel_time as f64,
+            hit_time_override: glvl.hit_time_override as f64,
+            time_override: 0.0,
+            reload_time: if is_crossbow { weapon1.reload_time } else { 0.0 },
+            shots_per_reload: if is_crossbow { 1.0 } else { 0.0 },
+            additional_attack_time: glvl.additional_attack_time as f64,
+            attack_speed_multiplier: glvl.attack_speed_mult as f64,
+            attack_speed_final: 0.0,
+            skill_attack_time_more: 1.0,
+            skill_data_attack_time_ms: glvl.attack_time_ms as f64,
+            skill_data_cast_time: if glvl.cast_time > 0.0 {
+                glvl.cast_time as f64
+            } else {
+                1.0
+            },
+            shield_wall_limit: 0.0,
+            totem_limit: 0.0,
+            mh_attack_cond: self.ctx_ids.cond_mh_attack,
+            oh_attack_cond: self.ctx_ids.cond_oh_attack,
+            crit_strike_cond: None,
+            pre_built_conversion: None,
+            skill_damage_base_added_min: [0.0; 5],
+            skill_damage_base_added_max: [0.0; 5],
+            energy_per_cast_time_ms: 0.0,
+            trigger_max_energy: 0.0,
+            minion: minion_cfg,
+        };
+        Ok((cfg, applied_supports))
     }
 
     /// Assemble a standalone `poe2_moddb::BuildSnapshot` (`ModDbSnapshot`) ready to feed

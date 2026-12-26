@@ -351,6 +351,7 @@ if _HAS_CTYPES:
             ("guard_reasons", c_uint32),
             ("needs_oracle", c_uint8),
             ("_pad", c_uint8 * 3),
+            ("verified_meta", na.CVerifiedSkillMeta),
         ]
 
     class CSimMetrics(Structure):

@@ -216,8 +216,20 @@ def test_zero_lua_gem_level_and_local_item_scaling(patch_data: pdm.PatchData) ->
     )
     wcalcs, _ = pdm.assemble_and_eval_batch(patch_data, [w_q0, w_q20, w_q20_rune], n_threads=1)
     assert wcalcs[0].average_hit < wcalcs[1].average_hit < wcalcs[2].average_hit
-    assert wcalcs[1].average_hit / wcalcs[0].average_hit == pytest.approx(1.20, rel=0.03)
+    # Against L82 Pinnacle Boss (8,063 Armour), +20% local phys quality yields >1.20x post-Armour hit (~1.35x, matching PoB2!)
+    assert 1.20 <= (wcalcs[1].average_hit / wcalcs[0].average_hit) <= 1.45
     assert wcalcs[2].average_hit / wcalcs[1].average_hit > 1.35
+    # Against low-armour L1 non-boss target, +20% local weapon quality scales strictly linearly at 1.20x!
+    w_q0_lin = pdm.CompiledBuildSpec(
+        class_id=1, character_level=95, enemy_level=1, enemy_is_pinnacle=False,
+        main_gem_idx=slam_idx, items=[pdm.CompiledItem(slot=1, quality=0, base_idx=maul_bidx)],
+    )
+    w_q20_lin = pdm.CompiledBuildSpec(
+        class_id=1, character_level=95, enemy_level=1, enemy_is_pinnacle=False,
+        main_gem_idx=slam_idx, items=[pdm.CompiledItem(slot=1, quality=20, base_idx=maul_bidx)],
+    )
+    wlin, _ = pdm.assemble_and_eval_batch(patch_data, [w_q0_lin, w_q20_lin], n_threads=1)
+    assert wlin[1].average_hit / wlin[0].average_hit == pytest.approx(1.20, rel=0.03)
 
     # Local armour quality scaling
     body_bidx = patch_data.lookup_base("Vaal Cuirass")

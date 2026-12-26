@@ -17,6 +17,7 @@ use crate::combat_fitness::{
 };
 use crate::tree_search::{apply_exchange, diff_nodes};
 use crate::types::{CandidateEdit, EvalStats, SearchConfig, SearchReport, SearchState, SimMetrics};
+use crate::verified_rules::{apply_verified_rules, VerifiedRulesConfig};
 use crate::{eval_stats_from_snapshot, hash_state_slices, merge_deltas};
 
 /// Borrowed multi-layer search space for coupled beam optimization.
@@ -331,6 +332,7 @@ pub fn run_coupled_beam_with_provider<P: GpuBatchScoreProvider + ?Sized>(
         base_boss,
         base_map,
         map_packs,
+        verified_rules: VerifiedRulesConfig::default(), // already applied once before batching
     };
 
     let mut evals_calcs = 0u64;
@@ -351,7 +353,10 @@ pub fn run_coupled_beam_with_provider<P: GpuBatchScoreProvider + ?Sized>(
     };
     base_state.refresh_hash();
 
-    let base_stats = EvalStats::from_baseline(&snap.baseline, snap.skill_meta.use_full_dps);
+    let base_stats = apply_verified_rules(
+        &EvalStats::from_baseline(&snap.baseline, snap.skill_meta.use_full_dps),
+        &cfg.verified_rules,
+    );
     let mut base_sim = [SimMetrics::default()];
     score_batch_with_fallback(
         provider,
@@ -513,12 +518,13 @@ pub fn run_coupled_beam_with_provider<P: GpuBatchScoreProvider + ?Sized>(
         stats_batch.clear();
         for mut cand in raw_batch.drain(..) {
             let delta = compose_state_delta(&initial_sorted, &cand, space, &node_lut);
-            let stats = eval_stats_from_snapshot(snap, &delta, &mut dscratch);
+            let raw_stats = eval_stats_from_snapshot(snap, &delta, &mut dscratch);
             evals_calcs += 1;
-            if stats.needs_oracle {
+            if raw_stats.needs_oracle {
                 oracle_traps += 1;
                 continue;
             }
+            let stats = apply_verified_rules(&raw_stats, &cfg.verified_rules);
             cand.stats = stats;
             stats_batch.push(stats);
             valid_batch.push(cand);
@@ -584,6 +590,7 @@ pub fn run_coupled_beam(
         base_boss,
         base_map,
         map_packs,
+        verified_rules: VerifiedRulesConfig::default(), // applied once before batching in run_coupled_beam_with_provider
     };
     run_coupled_beam_with_provider(snap, space, base_boss, base_map, map_packs, cfg, &mut cpu)
 }

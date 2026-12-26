@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use poe2_patchdata::{
     fill_gpu_combat_params, AffixInstance, AssemblyScratch, BuildAssemblyRequest, BuildItemSpec,
-    GpuBossProfile, PatchData, SkillLevelBonus,
+    ExtraSkillGroupReq, GpuBossProfile, PatchData, SkillLevelBonus,
 };
 
 use crate::resolve_threads;
@@ -37,6 +37,8 @@ pub struct CPatchDataInfo {
     pub num_runes: u32,
     pub num_affixes: u32,
     pub num_skill_level_bonuses: u32,
+    pub num_minions: u32,
+    pub _pad_info: u32,
     pub tree_hash: u64,
     pub pob_commit_hash: u64,
     pub tree_version: [u8; 32],
@@ -79,6 +81,20 @@ pub struct CBuildItem {
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default)]
+pub struct CExtraSkillGroup {
+    pub gem_idx: u32,
+    pub gem_level: u8,
+    pub gem_quality: u8,
+    /// `bit0 = unsupported_exotic`
+    pub flags: u16,
+    pub minion_idx: u32,
+    pub active_count: u32,
+    pub support_start: u32,
+    pub support_len: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct CBuildReq {
     pub class_id: u32,
     pub character_level: u32,
@@ -104,6 +120,12 @@ pub struct CBuildReq {
     pub enemy_cond_len: u32,
     pub mult_start: u32,
     pub mult_len: u32,
+    /// Explicit minion index (`u32::MAX` = gem default, `u32::MAX - 1` = unresolved exotic spectre).
+    pub main_minion_idx: u32,
+    /// Explicit active skill / minion count (`0` = auto).
+    pub main_active_count: u32,
+    pub extra_group_start: u32,
+    pub extra_group_len: u32,
 }
 
 #[repr(C)]
@@ -160,14 +182,16 @@ pub struct CBuildCalcOut {
     pub total_dps: f64,
     pub total_dot_dps: f64,
     pub combined_dps: f64,
+    pub full_dps: f64,
     pub effective_dps: f64,
+    pub minion_life: f64,
     pub life_regen: f64,
     pub mana_regen: f64,
     pub es_regen: f64,
     pub mana_cost: f64,
     /// `bit0 = chaos_inoculation`, `bit1 = blood_magic`, `bit2 = iron_reflexes`, `bit3 = mom`, `bit4 = needs_oracle`
     pub bool_flags: u32,
-    pub _pad: u32,
+    pub minion_active_count: u32,
 }
 
 fn copy_c_str_bytes(dst: &mut [u8], src: &str) {
@@ -257,6 +281,8 @@ pub unsafe extern "C" fn poe2_patchdata_info(
             num_runes: info.num_runes,
             num_affixes: info.num_affixes,
             num_skill_level_bonuses: info.num_skill_level_bonuses,
+            num_minions: info.num_minions,
+            _pad_info: 0,
             tree_hash: info.tree_hash,
             pob_commit_hash: info.pob_commit_hash,
             tree_version: tv,
@@ -426,6 +452,180 @@ pub unsafe extern "C" fn poe2_patchdata_lookup_node_by_name(
     }
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn poe2_patchdata_lookup_minion(
+    handle: *const PatchDataHandle,
+    key_ptr: *const u8,
+    key_len: usize,
+) -> i32 {
+    if handle.is_null() {
+        return -1;
+    }
+    match slice_utf8(key_ptr, key_len).and_then(|s| (*handle).data.find_minion(s)) {
+        Some((idx, _)) => idx as i32,
+        None => -1,
+    }
+}
+
+/// Shared flat-slice decoder reused by both `poe2_patchdata_assemble_and_calc_batch` and `funnel_ffi`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_c_build_req(
+    cb: &CBuildReq,
+    nodes: &[u32],
+    attr_nids: &[u32],
+    attr_ch: &[u8],
+    items: &[CBuildItem],
+    affixes: &[CAffixInst],
+    runes: &[u32],
+    slvls: &[CSkillLevelBonus],
+    supports: &[u32],
+    conds: &[u32],
+    econds: &[u32],
+    mult_ids: &[u32],
+    mult_vals: &[f64],
+    extra_groups: &[CExtraSkillGroup],
+    req_buf: &mut BuildAssemblyRequest,
+) {
+    req_buf.class_id = cb.class_id;
+    req_buf.character_level = cb.character_level;
+    req_buf.enemy_level = cb.enemy_level;
+    req_buf.enemy_is_pinnacle = (cb.flags & 1) != 0;
+    req_buf.include_default_quests = (cb.flags & 2) != 0;
+    req_buf.resistance_penalty = cb.resistance_penalty;
+    req_buf.main_gem_idx = cb.main_gem_idx;
+    req_buf.main_gem_level = cb.main_gem_level;
+    req_buf.main_gem_quality = cb.main_gem_quality;
+    req_buf.main_minion_idx = cb.main_minion_idx;
+    req_buf.main_active_count = cb.main_active_count;
+
+    req_buf.allocated_nodes.clear();
+    let ns = cb.node_start as usize;
+    let ne = ns.saturating_add(cb.node_len as usize).min(nodes.len());
+    if ns < ne {
+        req_buf.allocated_nodes.extend_from_slice(&nodes[ns..ne]);
+    }
+
+    req_buf.attribute_choices.clear();
+    let as_ = cb.attr_start as usize;
+    let ae = as_
+        .saturating_add(cb.attr_len as usize)
+        .min(attr_nids.len().min(attr_ch.len()));
+    for idx in as_..ae {
+        req_buf.attribute_choices.push((attr_nids[idx], attr_ch[idx]));
+    }
+
+    req_buf.items.clear();
+    let is_ = cb.item_start as usize;
+    let ie = is_.saturating_add(cb.item_len as usize).min(items.len());
+    for ci in &items[is_..ie] {
+        req_buf.items.push(decode_c_item(ci, affixes, runes, slvls));
+    }
+
+    req_buf.support_gem_idxs.clear();
+    let ss = cb.support_start as usize;
+    let se = ss.saturating_add(cb.support_len as usize).min(supports.len());
+    if ss < se {
+        req_buf.support_gem_idxs.extend_from_slice(&supports[ss..se]);
+    }
+
+    req_buf.active_conditions.clear();
+    let cs = cb.cond_start as usize;
+    let ce = cs.saturating_add(cb.cond_len as usize).min(conds.len());
+    if cs < ce {
+        req_buf.active_conditions.extend_from_slice(&conds[cs..ce]);
+    }
+
+    req_buf.active_enemy_conditions.clear();
+    let ecs = cb.enemy_cond_start as usize;
+    let ece = ecs
+        .saturating_add(cb.enemy_cond_len as usize)
+        .min(econds.len());
+    if ecs < ece {
+        req_buf
+            .active_enemy_conditions
+            .extend_from_slice(&econds[ecs..ece]);
+    }
+
+    req_buf.active_multipliers.clear();
+    let ms = cb.mult_start as usize;
+    let me = ms
+        .saturating_add(cb.mult_len as usize)
+        .min(mult_ids.len().min(mult_vals.len()));
+    for idx in ms..me {
+        req_buf
+            .active_multipliers
+            .push((mult_ids[idx], mult_vals[idx]));
+    }
+
+    req_buf.extra_full_dps_groups.clear();
+    let egs = cb.extra_group_start as usize;
+    let ege = egs
+        .saturating_add(cb.extra_group_len as usize)
+        .min(extra_groups.len());
+    for cg in &extra_groups[egs..ege] {
+        let gss = cg.support_start as usize;
+        let gse = gss.saturating_add(cg.support_len as usize).min(supports.len());
+        let gsups = if gss < gse {
+            supports[gss..gse].to_vec()
+        } else {
+            Vec::new()
+        };
+        req_buf.extra_full_dps_groups.push(ExtraSkillGroupReq {
+            gem_idx: cg.gem_idx,
+            gem_level: cg.gem_level,
+            gem_quality: cg.gem_quality,
+            support_gem_idxs: gsups,
+            minion_idx: cg.minion_idx,
+            active_count: cg.active_count,
+            unsupported_exotic: (cg.flags & 1) != 0,
+        });
+    }
+}
+
+pub(crate) fn decode_c_item(
+    ci: &CBuildItem,
+    affixes: &[CAffixInst],
+    runes: &[u32],
+    slvls: &[CSkillLevelBonus],
+) -> BuildItemSpec {
+    let afs = ci.affix_start as usize;
+    let afe = afs.saturating_add(ci.affix_len as usize).min(affixes.len());
+    let mut item_affs = Vec::with_capacity(afe.saturating_sub(afs));
+    for ca in &affixes[afs..afe] {
+        item_affs.push(AffixInstance {
+            affix_idx: ca.affix_idx,
+            has_values: ca.has_values,
+            val0: ca.val0,
+            val1: ca.val1,
+        });
+    }
+    let rns = ci.rune_start as usize;
+    let rne = rns.saturating_add(ci.rune_len as usize).min(runes.len());
+    let item_runes = if rns < rne {
+        runes[rns..rne].to_vec()
+    } else {
+        Vec::new()
+    };
+    let sls = ci.slvl_start as usize;
+    let sle = sls.saturating_add(ci.slvl_len as usize).min(slvls.len());
+    let mut item_slvls = Vec::with_capacity(sle.saturating_sub(sls));
+    for cs in &slvls[sls..sle] {
+        item_slvls.push(SkillLevelBonus {
+            tag_mask: cs.tag_mask,
+            delta: cs.delta,
+        });
+    }
+    BuildItemSpec {
+        slot: ci.slot,
+        quality: ci.quality,
+        unique_idx: ci.unique_idx,
+        base_idx: ci.base_idx,
+        affixes: item_affs,
+        runes: item_runes,
+        extra_slvl_bonuses: item_slvls,
+    }
+}
+
 /// Batch-assemble and evaluate `n_builds` completely in Rust across worker threads
 /// (ZERO Lua calls!). Each worker thread reuses ONE pre-seeded `CalcEnv` + `AssemblyScratch`.
 ///
@@ -459,6 +659,8 @@ pub unsafe extern "C" fn poe2_patchdata_assemble_and_calc_batch(
     mult_ids_flat: *const u32,
     mult_vals_flat: *const f64,
     n_mults_flat: u32,
+    extra_groups_flat: *const CExtraSkillGroup,
+    n_extra_groups_flat: u32,
     boss_profile_opt: *const CGpuBossProfile,
     n_threads: u32,
     out_results: *mut CBuildCalcOut,
@@ -538,6 +740,11 @@ pub unsafe extern "C" fn poe2_patchdata_assemble_and_calc_batch(
         } else {
             &[]
         };
+        let extra_groups = if n_extra_groups_flat > 0 && !extra_groups_flat.is_null() {
+            slice::from_raw_parts(extra_groups_flat, n_extra_groups_flat as usize)
+        } else {
+            &[]
+        };
 
         let boss = if boss_profile_opt.is_null() {
             GpuBossProfile::default()
@@ -567,110 +774,23 @@ pub unsafe extern "C" fn poe2_patchdata_assemble_and_calc_batch(
                         env: &mut poe2_calcs::CalcEnv,
                         scratch: &mut AssemblyScratch,
                         req_buf: &mut BuildAssemblyRequest| {
-            let cb = &builds[i];
-            req_buf.class_id = cb.class_id;
-            req_buf.character_level = cb.character_level;
-            req_buf.enemy_level = cb.enemy_level;
-            req_buf.enemy_is_pinnacle = (cb.flags & 1) != 0;
-            req_buf.include_default_quests = (cb.flags & 2) != 0;
-            req_buf.resistance_penalty = cb.resistance_penalty;
-            req_buf.main_gem_idx = cb.main_gem_idx;
-            req_buf.main_gem_level = cb.main_gem_level;
-            req_buf.main_gem_quality = cb.main_gem_quality;
-
-            req_buf.allocated_nodes.clear();
-            let ns = cb.node_start as usize;
-            let ne = ns.saturating_add(cb.node_len as usize).min(nodes.len());
-            if ns < ne {
-                req_buf.allocated_nodes.extend_from_slice(&nodes[ns..ne]);
-            }
-
-            req_buf.attribute_choices.clear();
-            let as_ = cb.attr_start as usize;
-            let ae = as_
-                .saturating_add(cb.attr_len as usize)
-                .min(attr_nids.len().min(attr_ch.len()));
-            for idx in as_..ae {
-                req_buf.attribute_choices.push((attr_nids[idx], attr_ch[idx]));
-            }
-
-            req_buf.items.clear();
-            let is_ = cb.item_start as usize;
-            let ie = is_.saturating_add(cb.item_len as usize).min(items.len());
-            for ci in &items[is_..ie] {
-                let afs = ci.affix_start as usize;
-                let afe = afs.saturating_add(ci.affix_len as usize).min(affixes.len());
-                let mut item_affs = Vec::with_capacity(afe.saturating_sub(afs));
-                for ca in &affixes[afs..afe] {
-                    item_affs.push(AffixInstance {
-                        affix_idx: ca.affix_idx,
-                        has_values: ca.has_values,
-                        val0: ca.val0,
-                        val1: ca.val1,
-                    });
-                }
-                let rns = ci.rune_start as usize;
-                let rne = rns.saturating_add(ci.rune_len as usize).min(runes.len());
-                let item_runes = if rns < rne {
-                    runes[rns..rne].to_vec()
-                } else {
-                    Vec::new()
-                };
-                let sls = ci.slvl_start as usize;
-                let sle = sls.saturating_add(ci.slvl_len as usize).min(slvls.len());
-                let mut item_slvls = Vec::with_capacity(sle.saturating_sub(sls));
-                for cs in &slvls[sls..sle] {
-                    item_slvls.push(SkillLevelBonus {
-                        tag_mask: cs.tag_mask,
-                        delta: cs.delta,
-                    });
-                }
-                req_buf.items.push(BuildItemSpec {
-                    slot: ci.slot,
-                    quality: ci.quality,
-                    unique_idx: ci.unique_idx,
-                    base_idx: ci.base_idx,
-                    affixes: item_affs,
-                    runes: item_runes,
-                    extra_slvl_bonuses: item_slvls,
-                });
-            }
-
-            req_buf.support_gem_idxs.clear();
-            let ss = cb.support_start as usize;
-            let se = ss.saturating_add(cb.support_len as usize).min(supports.len());
-            if ss < se {
-                req_buf.support_gem_idxs.extend_from_slice(&supports[ss..se]);
-            }
-
-            req_buf.active_conditions.clear();
-            let cs = cb.cond_start as usize;
-            let ce = cs.saturating_add(cb.cond_len as usize).min(conds.len());
-            if cs < ce {
-                req_buf.active_conditions.extend_from_slice(&conds[cs..ce]);
-            }
-
-            req_buf.active_enemy_conditions.clear();
-            let ecs = cb.enemy_cond_start as usize;
-            let ece = ecs
-                .saturating_add(cb.enemy_cond_len as usize)
-                .min(econds.len());
-            if ecs < ece {
-                req_buf
-                    .active_enemy_conditions
-                    .extend_from_slice(&econds[ecs..ece]);
-            }
-
-            req_buf.active_multipliers.clear();
-            let ms = cb.mult_start as usize;
-            let me = ms
-                .saturating_add(cb.mult_len as usize)
-                .min(mult_ids.len().min(mult_vals.len()));
-            for idx in ms..me {
-                req_buf
-                    .active_multipliers
-                    .push((mult_ids[idx], mult_vals[idx]));
-            }
+            decode_c_build_req(
+                &builds[i],
+                nodes,
+                attr_nids,
+                attr_ch,
+                items,
+                affixes,
+                runes,
+                slvls,
+                supports,
+                conds,
+                econds,
+                mult_ids,
+                mult_vals,
+                extra_groups,
+                req_buf,
+            );
 
             let out_ptr = (out_addr as *mut CBuildCalcOut).add(i);
             match pd.assemble_and_calc(req_buf, env, scratch) {
@@ -726,13 +846,15 @@ pub unsafe extern "C" fn poe2_patchdata_assemble_and_calc_batch(
                         total_dps: o.total_dps,
                         total_dot_dps: o.total_dot_dps,
                         combined_dps: o.combined_dps,
+                        full_dps: o.full_dps,
                         effective_dps: o.effective_dps,
+                        minion_life: o.minion_life,
                         life_regen: o.life_regen_recovery,
                         mana_regen: o.mana_regen_recovery,
                         es_regen: o.es_regen_recovery,
                         mana_cost: o.mana_cost,
                         bool_flags: bf,
-                        _pad: 0,
+                        minion_active_count: o.minion_active_count,
                     };
                     if write_gpu {
                         let gp = fill_gpu_combat_params(&o, &boss);
