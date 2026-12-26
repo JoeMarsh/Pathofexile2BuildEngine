@@ -35,7 +35,87 @@ _COMPOUND_RE = re.compile(
     re.MULTILINE,
 )
 
-_LAMBDA_RE = re.compile(r"\|([^|\r\n]*)\|[ \t]*->[ \t]*([^\r\n}]+)")
+_LAMBDA_HEAD_RE = re.compile(r"\|([^|\r\n]*)\|[ \t]*->[ \t]*")
+
+
+def _transpile_short_lambdas(src: str) -> str:
+    """Transpile Pluto short lambdas (`|a, b| -> expr`) with balanced delimiter scanning."""
+    if "->" not in src or "|" not in src:
+        return src
+    out: list[str] = []
+    n = len(src)
+    i = 0
+    while i < n:
+        ch = src[i]
+        # Skip comments and string literals verbatim so we never rewrite inside them
+        if ch == "-" and i + 1 < n and src[i + 1] == "-":
+            if i + 2 < n and src[i + 2] == "[":
+                eq_end = i + 3
+                while eq_end < n and src[eq_end] == "=":
+                    eq_end += 1
+                if eq_end < n and src[eq_end] == "[":
+                    close_tok = "]" + "=" * (eq_end - i - 3) + "]"
+                    end_pos = src.find(close_tok, eq_end + 1)
+                    end_pos = n if end_pos == -1 else end_pos + len(close_tok)
+                    out.append(src[i:end_pos])
+                    i = end_pos
+                    continue
+            nl = src.find("\n", i)
+            end_pos = n if nl == -1 else nl
+            out.append(src[i:end_pos])
+            i = end_pos
+            continue
+        if ch in ('"', "'"):
+            j = i + 1
+            while j < n:
+                if src[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if src[j] == ch:
+                    j += 1
+                    break
+                j += 1
+            out.append(src[i:j])
+            i = j
+            continue
+        if ch == "|" and (m := _LAMBDA_HEAD_RE.match(src, i)):
+            params = m.group(1).strip()
+            j = m.end()
+            depth = 0
+            while j < n:
+                c = src[j]
+                if c in ('"', "'"):
+                    j += 1
+                    while j < n:
+                        if src[j] == "\\" and j + 1 < n:
+                            j += 2
+                            continue
+                        if src[j] == c:
+                            j += 1
+                            break
+                        j += 1
+                    continue
+                if c in "([{":
+                    depth += 1
+                elif c in ")]}":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif depth == 0:
+                    if c in (",", ";", "\n", "\r"):
+                        break
+                    if c == "-" and j + 1 < n and src[j + 1] == "-":
+                        break
+                j += 1
+            raw_body = src[m.end() : j]
+            body = raw_body.rstrip(" \t")
+            trailing_ws = raw_body[len(body) :]
+            out.append(f"function({params}) return {body} end{trailing_ws}")
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 _CONST_DECL_RE = re.compile(
     r"^([ \t]*)const([ \t]+[A-Za-z_][\w]*(?:[ \t]*,[ \t]*[A-Za-z_][\w]*)*[ \t]*=)",
     re.MULTILINE,
@@ -214,12 +294,8 @@ def transpile_pob_lua_for_lua54(src: str) -> str:
             out = out[:obj_start] + repl + out[idx + 2 + len(prop) :]
             idx = obj_start + len(repl)
 
-    # 3. Short lambdas (`|_, key| -> expr`)
-    if "| ->" in out:
-        out = _LAMBDA_RE.sub(
-            lambda m: f"function({m.group(1).strip()}) return {m.group(2).strip()} end",
-            out,
-        )
+    # 3. Short lambdas (`|_, key| -> expr`) with balanced delimiter scanning
+    out = _transpile_short_lambdas(out)
 
     # 3b. Pluto/LuaJIT `const x = ...` / `const a, b = ...` declarations -> Lua 5.4 `local ...`
     if "const " in out or "const\t" in out:

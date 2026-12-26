@@ -57,6 +57,30 @@ def test_transpiler_strips_luajit_ll_ull_only_outside_strings_and_comments() -> 
     assert _LUAJIT_INT64_LITERAL_RE.findall(_strip_lua_comments_and_strings(out)) == []
 
 
+def test_transpiler_short_lambdas_preserve_table_commas_and_nested_calls() -> None:
+    sample = (
+        "local graphConfigs = {\n"
+        "\tarmour = {\n"
+        "\t\tyCapForStat = |gd| -> gd.maxDR / 100,\n"
+        '\t\txLabel = |v| -> string.format("Hit: %d", v),\n'
+        '\t\tyLabel = |v| -> string.format("DR: %d%%", v * 100), -- trailing comment\n'
+        "\t\txMax = |gd| -> gd.maxHit * 4,\n"
+        "\t},\n"
+        "}\n"
+        "local mapped = fn(|a, b| -> a + b, 42)\n"
+        "local wrapped = fn(|x| -> x * 2)\n"
+        "local inline = { f = |_, k| -> k + 1 }\n"
+    )
+    out = transpile_pob_lua_for_lua54(sample)
+    assert "\t\tyCapForStat = function(gd) return gd.maxDR / 100 end,\n" in out
+    assert '\t\txLabel = function(v) return string.format("Hit: %d", v) end,\n' in out
+    assert '\t\tyLabel = function(v) return string.format("DR: %d%%", v * 100) end, -- trailing comment\n' in out
+    assert "\t\txMax = function(gd) return gd.maxHit * 4 end,\n" in out
+    assert "local mapped = fn(function(a, b) return a + b end, 42)\n" in out
+    assert "local wrapped = fn(function(x) return x * 2 end)\n" in out
+    assert "local inline = { f = function(_, k) return k + 1 end }\n" in out
+
+
 def test_build_wasm_bundles_optional_accel_bundle_preserves_version(tmp_path: Path, monkeypatch) -> None:
     # Minimal fake PoB root and cache dir for fast deterministic bundle generation
     pob_root = tmp_path / "pob"
