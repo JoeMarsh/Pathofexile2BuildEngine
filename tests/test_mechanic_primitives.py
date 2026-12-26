@@ -272,6 +272,48 @@ def test_disproved_and_unknown_always_zero_even_with_allow_tier2():
     assert unknown.bonus_dps == 0.0
 
 
+def test_frost_wall_overkill_disproved_blocked_even_with_allow_tier2():
+    """Regression: frost_wall_overkill_trampletoe_herald_of_ash is disproved (Tier 3) and must
+    always return blocked_reason='disproved_interaction' and 0.0 bonus DPS even with allow_tier2=True."""
+    reg = load_verified_interactions()
+    rule = reg.get("frost_wall_overkill_trampletoe_herald_of_ash")
+    assert rule is not None and rule.is_disproved and rule.tier == 3
+    assert rule.pricing_constraints.counts_as_killing_blow is False
+    assert rule.verification_questions == ()
+    assert (rule.validation or {}).get("level") == "against"
+
+    fw = _make_frost_wall_obj()
+    grim_pillars = replace(
+        fw,
+        skill_name="Grim Pillars",
+        granted_effect_id="GrimPillarsPlayer",
+        object_hp=9536.0,
+    )
+    cases = [
+        (fw, ProxyActor(name="Frost Wall", average_hit=40_000.0, speed=1.25, cooldown_s=3.0),
+         ProxyActor(name="Trampletoe", average_hit=250_000.0, own_dps=100_000.0, speed=2.0)),
+        (fw, ProxyActor(name="Frost Wall", average_hit=40_000.0, speed=1.25, cooldown_s=3.0),
+         ProxyActor(name="Herald of Ash", average_hit=250_000.0, own_dps=100_000.0, speed=2.0)),
+        (grim_pillars, ProxyActor(name="Grim Pillars", average_hit=35_000.0, speed=1.25, cooldown_s=3.0),
+         ProxyActor(name="Trampletoe", average_hit=250_000.0, own_dps=100_000.0, speed=2.0)),
+    ]
+    for obj, spawner, consumer in cases:
+        res = price_proxy_rotation(
+            obj, spawner, consumer, registry=reg,
+            rule_id="frost_wall_overkill_trampletoe_herald_of_ash", allow_tier2=True,
+        )
+        assert res.active is False, (obj.skill_name, consumer.name)
+        assert res.tier == 3
+        assert res.status == "disproved"
+        assert res.blocked_reason == "disproved_interaction"
+        assert res.bonus_dps == 0.0
+        assert res.realized_dps == consumer.own_dps
+        # Also verify endpoint auto-resolution (without explicit rule_id) returns Tier 3 / disproved
+        auto = price_proxy_rotation(obj, spawner, consumer, registry=reg, allow_tier2=True)
+        assert auto.active is False and auto.tier == 3 and auto.bonus_dps == 0.0
+        assert auto.blocked_reason == "disproved_interaction"
+
+
 def test_flipped_disproved_rule_never_falls_through_to_tier2():
     """Regression: flipping a rule to `disproved` must return tier=3/disproved and never fall through to Tier 2."""
     reg = load_verified_interactions()
@@ -581,3 +623,4 @@ def test_combo_hypotheses_cli_surfaces_tier2_chayula_and_excludes_disproved():
 
     # Disproved rules MUST never appear
     assert "shield_wall_multi_segment_shotgun" not in rule_ids
+    assert "frost_wall_overkill_trampletoe_herald_of_ash" not in rule_ids

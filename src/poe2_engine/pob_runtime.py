@@ -203,6 +203,7 @@ class BuildStats:
     reservation_dps_multiplier: float = 1.0
     moving_skill_speed: float = 0.0
     presence_radius: float = 0.0  # tenths of a metre
+    presence_exposes: bool = False  # Enemies in your Presence have [Elemental] Exposure (Turning of the Seasons, Fury of the King)
     area_radius: float = 0.0
     skill_duration: float = 0.0
     storm_seconds: float = 0.0  # one use of a falling storm lasts this long, shared by the storms allowed at once
@@ -569,6 +570,7 @@ class BuildStats:
             reservation_dps_multiplier=float(d.get("reservationDpsMultiplier") or 1),
             moving_skill_speed=max(0.0, float(d.get("movingSkillSpeed") or 0)),
             presence_radius=max(0.0, float(d.get("presenceRadius") or 0)),
+            presence_exposes=bool(d.get("presenceExposes", False)),
             area_radius=max(0.0, float(d.get("areaRadius") or 0)),
             skill_duration=max(0.0, float(d.get("skillDuration") or 0)),
             storm_seconds=max(0.0, float(d.get("stormSeconds") or 0)),

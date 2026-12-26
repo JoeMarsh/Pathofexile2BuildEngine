@@ -207,7 +207,12 @@ def test_generate_candidate_probes_new_families_and_tier_isolation(
     assert all(int(p.get("rule_tier", 1)) == 1 for p in probes_off)
     assert not any(p.get("support_name") == "Elemental Discharge" for p in probes_off)
     assert not any("item_granted_main_skill" in (p.get("rule_ids") or []) for p in probes_off)
-    assert not any("herald_of_chayula_decay_any_attack" in (p.get("rule_ids") or []) for p in probes_off)
+    assert not any("unregistered_herald_of_chayula_decay_other_attack" in (p.get("rule_ids") or []) for p in probes_off)
+    assert all(
+        p.get("skill_name") == "Ethereal Knives"
+        for p in probes_off
+        if "herald_of_chayula_decay_any_attack" in (p.get("rule_ids") or [])
+    )
 
     # Positive controls present in official probes
     assert any(

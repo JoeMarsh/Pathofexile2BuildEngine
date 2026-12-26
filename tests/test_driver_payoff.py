@@ -168,13 +168,24 @@ def test_detect_payoff_context_positive_and_negative_cases(gd):
     assert ctx_bv.rule_id == "blade_vortex_herald_of_chayula_decay"
     assert ctx_bv.needs_group_witness is True
 
-    # Negative control: Ethereal Knives + Herald of Chayula is Tier 2 unverified -> MUST be "none"
+    # 3b. Ethereal Knives + Herald of Chayula -> verified herald_decay (scoped to EK at 0.25 share)
     ctx_ek = detect_payoff_context(
         gd,
         ek,
         [_skill_group("Main", "Ethereal Knives"), _skill_group("Ascendancy", "Herald of Chayula")],
     )
-    assert ctx_ek.kind == "none"
+    assert ctx_ek.kind == "herald_decay"
+    assert ctx_ek.rule_id == "herald_of_chayula_decay_any_attack"
+    assert ctx_ek.needs_group_witness is True
+
+    # Negative controls: Whirling Blades and uncounted sustained attacks (Ice Shards) stay "none"
+    for blocked_name in ("Whirling Blades", "Ice Shards"):
+        ctx_blocked = detect_payoff_context(
+            gd,
+            gd.gems_by_name[blocked_name],
+            [_skill_group("Main", blocked_name), _skill_group("Ascendancy", "Herald of Chayula")],
+        )
+        assert ctx_blocked.kind == "none", blocked_name
 
     # Negative control: Elemental Discharge is Tier 2 unverified -> MUST be "none"
     ctx_dis = detect_payoff_context(

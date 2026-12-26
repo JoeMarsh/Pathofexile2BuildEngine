@@ -36,8 +36,8 @@ from poe2_engine.scoring import (OIL_BARRAGE_START, delivery_buffs, honest_meta_
                                  normalize_playstyle, realized_cycle_dps_multiplier)
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.36"
-ENCOUNTER_RULES_VERSION = "v3.36"
+SIM_VERSION = "v3.37"
+ENCOUNTER_RULES_VERSION = "v3.37"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,

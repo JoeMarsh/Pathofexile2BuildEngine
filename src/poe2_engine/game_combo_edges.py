@@ -283,7 +283,7 @@ def _match_ascendancy_grant_rule_ids(
         for (driver_nm, role_nm), rid in _GRANT_RULES.items():
             if role_nm == "decay" and driver_nm.lower() == target_low:
                 return (rid,)
-        return ("herald_of_chayula_decay_any_attack",)
+        return ("unregistered_herald_of_chayula_decay_other_attack",)
 
     # Direct producer/consumer lookup via classify_interaction_tier when target is a concrete skill
     if target and edge.target_kind == "skill":

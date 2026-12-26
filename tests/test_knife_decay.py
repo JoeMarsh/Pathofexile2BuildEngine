@@ -6,10 +6,11 @@ import pytest
 
 from poe2_engine import official_credit
 from poe2_engine.blade_rotation import CONSUMED_IMMUNITY_SECONDS, DECAY_BUILD_SECONDS, decay_rotation, searched_payoff
+from poe2_engine.combat_mechanics import training_verified
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.granted_synergies import (DECAY_VOLLEYS, _role, append_granted_groups, discovery_blueprints,
-                                           proven_notable)
-from poe2_engine.pob_runtime import BuildStats, GroupWitness
+                                           feeds_decay_by_volley, proven_notable)
+from poe2_engine.pob_runtime import BuildStats, GroupWitness, PoBWorker
 from poe2_engine.rotation_optimizer import overlap_gain, shotgun_overlap_factor
 from poe2_engine.trigger_rotation import triggered_stats
 
@@ -114,3 +115,63 @@ def test_a_weak_explosion_changes_nothing(gd, opened):
         return SimpleNamespace(stats=ev.stats, ok=True, active_weapon_set=1,
                                group_witnesses=[replace(grant, speed=1, average_damage=1)])
     assert decay_rotation(gd, ev, main, grant, dud, False, ()) == (ev.stats, "")
+
+
+def test_live_verified_rule_pays_ethereal_knives_only_and_blocks_other_attacks(gd):
+    """Default-open positive control plus scope guard: Ethereal Knives is verified at 0.25 volley share,
+    while Whirling Blades and uncounted sustained attacks (Ice Shards, Cyclone) stay unpaid."""
+    herald = gd.gems_by_name["Herald of Chayula"]
+    ek = gd.gems_by_name["Ethereal Knives"]
+    assert official_credit.allowed(RULE, "decay")
+    assert training_verified(RULE)
+    assert feeds_decay_by_volley(ek)
+    assert _role(ek, herald) == "decay"
+    assert not _role(gd.gems_by_name["Whirling Blades"], herald)
+
+    def never(*_, **__):
+        raise AssertionError("uncounted attacks must not probe or earn Decay explosions")
+
+    for name in ("Ice Shards", "Cyclone"):
+        gem = gd.find_gem(name)
+        stats = BuildStats.from_dict({"effectiveDPS": 200, "speed": 2, "manaCost": 10})
+        main = GroupWitness(1, "", name, speed=2, hit_chance=100, decay_on_hit=108, average_damage=100)
+        grant = GroupWitness(2, "", "Herald of Chayula")
+        ev = SimpleNamespace(stats=stats, ok=True, active_weapon_set=1, group_witnesses=[main, grant])
+        assert triggered_stats(gd, gem, ev, never) == (ev.stats, ""), name
+
+
+def test_stealth_ethereal_knives_inflicts_no_decay_and_earns_no_lift(gd):
+    """Negative control: Stealth Ethereal Knives (statSet=2, fakeHit) inflicts 0 Decay and gets 0 rotation lift."""
+    dagger_base = next(b["name"] for b in gd.bases if "dagger" in str(b.get("type", "")).lower())
+    asc_nodes = [int(n) for n in gd.ascendancy_graphs[ACOLYTE]]
+    dagger = f"Rarity: RARE\nTest Dagger\n{dagger_base}\n--------\nImplicits: 0\nAdds 20 to 40 Physical Damage\n"
+
+    worker = PoBWorker()
+    try:
+        def evaluate(stat_set):
+            ev = worker.evaluate_spec(dict(
+                className="Monk", ascendancyName=ACOLYTE, level=90, nodes=asc_nodes,
+                items=[dict(slot="Weapon 1", raw=dagger)], mainSocketGroup=1, includeGroupWitness=True,
+                config=dict(enemyIsBoss="Pinnacle", enemyLevel=82, customMods="+200 to Spirit"),
+                skills=[dict(enabled=True, includeInFullDPS=True, statSet=stat_set,
+                             gems=[dict(name="Ethereal Knives", level=20, quality=0, statSet=stat_set)])],
+            ))
+            assert ev.ok, ev.error
+            return ev
+
+        standard, stealth = evaluate(1), evaluate(2)
+        std_main = next(w for w in standard.group_witnesses if w.index == 1)
+        stl_main = next(w for w in stealth.group_witnesses if w.index == 1)
+        assert std_main.decay_on_hit > 0 and std_main.average_damage > 0
+        assert stl_main.decay_on_hit == 0 and stl_main.average_damage == 0
+
+        def never(*_, **__):
+            raise AssertionError("Stealth Ethereal Knives must not trigger a Decay payoff probe")
+
+        stealth_with_herald = SimpleNamespace(
+            stats=stealth.stats, ok=True, active_weapon_set=1,
+            group_witnesses=[stl_main, GroupWitness(2, "", "Herald of Chayula")],
+        )
+        assert triggered_stats(gd, gd.gems_by_name["Ethereal Knives"], stealth_with_herald, never) == (stealth.stats, "")
+    finally:
+        worker.close()

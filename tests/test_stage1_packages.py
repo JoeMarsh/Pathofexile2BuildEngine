@@ -251,11 +251,13 @@ def test_official_mode_emits_zero_tier2_packages(official_endgame):
     forbidden_t2 = {
         "elemental_discharge",
         "item_granted_main_skill",
-        "herald_of_chayula_decay_any_attack",
+        "unregistered_herald_of_chayula_decay_other_attack",
     }
     for p in pkgs:
         assert p.tier == 1, f"Official mode leaked non-Tier-1 package: {p.label} (tier={p.tier})"
         assert not (set(p.rule_ids) & forbidden_t2), f"Official mode leaked Tier-2 rule: {p.rule_ids}"
+        if "herald_of_chayula_decay_any_attack" in p.rule_ids:
+            assert p.main_skill == "Ethereal Knives", f"EK decay rule leaked to {p.main_skill}"
 
 
 def test_experimental_mode_surfaces_tier2_rules_and_tags_them_tier2(experimental_endgame):
@@ -266,7 +268,6 @@ def test_experimental_mode_surfaces_tier2_rules_and_tags_them_tier2(experimental
     for expected_rule in (
         "elemental_discharge",
         "item_granted_main_skill",
-        "herald_of_chayula_decay_any_attack",
     ):
         assert expected_rule in t2_rules, f"Expected {expected_rule!r} in experimental Tier-2 rules: {sorted(t2_rules)}"
 
@@ -277,8 +278,9 @@ def test_experimental_mode_surfaces_tier2_rules_and_tags_them_tier2(experimental
 def test_disproved_tier3_rules_are_always_blocked_even_in_experimental(env):
     gd, eco, archs, reg = env
 
-    # Live disproved rule in verified_interactions.json
+    # Live disproved rules in verified_interactions.json
     assert resolve_rules_tier(("shield_wall_multi_segment_shotgun",), reg) == 3
+    assert resolve_rules_tier(("frost_wall_overkill_trampletoe_herald_of_ash",), reg) == 3
 
     # Flip verified + hypothesis rules to `disproved` in an isolated cloned registry
     flipped_ids = {"doedre_toads", "elemental_discharge", "greentusk_pair_refill", "item_granted_main_skill"}

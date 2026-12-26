@@ -202,13 +202,22 @@ def test_skill_granting_all_three_sources_and_registry_gating(game_data: GameDat
     assert hoc_bv[0].tier == 1
     assert hoc_bv[0].rule_ids == ("blade_vortex_herald_of_chayula_decay",)
 
-    # Negative control (a): Herald of Chayula + other attacks MUST be Tier 2
+    # Positive control: Ethereal Knives + Herald of Chayula is verified Tier 1 (0.25 volley share)
+    hoc_ek = [
+        e for e in asc_edges
+        if e.bridge_name == "Herald of Chayula" and e.target_name == "Ethereal Knives"
+    ]
+    assert len(hoc_ek) == 1
+    assert hoc_ek[0].tier == 1
+    assert hoc_ek[0].rule_ids == ("herald_of_chayula_decay_any_attack",)
+
+    # Negative control (a): Herald of Chayula + other uncounted attacks MUST stay Tier 2
     hoc_other = [
         e for e in asc_edges
-        if e.bridge_name == "Herald of Chayula" and e.target_name != "Blade Vortex"
+        if e.bridge_name == "Herald of Chayula" and e.target_name not in ("Blade Vortex", "Ethereal Knives")
     ]
     assert len(hoc_other) >= 1
-    assert all(e.tier == 2 and e.rule_ids == ("herald_of_chayula_decay_any_attack",) for e in hoc_other)
+    assert all(e.tier == 2 and e.rule_ids == ("unregistered_herald_of_chayula_decay_other_attack",) for e in hoc_other)
 
     # Negative control (b): Elemental Discharge MUST be Tier 2 (`elemental_discharge`)
     ed = [e for e in sup_edges if e.source_name == "Elemental Discharge"]
@@ -261,18 +270,22 @@ def test_extract_all_mechanic_edges_strict_tier_gating(
     assert len(official) > 100
     assert len(experimental) > len(official)
 
-    # Official: strictly Tier 1 ONLY
+    # Official: strictly Tier 1 ONLY (Ethereal Knives is verified; other uncounted attacks stay Tier 2)
     assert all(e.tier == 1 for e in official)
     assert not any("elemental_discharge" in e.rule_ids for e in official)
     assert not any("item_granted_main_skill" in e.rule_ids for e in official)
-    assert not any("herald_of_chayula_decay_any_attack" in e.rule_ids for e in official)
+    assert all(
+        e.target_name == "Ethereal Knives"
+        for e in official
+        if "herald_of_chayula_decay_any_attack" in e.rule_ids
+    )
     assert not any(any(r.startswith("unregistered_") for r in e.rule_ids) for e in official)
 
     # Experimental: includes Tier 1 and Tier 2, NEVER Tier 3
     assert all(e.tier in (1, 2) for e in experimental)
     assert any("elemental_discharge" in e.rule_ids and e.tier == 2 for e in experimental)
     assert any("item_granted_main_skill" in e.rule_ids and e.tier == 2 for e in experimental)
-    assert any("herald_of_chayula_decay_any_attack" in e.rule_ids and e.tier == 2 for e in experimental)
+    assert any("unregistered_herald_of_chayula_decay_other_attack" in e.rule_ids and e.tier == 2 for e in experimental)
     assert any(any(r.startswith("unregistered_skill_granting_support:") for r in e.rule_ids) for e in experimental)
 
 

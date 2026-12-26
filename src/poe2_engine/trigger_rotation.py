@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import replace
 from math import isfinite
 
-from .granted_synergies import _role
+from .granted_synergies import DECAY_VOLLEYS, _role
 
 
 def _rate(w):
@@ -84,8 +84,13 @@ def _triggered(gd, gem, ev, evaluate, one_button, pack, payoff_probes):
         if one_button:
             continue
         if role == "decay" and main.decay_on_hit > 0 and main.hit_chance > 0:
-            rule = "blade_vortex_herald_of_chayula_decay" if gem.name == "Blade Vortex" else "herald_of_chayula_decay_any_attack"
-            if not allowed(rule, "decay", actor=grant.gem_name, action=gem.name, source="trigger_rotation"):
+            if gem.name == "Blade Vortex":
+                rule, part = "blade_vortex_herald_of_chayula_decay", "decay"
+            elif gem.name in DECAY_VOLLEYS:
+                rule, part = "herald_of_chayula_decay_any_attack", "decay"
+            else:
+                rule, part = "herald_of_chayula_decay_any_attack", "other_attacks"
+            if not allowed(rule, part, actor=grant.gem_name, action=gem.name, source="trigger_rotation"):
                 continue
             from .blade_rotation import decay_rotation
             return decay_rotation(gd, ev, main, grant, evaluate, pack, payoff_probes)

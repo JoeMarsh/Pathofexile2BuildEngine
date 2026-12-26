@@ -530,20 +530,21 @@ def detect_payoff_context(
             one_button=one_button,
         )
 
-    # 3. Verified Herald Decay (e.g. Blade Vortex + Herald of Chayula)
+    # 3. Verified Herald Decay (Blade Vortex + Herald of Chayula; Ethereal Knives at 0.25 volley share)
     if not one_button:
         for _, grant_gem in other_groups:
             if granted_synergies._role(main_gem, grant_gem) == "decay":
-                rule_id = (
-                    "blade_vortex_herald_of_chayula_decay"
-                    if main_gem.name == "Blade Vortex"
-                    else "herald_of_chayula_decay_any_attack"
-                )
-                if allowed(rule_id, "decay", actor=grant_gem.name, action=main_gem.name, source="driver_payoff"):
+                if main_gem.name == "Blade Vortex":
+                    rule_id, rule_part = "blade_vortex_herald_of_chayula_decay", "decay"
+                elif main_gem.name in granted_synergies.DECAY_VOLLEYS:
+                    rule_id, rule_part = "herald_of_chayula_decay_any_attack", "decay"
+                else:
+                    rule_id, rule_part = "herald_of_chayula_decay_any_attack", "other_attacks"
+                if allowed(rule_id, rule_part, actor=grant_gem.name, action=main_gem.name, source="driver_payoff"):
                     return PayoffContext(
                         kind="herald_decay",
                         rule_id=rule_id,
-                        rule_part="decay",
+                        rule_part=rule_part,
                         driver_gem=main_gem,
                         payoff_gem=grant_gem,
                         host_gem=None,
@@ -626,12 +627,15 @@ def _apply_herald_decay_fast(
     if grant_w is None:
         return st, 0.0, ""
 
-    rule_id = ctx.rule_id or (
-        "blade_vortex_herald_of_chayula_decay"
-        if main_gem.name == "Blade Vortex"
-        else "herald_of_chayula_decay_any_attack"
-    )
-    if not allowed(rule_id, "decay", actor=grant_w.gem_name, action=main_gem.name, source="driver_payoff"):
+    if main_gem.name == "Blade Vortex":
+        default_rule, default_part = "blade_vortex_herald_of_chayula_decay", "decay"
+    elif main_gem.name in granted_synergies.DECAY_VOLLEYS:
+        default_rule, default_part = "herald_of_chayula_decay_any_attack", "decay"
+    else:
+        default_rule, default_part = "herald_of_chayula_decay_any_attack", "other_attacks"
+    rule_id = ctx.rule_id or default_rule
+    rule_part = ctx.rule_part or default_part
+    if not allowed(rule_id, rule_part, actor=grant_w.gem_name, action=main_gem.name, source="driver_payoff"):
         return st, 0.0, ""
 
     # When `searchedPayoff` is active in Lua, FullDPS already holds the scaled Decay explosion.

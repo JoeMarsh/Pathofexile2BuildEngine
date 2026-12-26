@@ -3765,6 +3765,28 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			reservationDpsMultiplier = safeNum(out.ReservationDpsMultiplier or 1),
 			movingSkillSpeed = safeNum(out.MovementSpeedWhileUsingSkill),
 			presenceRadius = safeNum(out.PresenceRadius),
+			presenceExposes = (function()
+				local db = modDB
+				while db do
+					local ems = db.mods and db.mods.EnemyModifier
+					if ems then
+						for i = 1, #ems do
+							local val = ems[i] and ems[i].value
+							local inner = val and val.mod
+							if inner and type(inner.name) == "string" and inner.name:match("^%a+Exposure$") then
+								for j = 1, #inner do
+									local tag = inner[j]
+									if type(tag) == "table" and tag.var == "EnemyInPresence" then
+										return true
+									end
+								end
+							end
+						end
+					end
+					db = db.parent
+				end
+				return false
+			end)(),
 			areaRadius = safeNum(out.AreaOfEffectRadius),
 			skillDuration = safeNum(out.Duration),
 			stormSeconds = stormSeconds(mainSkill, out),

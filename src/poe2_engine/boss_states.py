@@ -85,12 +85,12 @@ def boss_in_presence(main_gem, stats) -> bool:
 
 
 def distance_for_presence(cfg, main_gem, stats) -> None:
-    """Turning of the Seasons Exposes enemies in the Presence. Preview decides by the distance alone, and its 3.5 metres
-    for ranged skills would pay it all fight. Unless the skill or the rule keeps the boss inside, it stands just outside,
-    however large the passives make the Presence."""
-    inside = ("turning of the seasons" not in {str(n).lower() for n in getattr(stats, "allocated_asc_notables", None) or ()}
-              or boss_in_presence(main_gem, stats))
-    if not inside:
+    """Turning of the Seasons and Fury of the King Expose enemies in the Presence. Preview decides by the distance alone,
+    and its 3.5 metres for ranged skills would pay it all fight. Unless the skill or the rule keeps the boss inside, it
+    stands just outside, however large the passives make the Presence."""
+    exposes = (bool(getattr(stats, "presence_exposes", False))
+               or "turning of the seasons" in {str(n).lower() for n in getattr(stats, "allocated_asc_notables", None) or ()})
+    if exposes and not boss_in_presence(main_gem, stats):
         radius = max(10 * PRESENCE_METRES, getattr(stats, "presence_radius", 0.0))
         cfg["enemyDistance"] = max(int(radius) + 1, cfg.get("enemyDistance") or 0)
 

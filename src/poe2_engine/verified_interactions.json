@@ -1160,11 +1160,11 @@
       "id": "lightning_rod_chain_burst",
       "coverage": {
         "priority": 2,
-        "next": "A player on an endgame boss with rods and without Mirage Archers. At the careful 0.4 bursts a shot almost no build gains.",
+        "next": "Fix the 4 proxy_rotation.py defects (chainCount witness, 100 ms delay cap, multi-proj placement, moving-boss overlap) and count 1 Mirage-free 1.0.1 endgame boss clip (>=10 readable Lightning Arrow shots).",
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "The chain proxy defaults to two chains when none are supplied. It can start from the maximum rod count and lacks the Lightning Arrow timing override."
+            "note": "Phase 4 Batch 3 found 4 proxy_rotation.py defects: GroupWitness omits chainCount so ProxyActor.chains is always 0 (triggering hardcoded 2.0 bursts/shot fallback), compute_spatial_overlap assumes 10/10 rods hit moving bosses, 100 ms LA burst delay override is ignored, and multi-projectile rod placement / landing bursts are unmodeled."
           },
           "pob2": {
             "state": "partial",
@@ -1313,7 +1313,7 @@
               "conditions": "Campaign bosses, text of the count fixed beforehand, no late loss of Life without rods beside the boss."
             }
           ],
-          "next": "A player on an endgame boss with rods, without Mirage Archers, ten or more readable shots."
+          "next": "Phase 4 #8 (+21.28 max drop at 400/280, 5 builds): campaign 3-player mean is 0.97 (90% LCB 0.40) vs engine hardcoded fallback 2.0 (at 0.35-0.40 floor endgame lift is +0.0). Fix proxy_rotation.py defects (export chainCount onto GroupWitness -> ProxyActor.chains, enforce 100 ms LA burst delay cap, model multi-proj rod placement, remove 10/10 overlap assumption) and count 1 Mirage-free 1.0.1 endgame boss clip (>=10 readable shots)."
         },
         "rods_on_boss": {
           "kind": "benefit",
@@ -1327,20 +1327,20 @@
               "conditions": "0 to 35 s, too crowded to measure the distance of the rods"
             }
           ],
-          "next": "Measure on film how far the rods stand from the boss."
+          "next": "Measure planted rod proximity within 2.0 m on a moving Mirage-free 1.0.1 endgame boss (Control 2 in afzOOljNBP4 proved rods ~4 m away deal 0 boss damage; proxy_rotation.py currently assumes 10/10 overlap)."
         }
       },
       "validation": {
         "level": "weak",
-        "checked": "2026-12-25",
+        "checked": "2026-12-26",
         "patch": "poe2_1.0",
         "sources": [
           "Client build 27491293, ActiveSkills 749 and 93, stat sets 448 and 62",
           "https://www.youtube.com/watch?v=uCVqS-EywuU 0:00 to 0:35"
         ],
-        "checked_by": "Three auditors. The last two counted single shots on film.",
-        "refutation": "What the skill does holds, with a control. The rate holds only while the boss stands among the rods, and no endgame boss was countable.",
-        "score_effect": "Rules v3.34, bursts a shot 0.35, 0.8 and 1.2: endgame 0, 2.5 and 4.3, league start 0, hardcore 1.2, 9.6 and 9.8 points.",
+        "checked_by": "Three prior auditors; Phase 4 Batch 3 auditor on 26 December 2026",
+        "refutation": "Client mechanics and Controls 1-2 hold (zero 1.0.0 -> 1.0.1 delta in build 27643583), but campaign 3-player LCB is 0.40 bursts/shot (yielding +0.0 endgame lift), no Mirage-free endgame boss clip exists, and proxy_rotation.py's +21.28 Phase 4 lift came from broken chain readout (fallback 2.0) + 10/10 overlap.",
+        "score_effect": "Phase 4 ablation: +21.28 max drop at 400/280 (+9.76 median, 5 builds) driven by 2.0 fallback + 10/10 overlap; at cautious 0.35-0.40 bursts/shot endgame lift is +0.0. Stays 0 officially.",
         "overturned_by": "A fourth player on an endgame boss without Mirage Archers whose count keeps the low end well above 0.4."
       }
     },
@@ -2341,21 +2341,25 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Patch history explicitly excludes ice crystal on-kill effects. The exploratory generic 30% splash does not distinguish Herald ignite from Trampletoe."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Permanently Tier 3 (disproved_interaction), returning 0.0 bonus DPS even with allow_tier2=True for Frost Wall, Grim Pillars, Trampletoe, and Herald of Ash.",
+            "test": "tests/test_mechanic_primitives.py::test_frost_wall_overkill_disproved_blocked_even_with_allow_tier2"
           },
           "trainer": {
-            "state": "partial",
-            "note": "Frost Wall with either payoff earned zero bonus in normal proxy pricing controls."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Excluded at Tier 3 from both official and experimental candidate generation and proxy pricing.",
+            "test": "tests/test_stage1_packages.py::test_disproved_tier3_rules_are_always_blocked_even_in_experimental"
           },
           "pob2": {
             "state": "partial",
             "note": "Trampletoe item text describes a nearby enemy payoff. It does not establish that an ice crystal is an enemy kill."
           }
         },
-        "next": "Mark as disproved once the owner agrees."
+        "next": "None; permanently blocked at Tier 3 (disproved) unless a future patch restores on-kill triggers on Ice Crystals."
       },
-      "status": "unverified_hypothesis",
+      "status": "disproved",
       "producer": {
         "kind": "skill",
         "name": "Frost Wall|Glacial Bolt|Frozen Locus|Grim Pillars",
@@ -2366,33 +2370,45 @@
         "name": "Trampletoe|Herald of Ash",
         "primitive": "on_kill_explosion"
       },
-      "summary": "Overkilling friendly Ice Crystal segments (12,714 HP) with a massive single hit may trigger Trampletoe's 30% Overkill splash (2.0m) or Herald of Ash's Overkill Ignite onto an adjacent boss if friendly crystals qualify as killed enemies.",
+      "summary": "DISPROVED: Destroying friendly Ice Crystals (Frost Wall, Glacial Bolt, Frozen Locus, Grim Pillars) cannot trigger on-kill or Overkill effects such as Trampletoe or Herald of Ash (explicitly removed in Patch 0.2.0 and never reversed through 1.0.1).",
       "pricing_constraints": {
         "interaction_mode": "overkill_splash",
         "friendly_hit_allowed": true,
         "shatter_all_at_once": false,
         "destroy_on_single_hit": false,
-        "max_overlapping_explosions_per_target": 5,
-        "counts_as_killing_blow": true,
+        "max_overlapping_explosions_per_target": 0,
+        "counts_as_killing_blow": false,
         "can_receive_debuff": false,
         "requires_enemy_kill": true,
         "default_segment_spacing_m": 0.9,
         "object_hp_stat": "frost_wall_maximum_life"
       },
       "evidence": {
-        "source": "PoE2 1.0 Trampletoe unique + HeraldOfAshPlayer + FrostWallPlayer (server-unconfirmed in 1.0)",
+        "source": "GGG Patch 0.2.0 notes + PoE2 1.0.1 client build 27643583 (4/4 registry producers confirmed ActiveSkillType='IceCrystal': Frost Wall AS#59, Glacial Bolt AS#558, Frozen Locus AS#738, Grim Pillars AS#1222).",
         "url": "https://www.pathofexile.com/forum/view-thread/3740562",
         "stat_ids": [
           "frost_wall_maximum_life",
           "herald_of_ash_overkill_threshold_%",
           "herald_of_ash_%_overkill_damage_as_fire_attack_damage"
         ],
-        "validation": "Official notes of 0.2.0: \"Ice crystals can no longer apply on kill effects such as Herald of Ash and Trampletoe's overkill.\" The main notes from 0.3.0 to 1.0.0c take nothing back. The claim is refuted, its status waits for the owner."
+        "validation": "Official Patch 0.2.0 notes explicitly state: \"Ice crystals can no longer apply on kill effects such as Herald of Ash and Trampletoe's overkill.\" Every main patch note from 0.2.0b through 1.0.1 confirms zero reversal, and 1.0.1 build 27643583 confirms 4/4 registry producers carry ActiveSkillType='IceCrystal' and is_ice_crystal_explosion while Trampletoe and Herald of Ash require killed enemies.",
+        "patch": "poe2_1.0"
       },
-      "verification_questions": [
-        "Equip Trampletoe (or activate Herald of Ash), cast Frost Wall beside a lone boss, and one-shot a crystal with a high-damage hit: does the boss take the 30% Overkill splash / Herald of Ash Ignite?",
-        "If yes, does breaking N crystals simultaneously trigger N separate Overkill splashes on the same boss?"
-      ]
+      "verification_questions": [],
+      "validation": {
+        "level": "against",
+        "checked": "2026-12-26",
+        "patch": "poe2_1.0",
+        "sources": [
+          "https://www.pathofexile.com/forum/view-thread/3740562 (official Patch 0.2.0 notes: Ice crystals can no longer apply on kill effects such as Herald of Ash and Trampletoe's overkill)",
+          "PoE2 1.0.1 client build 27643583: Frost Wall AS#59, Glacial Bolt AS#558, Frozen Locus AS#738, Grim Pillars AS#1222 all carry ActiveSkillType='IceCrystal' and is_ice_crystal_explosion; KeywordPopups IceCrystals and Overkill",
+          "https://pathofexile2.com/community/post/24252 (Patch 0.2.0b through 1.0.1 patch notes: zero reversal)"
+        ],
+        "checked_by": "First auditor on 24 December 2026; adversarial second-auditor review on 26 December 2026",
+        "refutation": "Confirmed 4/4 registry producers are IceCrystal skills in 1.0.1 build 27643583 and zero patch notes from 0.2.0b through 1.0.1 reversed GGG's explicit removal. Permanently blocked at Tier 3 even in exploratory sweeps; valid crystal-explosion rules remain untouched.",
+        "score_effect": "Zero official change (was already excluded at Tier 2); now hard-blocked even in exploration.",
+        "overturned_by": "An official GGG patch note restoring on-kill or Overkill triggers from destroyed Ice Crystals."
+      }
     },
     {
       "id": "herald_of_chayula_decay_to_soulrend_extraction",
@@ -3772,7 +3788,7 @@
             "test": "tests/test_pob_optimizer_experimental.py::test_real_gear_locked_comparison_preserves_verified_output"
           }
         },
-        "next": "Count shockwave hits per monster in 1.0 footage of Sunder on a small pack without fire effects. Rings start at each monster hit, one area every 0.13 s."
+        "next": "Phase 4 #7 (+13.60 max drop, 8 builds, 4 pushed >=50, 100% from map-pack shockwave kills): remove disproved even-spacing override in research_search.py:8,137 (contradicts 3 patch 1.0 clips showing [0.9, 2.0, 3.3, 4.8, 6.5] m), fix SHOCKWAVE_DAMAGE=0.4 overstatement (Preview statSet=2 omits melee=true -> 0.28-0.295x bare and 0 Melee scaling), and count clean unconfounded 1.0.1 pack shockwave kills + Melee scaling test."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -3802,9 +3818,22 @@
         "validation": "Length and pace read from three 1.0 characters, 7.4 to 9.0 m at normal area: https://www.youtube.com/watch?v=OiTRX8kTTQ8 (166.07 to 171.42 s), https://www.youtube.com/watch?v=FrknVTdCZvE (1413.65 to 1465.06 s), https://www.youtube.com/watch?v=7phqg_Tyg8s (606.72 to 607.40 s). Their area was inferred from the width of the fissure. The 90% spacing and 60 degree angle in the client belong to cascade aftershocks, which come only from sources that exclude skills that create Fissures. An ordinary aftershock repeats the wave on the same line about 0.8 s later. In the official clip, from an older patch, shockwaves reach monsters outside the wave and one monster can take several. A lone boss takes none."
       },
       "verification_questions": [
-        "Does one monster take several shockwaves of one use of Sunder in 1.0, and how many at pack density?",
-        "Compare one isolated target with one adjacent enemy and a dense pack. Count primary and secondary hits separately per target."
-      ]
+        "In an unconfounded 1.0.1 Sunder pack clip (no Infernal Cry, Herald, or Armour-Break explosions), how many monsters outside the fissure corridor die to shockwaves and can one monster take multiple shockwaves?",
+        "Does +Melee Damage scale Sunder's Shockwave in-game (checking Preview statSet=2's missing melee flag), and does one Sunder use on an isolated boss without Aftershock deal strictly 1 primary hit?"
+      ],
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-26",
+        "patch": "poe2_1.0",
+        "sources": [
+          "PoE2 1.0.1 client build 27643583: ActiveSkills 239, GrantedEffects 118, stat sets 107 (Wave) and 108 (Shockwave)",
+          "Three patch 1.0 wave-geometry clips (OiTRX8kTTQ8, FrknVTdCZvE, 7phqg_Tyg8s) and Preview 1.0.1 (e1ac162a4) Wave vs Shockwave controls"
+        ],
+        "checked_by": "Prior wave-geometry auditor; Phase 4 Batch 3 auditor on 26 December 2026",
+        "refutation": "Lone-boss shockwave self-hit is disproved ('damaging other enemies') and research_search.py's even-spacing override is disproved by 3 patch 1.0 clips. Map-pack shockwave kills have 0 unconfounded 1.0 counts and sim.py SHOCKWAVE_DAMAGE=0.4 overstates Preview statSet=2 (0.28-0.295x bare, 0 Melee scaling).",
+        "score_effect": "Phase 4 ablation: +13.60 max drop (+7.09 median, 8 builds, 4 pushed >=50) solely from map-pack shockwave kills; stays 0 officially.",
+        "overturned_by": "Clean unconfounded 1.0.1 Sunder pack footage with counted shockwave kills and verified Shockwave damage scaling."
+      }
     },
     {
       "id": "shield_wall_blast_shape",
@@ -5100,11 +5129,12 @@
       },
       "verification_questions": [
         "How many slams a second does one totem make at a known attack time?",
-        "Which share of its slams reaches a boss that moves, counted by slam and not by life lost?"
+        "Which share of its slams reaches a boss that moves, counted by slam and not by life lost?",
+        "In 3 independent 1.0.1 Spell Totem + Ancestral Bond boss fights, what are the realized single-totem cast cadence, survival time, Mana drain per cast, and moving-boss hit share for delayed spells (Comet) vs direct spells?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Count single slams on a 1.0.1 film. Prove a supply of Endurance Charges.",
+        "next": "Generalize totem_placement.price() to price Spell Totem (count * standing Mana/Life/ES and placement share, without AWT 0.5 pause), then count 3 independent 1.0.1 Spell Totem + Ancestral Bond boss fights and single AWT slams; prove an Endurance Charge supply.",
         "systems": {
           "trainer": {
             "state": "partial",
@@ -5113,7 +5143,7 @@
           },
           "engine": {
             "state": "partial",
-            "note": "The paid boss cycle and the verifier refuse a totem without reserved Spirit. The price counts the filmed share, the pause, the Mana of every slam and the placement time. Spell Totem earns nothing, so a build that rests on it is refused.",
+            "note": "The paid boss cycle and verifier refuse a totem without reserved Spirit. AWT prices filmed share (0.30), pause, Mana of every slam, and placement time. Spell Totem earns nothing; Phase 4 Batch 1 found totem_placement.py:40 skips price() for Spell Totem (must be generalized before any future re-ablation).",
             "test": "tests/test_totem_placement.py::test_preview_builds"
           },
           "pob2": {
@@ -5235,7 +5265,7 @@
               ]
             }
           ],
-          "next": "Count a boss fight with Spell Totem."
+          "next": "Phase 4 #1 (+52.67 max drop, 3 structural collapses): 1.0.1 SS#152/153 confirmed (-25% cast speed, 2 base limit -> 4 with Ancestral Bond, no AWT idle pause), but totem_placement.py:40 hardcodes 'Ancestral Warrior Totem' so opening spell_totem bypassed placement deduction, DPS scaling, and multi-totem Mana scaling (1x Mana when count>1). Fix totem_placement.price() for Spell Totem first, then count 3 independent 1.0.1 Spell Totem + Ancestral Bond boss fights (Spirit drop, Mana per cast, cast cadence, survival, and moving-boss hit rate for Comet vs direct spells)."
         }
       },
       "validation": {
@@ -6044,11 +6074,12 @@
             "The effect is active for the stated share of the fight",
             "Preview excludes the skill from full DPS"
           ],
-          "next": "What triggers Mirage Deadeye, what is its real cooldown with supports, and what share of main-skill damage does it deal to one target?"
+          "next": "Phase 4 #6 (+14.94 max drop, 30 builds, 2 pushed >=50): 1.0.1 GE#451-453 (SS#565-567) confirms Projectile Attack trigger (Bow/Crossbow/Spear), 0 Spirit, 5s dur (6s Q20) / 10s CD, -50% damage, CannotConsumeCharges, and 6 Crossbow *AmmoPlayer gems lacking MirageArcherCanUse. Current scoring.py:194 flat 1.25x main-skill multiplier is DISPROVED (pays +25% on empty Mirage group, applies to map packs, overpays Rapid Shot + Shockburst Shards ~18x and Spiral Volley w/ 3 Frenzy ~15x). Replace with additive boss-only socketed secondary-skill Mirage DPS, test Crossbow socketing in-game, and count >=3 boss spawns on 1.0.1 film."
         }
       },
       "verification_questions": [
-        "What triggers Mirage Deadeye, what is its real cooldown with supports, and what share of main-skill damage does it deal to one target?"
+        "Can the 6 Crossbow gems whose primary *AmmoPlayer lacks MirageArcherCanUse (Shockburst Shards, Galvanic Rounds, Armour Piercing Rounds, Fragmentation Rounds, Incendiary Shot, Ice Shards) be socketed into Mirage Deadeye in 1.0.1?",
+        "In 1.0.1 lone-boss footage (>=3 Bow and >=3 Crossbow spawns), what is the Mirage's actual firing uptime, reload/Heat behavior, and moving-boss hit fraction during its 5-6 s duration?"
       ],
       "coverage": {
         "priority": 2,
@@ -6072,7 +6103,20 @@
             "note": "Preview exports the skill outside full DPS. Its own trigger rate was not compared with the estimate."
           }
         },
-        "next": "What triggers Mirage Deadeye, what is its real cooldown with supports, and what share of main-skill damage does it deal to one target?"
+        "next": "Remove/replace disproved flat 1.25x main-skill multiplier in scoring.py:194 with additive boss-only socketed secondary-skill Mirage DPS (respecting -50% dmg and CannotConsumeCharges); run 5s in-game Crossbow socket check for the 6 *AmmoPlayer gems and measure realized boss attack uptime on 1.0.1 film."
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-26",
+        "patch": "poe2_1.0",
+        "sources": [
+          "PoE2 1.0.1 client build 27643583: PassiveSkills 7394, GemEffects 980, GrantedEffects 451-453, stat sets 565-567",
+          "PoB2 Preview 1.0.1 (e1ac162a4) live controls for Crossbow (Rapid Shot + 8 secondaries) and Bow (Spiral Volley w/ 3 Frenzy Charges)"
+        ],
+        "checked_by": "Phase 4 Batch 3 auditor on 26 December 2026",
+        "refutation": "Fixed client record is proven, but the current flat 1.25x main-skill multiplier (scoring.py:194) is disproved: it pays +25% even on an empty Mirage Deadeye group, applies to map packs, and overstates Rapid Shot + Shockburst Shards (~18x) and Spiral Volley w/ 3 Frenzy Charges (~15x). Realized boss targeting/uptime remains unmeasured.",
+        "score_effect": "Phase 4 ablation: +14.94 max drop (+2.91 median, 30 builds, 2 pushed >=50) from the disproved 1.25x multiplier; stays 0 officially.",
+        "overturned_by": "Replacing flat 1.25x with boss-only socketed secondary-skill Mirage DPS backed by 1.0.1 Crossbow socket confirmation and >=3 filmed lone-boss spawns."
       }
     },
     {
@@ -7726,7 +7770,9 @@
         "validation": "A chain over the damage rolls gives 275 for three equal elements, 180 to 200 for two close ones and 100 for one dominant element. 64 saved builds were priced at 300. Hits of the other skills in the cycle move the price by 0.99 to 1.014. Testing the Skill Speed threshold of 250 against the mean overpays by at most 1.5%. Resistances first would leave 0.83 in the worst case."
       },
       "verification_questions": [
-        "Is the highest element taken before or after the enemy's resistances?"
+        "Is the highest element taken before or after the enemy's resistances on an uneven-resist boss with damage panel visible?",
+        "Does 20 Fire + 20 Cold Affinity (total 40, each gauge < 30) grant +6% more Elemental Damage (floor(total/30) vs sum(floor(gauge_i/30)))?",
+        "With Painter's Servant and symmetric damage, do all three Affinity arcs climb together (independent per-element rolls) or lock to one element?"
       ],
       "coverage": {
         "priority": 2,
@@ -7739,7 +7785,7 @@
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview takes a number typed by the user."
+            "note": "Preview takes a typed configResonanceCount and models floor(total/30) + 250 Skill Speed threshold. Phase 4 Batch 1 found engine_bridge.lua:3105 reads post-resist Min/Max instead of StoredHitMin/Max."
           },
           "trainer": {
             "state": "tested",
@@ -7748,7 +7794,7 @@
             "patch": "poe2_1.0"
           }
         },
-        "next": "Settle the order of resistances and Affinity."
+        "next": "Fix engine_bridge.lua elementRolls to export true pre-resist StoredHitMin/Max + gem-level gain, then run the 3 in-game Trinity checks (uneven-resist order, 20+20 step floor, Painter's Servant roll independence)."
       },
       "parts": {
         "one_element_full": {
@@ -7808,7 +7854,7 @@
           "state": "unresolved",
           "scope": "Affinity above 90. It depends on whether the highest element is chosen before or after Resistances.",
           "evidence": [],
-          "next": "A Trinity player on a boss with uneven Resistances with the damage panel visible."
+          "next": "Phase 4 #2 (+15.34 max drop, 63-67 builds, 9 pushed >=50): engine_bridge.lua:3105-3110 reads post-resist skOut[dtype..'Min/Max'] (with baked-in 24/0/12 boss resists) instead of pre-resist StoredHitMin/Max, fabricating multi-element credit, and combat_mechanics.py:72 hardcodes TRINITY_GAIN=13. Fix bridge to export true pre-resist StoredHitMin/Max and gem-level gain, then run 3 in-game checks: (1) uneven-resist boss with visible damage panel, (2) 20+20 Affinity tooltip check (floor(total/30) vs per-gauge floor), (3) Painter's Servant 3-arc roll independence check."
         }
       },
       "validation": {
@@ -10778,7 +10824,7 @@
     },
     {
       "id": "herald_of_chayula_decay_any_attack",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "skill",
         "name": "Herald of Chayula",
@@ -10789,7 +10835,7 @@
         "name": "Dreamer's Wrath",
         "primitive": "consumes_debuff"
       },
-      "summary": "Herald of Chayula adds Decay to every Attack Hit that is not a Herald's own, whatever the skill. A volley of Ethereal Knives hits a lone boss with several knives, and each adds its own Decay for the explosion of Dreamer's Wrath. Knives thrown from Stealth do not Hit and give none. Paid for Ethereal Knives only, because no other attack has been counted.",
+      "summary": "Herald of Chayula adds Decay to every non-Herald Attack Hit. A non-Stealth volley of Ethereal Knives hits a lone boss with several knives, and each adds its own Decay for the explosion of Dreamer's Wrath (paid strictly for Ethereal Knives at a cautious 0.25 volley share, 3.75 of 15 knives). Stealth Ethereal Knives (stat set 2, fakeHit) do not Hit and inflict 0 Decay. Whirling Blades and all other uncounted attacks remain excluded and unpaid.",
       "pricing_constraints": {
         "interaction_mode": "decay_detonation",
         "friendly_hit_allowed": false,
@@ -10802,12 +10848,12 @@
         "default_segment_spacing_m": 1.0
       },
       "evidence": {
-        "source": "PoE2 1.0 client text of Herald of Chayula: makes your non-Herald Attack Hits inflict Decay.",
+        "source": "PoE2 1.0.1 client build 27643583: ActiveSkills 938, 939, 1345; GrantedEffects 447, 448, 746; stat sets 559, 561, 562, 959, 960; KeywordPopups 176, 441, 1069.",
         "patch": "poe2_1.0",
         "stat_ids": [
           "skill_grants_apply_X_decay_on_hit_with_non_herald_attacks"
         ],
-        "validation": "The price counts Decay for a quarter of a volley. Five public characters move from 1,824 to 25,044 damage a second on a boss to 104,442 to 356,360, the film averages about 284,000 with other gear. Three counted volleys show at least 20, 16 and 7 hits. No saved build takes the passive that grants the herald, the search offers it once the rule is open.",
+        "validation": "Verified strictly for Ethereal Knives at 0.25 volley share (3.75 of 15 knives, below 54% of the lowest observed count of 7 and below the 5.7 shotgun overlap factor). Three counted volleys show at least 20 (RSi_xSDDbNk), 16 (ggL6UQpM9uA), and 7 (Zp-MRDAAv_A) hits; zero stat changes between 1.0.0 and 1.0.1 (build 27643583). Stealth Ethereal Knives (SS#960 fakeHit) produces DecayOnHit=0 in Preview 1.0.1. Whirling Blades and all other uncounted sustained attacks remain strictly excluded/unpaid.",
         "url": "https://www.youtube.com/watch?v=ggL6UQpM9uA"
       },
       "verification_questions": [
@@ -10819,14 +10865,22 @@
         "next": "Count volleys of Whirling Blades on lone bosses and pay them behind the same gate.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Ethereal Knives are priced behind the gate with the cycle of Blade Vortex. Every other attack earns nothing.",
-            "test": "tests/test_knife_decay.py::test_the_cautious_share_of_a_volley_adds_decay_and_the_explosion_is_paid_once"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Ethereal Knives are priced at 0.25 volley share with the Blade Vortex Decay cycle; Stealth EK (statSet=2) inflicts 0 Decay and Whirling Blades plus all uncounted sustained attacks earn nothing.",
+            "test": "tests/test_knife_decay.py::test_live_verified_rule_pays_ethereal_knives_only_and_blocks_other_attacks"
           },
           "trainer": {
-            "state": "partial",
-            "note": "With the rule open the search offers the herald as one start among others and does not lock it.",
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Official search offers Herald of the Dreamer as an optional start for Ethereal Knives only; Whirling Blades and uncounted attacks stay excluded.",
             "test": "tests/test_knife_decay.py::test_open_rule_reaches_only_counted_volleys"
+          },
+          "pob2": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Preview 1.0.1 outputs DecayOnHit > 0 on Standard Ethereal Knives (statSet=1) and DecayOnHit = 0 on Stealth Ethereal Knives (statSet=2, fakeHit).",
+            "test": "tests/test_knife_decay.py::test_stealth_ethereal_knives_inflicts_no_decay_and_earns_no_lift"
           }
         }
       },
@@ -10957,7 +11011,7 @@
         },
         "decay": {
           "kind": "benefit",
-          "state": "unresolved",
+          "state": "supported",
           "scope": "The paid rotation itself, for Ethereal Knives. The engine asks for this part before it pays.",
           "depends_on": [
             "eligibility",
@@ -10975,10 +11029,36 @@
               "kind": "engine_control",
               "namespace": "engine",
               "test": "tests/test_knife_decay.py::test_closed_rule_leaves_search_groups_and_price_alone"
+            },
+            {
+              "kind": "engine_control",
+              "namespace": "engine",
+              "test": "tests/test_knife_decay.py::test_stealth_ethereal_knives_inflicts_no_decay_and_earns_no_lift"
             }
           ],
           "control": "tests/test_knife_decay.py::test_open_rule_reaches_only_counted_volleys",
-          "next": "A second auditor tries to refute the volley count. Then set this part to supported and the rule to verified."
+          "next": "None."
+        }
+      },
+      "validation": {
+        "level": "good",
+        "checked": "2026-12-26",
+        "patch": "poe2_1.0",
+        "sources": [
+          "PoE2 1.0.1 client build 27643583: ActiveSkills 938, 939, 1345; GrantedEffects 447, 448, 746; stat sets 559, 561, 562, 959, 960; KeywordPopups 176, 441, 1069",
+          "https://www.youtube.com/watch?v=RSi_xSDDbNk (6:54.27-6:54.53, Kosis lone boss Impale 0 -> 20; 7:03.2 boss explosion)",
+          "https://www.youtube.com/watch?v=ggL6UQpM9uA (8:10.80-8:10.87, lone boss Impale 0 -> 16; 8:16.45 boss explosion)",
+          "https://www.youtube.com/watch?v=Zp-MRDAAv_A (3:35.4-3:35.7, normal monster Impale 0 -> 7)",
+          "https://pathofexile2.com/community/post/24252 (1.0.1 patch notes; zero stat or damage change for Herald of Chayula or Ethereal Knives)"
+        ],
+        "checked_by": "First auditor on 24 December 2026; adversarial second-auditor review on 26 December 2026",
+        "refutation": "Tested small-n sensitivity (n=3), giant-boss outlier (ggL6UQpM9uA size 14), unknown Multishot/DW volley denominators, Stealth Ethereal Knives (SS#960 fakeHit yields DecayOnHit=0 in Preview 1.0.1), and uncounted non-EK sustained attacks. Even under maximum plausible denominators (20-23 knives), 0.25 * 15 = 3.75 paid hits stays below 54% of the smallest observed count (7) and below the 5.7 shotgun overlap factor. Whirling Blades and all other uncounted attacks remain excluded/unpaid.",
+        "score_effect": "Scoped strictly to Ethereal Knives at 0.25 volley share (five public EK characters move from 1,824-25,044 to 104,442-356,360 boss DPS, matching filmed ~284,000); Whirling Blades and all other uncounted attacks earn 0 credit.",
+        "overturned_by": "Three clean 1.0.1 non-Stealth Ethereal Knives boss volleys averaging fewer than 4 hits on a normal-sized boss, or a patch that caps or adds a duration to Decay.",
+        "rate": {
+          "value": 0.25,
+          "unit": "share of one Ethereal Knives volley adding Decay",
+          "basis": "3.75 of 15 knives (<54% of lowest observed count 7, <24% of 16, <19% of >=20 across RSi_xSDDbNk, ggL6UQpM9uA, Zp-MRDAAv_A), strictly below 5.7 shotgun overlap"
         }
       }
     },
@@ -12248,11 +12328,11 @@
       },
       "verification_questions": [
         "How many seconds lie between two Gathering Storms of a second player whose attack time is known?",
-        "In what share of uses does a player of patch 1.0 release Perfect Strike inside the window?"
+        "Across >=20 boss releases from >=2 patch 1.0/1.0.1 Perfect Strike players, what share hit the 300 ms (195 ms with WoO II) window and what is the real inter-release cadence?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Find a second 1.0 player of Gathering Storm, and any 1.0 film of Perfect Strike.",
+        "next": "Count >=20 Perfect Strike boss releases across >=2 patch 1.0/1.0.1 players (fire-wave rate, Window of Opportunity II, inter-release time vs attack time), and find a second 1.0 player of Gathering Storm.",
         "systems": {
           "trainer": {
             "state": "partial",
@@ -12320,7 +12400,7 @@
               "conditions": "Patch 0.5, 0.5 to 23.5 s, 15 of 17 uses with the fire wave of a perfect hit, none at 21.23 and 21.84 s."
             }
           ],
-          "next": "Find a 1.0 film. 15 of the 27 uses come from one damage clip."
+          "next": "Phase 4 #3 (+26.20 max drop at 400/280, 11 builds, 6 pushed >=50): 1.0.1 PerfectStrikePlayer (GE#371, SS#458/459, 300 ms base window / 195 ms with Window of Opportunity II, no quality window scaling, 3.74x-5.42x timed/plain hit ratio on Preview 1.0.1) is confirmed, but 0 patch 1.0/1.0.1 boss films exist (all 23/27 counted uses are pre-1.0). Count >=20 Perfect Strike boss releases across >=2 patch 1.0/1.0.1 players (fire-wave hit rate, aborted channels, Window of Opportunity II usage, and real inter-release interval)."
         },
         "gathering_storm": {
           "kind": "frequency",
@@ -12428,12 +12508,12 @@
         "url": "https://poe2db.tw/us/Charged_Mark"
       },
       "verification_questions": [
-        "In a 1.0 boss fight with Sniper's Mark and Charged Mark, for what share of the time is the boss Shocked by the ground?",
-        "Does the player's Shock Magnitude change the Shock of the ground?"
+        "In 1-3 clean 1.0/1.0.1 boss fights with Sniper's Mark and Charged Mark (without Freeze pinning), for what share of each 6 s ground window is the boss Shocked by the ground?",
+        "Does a local Shock Magnitude support linked to the main skill (rather than global/tree or Mark-linked Shock Magnitude) scale Charged Mark's Shocked Ground?"
       ],
       "coverage": {
         "priority": 3,
-        "next": "Find a 1.0 boss fight with Sniper's Mark and Charged Mark and read the Shock icon. The other four Marks stay unpaid until then.",
+        "next": "Count 1-3 clean 1.0/1.0.1 boss clips with Sniper's Mark + Charged Mark (no Freeze/Electrocute pin) to measure real Shock icon uptime during each 6 s ground window, and verify whether main-skill-local Shock Magnitude supports affect Charged Mark's ground.",
         "systems": {
           "trainer": {
             "state": "partial",
@@ -12528,7 +12608,7 @@
               "conditions": "Melee, Arbiter of Divinity: 9.75 of 30 s in 5 windows."
             }
           ],
-          "next": "Read the Shock icon in a 1.0 boss fight with Sniper's Mark and Charged Mark."
+          "next": "Phase 4 #11 (+8.15 max drop, +0.37 median, 26 builds): 1.0.1 GE#1447/1448 (SS#1673/1674) confirms 100% trigger, 6.0 s dur, 2.3 m @Lv20, 20% base Shock; global/tree Shock Magnitude scaling is observed across 3 patch 1.0 bow films (44% Shock) and Preview 1.0.1 (caveat: Preview applies main-skill-local Shock Magnitude supports to OnShockedGround). Zero filmed 1.0 Sniper's Mark + Charged Mark boss fights exist; count 1-3 clean unpinned Sniper's Mark + Charged Mark boss clips and check local vs global Shock Magnitude."
         },
         "leaving_the_ground": {
           "kind": "eligibility",
@@ -12559,6 +12639,19 @@
             }
           ]
         }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-26",
+        "patch": "poe2_1.0",
+        "sources": [
+          "PoE2 1.0.1 client build 27643583: SupportChargedMarkPlayer GE#1447/SS#1673, TriggeredChargedMarkPlayer GE#1448/SS#1674, KeywordPopups 146, GameConstants 55",
+          "Three patch 1.0 Freezing Mark bow clips (dGPT95f2H6U, F_895wMk530, JpUYT6paOAY) showing 44% Shock Magnitude scaling and instant drop on exit; 5 substitute no-ground boss-movement films"
+        ],
+        "checked_by": "First auditor; Phase 4 Batch 3 auditor on 26 December 2026",
+        "refutation": "Ground creation, leaving-ground expiry, and global Shock Magnitude scaling are supported (with a Preview caveat for main-skill-local Shock Magnitude supports), but 0 filmed 1.0 boss fights use Sniper's Mark + Charged Mark without Freeze pinning.",
+        "score_effect": "Phase 4 ablation: +8.15 max drop (+0.37 median, 26 builds); stays 0 officially and parked at priority 3.",
+        "overturned_by": "Clean 1.0/1.0.1 Sniper's Mark + Charged Mark boss footage measuring real Shock icon uptime during each 6 s ground window."
       }
     },
     {
@@ -13082,11 +13175,12 @@
         "validation": "195 saved builds at 50 points or more. Flame Wall with Fire Exposure ignites often enough in all 84 builds. Cold Exposure on Eye of Winter, Frost Bomb or Skeletal Frost Mages has almost no Freeze of its own in 70 builds, and Lightning Exposure on Orb of Storms or Tempest Bell falls below 70% in 23."
       },
       "verification_questions": [
+        "Does Flame Wall (non-hit burning / fakeHit) linked to Fire Exposure inflict Exposure on a boss, and can hitting Exposure carriers refresh 8 s Exposure on an already-Ignited/Shocked boss?",
         "Does the hit that completes a Freeze have to belong to the linked skill when another skill built up most of it?"
       ],
       "coverage": {
         "priority": 1,
-        "next": "Films of three players who link Fire Exposure to Flame Wall, with no other source of Exposure in the build.",
+        "next": "Fix boss_states.py (reject avgDmg<=0 fakeHit carriers, use actual rotation hit rate instead of spam w.speed) and utility_upkeep Mana billing; run controlled in-game tests for Flame Wall + Fire Exposure and already-ailmented Exposure refresh (Rapid Shot / Orb of Storms).",
         "systems": {
           "trainer": {
             "state": "tested",
@@ -13157,26 +13251,26 @@
           "state": "unresolved",
           "scope": "How long a boss stays Exposed by a linked support.",
           "evidence": [],
-          "next": "Films of three players who link Fire Exposure to Flame Wall, with no other source of Exposure in the build."
+          "next": "Phase 4 #4 (+12.78 max drop, 34-51 builds, 6 pushed >=50; 0/51 link Exposure Support to main skill; 20/51 use Flame Wall fakeHit): Batch 1 exposed three engine defects: (1) Flame Wall (fakeHit, avgDmg=0) reports 100% ignite via 8s spam Flammability stacking despite non-hit burning; (2) boss_states.py:64 uses full-spam w.speed for utility/partner skills (Orb of Storms max 6 bolts/orb, Rapid Shot combo); (3) utility_upkeep charges 0 Mana for Exposure utilities (321-428 Mana/cast). Fix all three defects, run a 2-min in-game Flame Wall + Fire Exposure test, and verify whether hitting Exposure carriers refresh 8s Exposure on an already-Ignited/Shocked boss."
         }
       },
       "validation": {
         "level": "weak",
-        "checked": "2026-12-25",
+        "checked": "2026-12-26",
         "patch": "poe2_1.0",
         "sources": [
           "client build 27643583 (1.0.1), GrantedEffectStatSets 8929 to 8931 and GemEffects 585 to 587",
           "The three supports are the same in 1.0.0 and 1.0.1"
         ],
-        "checked_by": "two auditors in December, two more on 25 December for the side door",
-        "refutation": "Nothing shows the uptime. The second auditor of the side door confirmed it and removed two exemptions of the first patch.",
-        "score_effect": "Closing the side door costs 12 of 40 linked builds 0.02 to 1.86 points. Five Earthshatter builds with Exposing Cry on Infernal Cry, which never hits, lose 0.21 to 0.54. Opened, the rule would add 1.3 points on average to 17 Flame Wall builds, 3.65 at most.",
+        "checked_by": "two auditors in December, two on 25 December for the side door, Phase 4 Batch 1 auditor on 26 December 2026",
+        "refutation": "Nothing shows uptime. Phase 4 Batch 1 census of all 51 affected builds found 0/51 link Exposure Support to their main skill, 20/51 link Fire Exposure to Flame Wall (fakeHit, avgDmg=0), and three engine defects (fakeHit Flammability spam, utility spam-rate w.speed, and 0 Mana in utility_upkeep) inflated the ablation lift.",
+        "score_effect": "Phase 4 ablation: +12.78 max drop (+1.94 median, 6 pushed >=50, 34-51 builds, led by Flame Wall fakeHit carriers). Remains closed at 0 official credit.",
         "overturned_by": "A boss film with a linked support on which the Exposure icon stays."
       }
     },
     {
       "id": "exposure_default_value",
-      "status": "unverified_hypothesis",
+      "status": "verified",
       "producer": {
         "kind": "state",
         "name": "Exposure"
@@ -13185,23 +13279,21 @@
         "kind": "state",
         "name": "Elemental Resistances of an enemy"
       },
-      "summary": "Since 1.0.0 Exposure lowers Elemental Resistances by 30% unless its source names another value. Preview still takes 20%. On a Unique monster half of it counts, 15% instead of 10%.",
+      "summary": "Since 1.0.0 Exposure lowers Elemental Resistances by 30% unless its source names another value, and half of that (-15%) on Unique monsters (50% less Exposure effect). Upstream PoB2 Preview 1.0.1 (PR #3057) matches -30% / -15% natively, and the engine bridge shim handles older checkouts.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "Official 1.0.0 notes and KeywordPopups 152 of client Steam 27491293.",
+        "source": "Official 1.0.0 notes, PoE2 1.0.1 client build 27643583 KeywordPopups 152, and upstream PoB2 Preview 1.0.1 (PR #3057, commit e1ac162a4).",
         "url": "https://pathofexile2.com/community/post/683",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "A Flameblast build with Flame Wall and Fire Exposure deals 3% more to a boss. Six leaders gain 0.2 to 0.7 points."
+        "validation": "Zero printed-value mismatches across all 1.0.1 Exposure sources (Frost Bomb, Oil Grenade, Oil Barrage, Primal Strikes, Candlemakers Incinerate, Support Refraction, The Whispering Ice, Vaal Exposure mod, Stripped Defences). Verified live on both Preview 1.0.1 and the bridge shim: 1.30x on Normal and 1.15x on Pinnacle across Fire, Cold, and Lightning. Six leaders gain 0.2 to 0.7 points (+3% boss DPS on Flameblast with Flame Wall and Fire Exposure); Exposure uptime remains strictly gated under exposure_support_ailment."
       },
-      "verification_questions": [
-        "Do Exposure sources of Preview that print a number still have the value of the 1.0 client?"
-      ],
+      "verification_questions": [],
       "coverage": {
         "priority": 2,
-        "next": "Send the value to official PoB2.",
+        "next": "Confirm live site export reflects -30% (-15% Unique) Exposure on next rebuild.",
         "systems": {
           "engine": {
             "state": "tested",
@@ -13210,8 +13302,10 @@
             "test": "tests/test_exposure_and_presence.py::test_exposure_lowers_resistance_by_30_and_half_of_that_on_a_boss"
           },
           "pob2": {
-            "state": "missing",
-            "note": "Preview and Official take 20%."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Upstream PoB2 PR #3057 updated Preview 1.0.1 (e1ac162a4) to BASE 30 across ConfigOptions, ModParser (15/15 defaults), CalcPerform and ModCache; bridge shim safely no-ops on Preview 1.0.1.",
+            "test": "tests/test_exposure_and_presence.py::test_exposure_lowers_resistance_by_30_and_half_of_that_on_a_boss"
           },
           "website": {
             "state": "partial",
@@ -13231,9 +13325,36 @@
               "patch": "poe2_1.0",
               "url": "https://pathofexile2.com/community/post/683",
               "text": "Exposure now applies -30% to Elemental Resistances if not otherwise specified"
+            },
+            {
+              "namespace": "client",
+              "kind": "client_text",
+              "client_build": "27643583",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 152",
+              "text": "By default it lowers [Resistances] by -30% and lasts for 4 seconds ... 50% less Exposure effect on Unique monsters."
+            },
+            {
+              "namespace": "engine",
+              "kind": "engine_control",
+              "test": "tests/test_exposure_and_presence.py::test_exposure_lowers_resistance_by_30_and_half_of_that_on_a_boss"
             }
           ]
         }
+      },
+      "validation": {
+        "level": "strong",
+        "checked": "2026-12-26",
+        "patch": "poe2_1.0",
+        "sources": [
+          "https://pathofexile2.com/community/post/683 (official 1.0.0 patch notes: Exposure now applies -30% to Elemental Resistances if not otherwise specified)",
+          "PoE2 1.0.1 client build 27643583: KeywordPopups 152 (-30% default, 50% less on Unique = -15%) and full printed-number Exposure audit (0 mismatches)",
+          "Upstream PoB2 Preview 1.0.1 (PR #3057, commit e1ac162a4): ConfigOptions.lua, ModParser.lua, CalcPerform.lua, ModCache.lua"
+        ],
+        "checked_by": "First auditor on 24 December 2026; adversarial second-auditor review on 26 December 2026",
+        "refutation": "Cross-checked every printed-number Exposure source in the 1.0.1 client against Preview 1.0.1 (Frost Bomb, Oil Grenade, Oil Barrage, Primal Strikes, Candlemakers Incinerate, Support Refraction, The Whispering Ice, Vaal Exposure mod, Stripped Defences): zero mismatches. Confirmed Exposure uptime remains strictly gated under unverified exposure_support_ailment.",
+        "score_effect": "+0.2 to +0.7 points on six leaders; +3% boss DPS on Flameblast with Flame Wall and Fire Exposure (fixed value only).",
+        "overturned_by": "An official GGG patch note changing the default Exposure value or Unique Exposure scaling."
       }
     },
     {
@@ -13333,12 +13454,12 @@
         "kind": "state",
         "name": "Withered"
       },
-      "summary": "The aura gives one Withered every 1.4 to 1.8 seconds to enemies in the Presence, 4 metres around the player. The engine counted the boss inside it for the whole fight with every skill. Since v3.34 the notable Turning of the Seasons asks the same question: it Exposes enemies in the Presence, and Path of Building counted ranged players as 3.5 metres away for the whole fight.",
+      "summary": "Withering Presence applies one Withered stack every 1.42 to 1.80 seconds to enemies in the 4-metre Presence; each stack lasts 6.0 seconds base (+1.0 s at 20% quality), expires independently (BuffDefinitions 499 MergeMode=1), and adds 5% increased all Damage Over Time taken up to 10 stacks (+50%, KeywordPopups 105). Turning of the Seasons and Fury of the King (Mods 9666) ask the same contact question for Presence Exposure: ranged and minion builds stand outside Presence unless ranged_contact is proven.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client: ActiveSkills 940, KeywordPopups 162 and 105, GrantedEffectStatSets 563 (6,000 ms), BuffDefinitions 499 (limit 10).",
+        "source": "PoE2 1.0.1 client build 27643583: ActiveSkills 940, GrantedEffects 449, GrantedEffectStatSets 563 (6,000 ms base, +1,000 ms Q20), KeywordPopups 162 and 105 (5% increased all DoT taken), BuffDefinitions 499 (MergeMode=1, limit 10), PassiveSkills 7234 (Turning of the Seasons), Mods 9666 (Fury of the King).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "skill_withering_presence_frequency_ms",
@@ -13362,10 +13483,10 @@
             "patch": "poe2_1.0"
           },
           "engine": {
-            "state": "partial",
-            "note": "A ranged or Minion build with Turning of the Seasons stands just outside its Presence, also when passives enlarge it. The unique talisman with the same line is not covered.",
-            "test": "tests/test_boss_states.py::test_exposure_in_the_presence_needs_the_boss_inside",
-            "patch": "poe2_1.0"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Ranged and Minion builds with Turning of the Seasons OR Fury of the King (Mods 9666, exported via bridge presenceExposes) stand just outside their Presence, including when passives enlarge Presence radius; melee and <=4 m short-reach skills keep Presence Exposure and periodic_wither stacks.",
+            "test": "tests/test_exposure_and_presence.py::test_fury_of_the_king_presence_exposure_requires_boss_inside_presence"
           }
         },
         "parked": {
@@ -13411,12 +13532,24 @@
         },
         "stacks_end_alone": {
           "kind": "frequency",
-          "state": "unresolved",
-          "scope": "Each stack seems to end by itself 6 seconds after it was applied, so a boss that walks away loses one every 1.4 to 1.8 seconds. This follows from the merge mode and limit that Withered (BuffDefinitions 499) shares with Critical Weakness (2368). The payment assumes it, and a shared timer would only give more stacks.",
+          "state": "supported",
+          "scope": "Each Withered stack expires independently after its 6.0 s base duration (+1.0 s at 20% quality; WitheringPresencePlayer stat set 563) and grants 5% increased all Damage Over Time taken up to 10 stacks (KeywordPopups 105). BuffDefinitions 499 carries MergeMode=1 (per-stack independent timers, matching Critical Weakness BuffDefinitions 2368), confirmed by three independent patch 1.0 films stepping down one stack at a time. Independent expiry is also strictly conservative.",
           "evidence": [
             {
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
+              "patch": "poe2_1.0",
+              "kind": "client_stat",
+              "effect": "WitheringPresencePlayer",
+              "stat_set": 563,
+              "ids": [
+                "base_skill_effect_duration",
+                "skill_withering_presence_frequency_ms"
+              ]
+            },
+            {
+              "namespace": "client",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
               "kind": "client_text",
               "row": "KeywordPopups 105",
@@ -13424,25 +13557,40 @@
             },
             {
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
               "kind": "client_text",
               "row": "KeywordPopups 201",
-              "text": "If not otherwise specified, each stack lasts for 8 seconds."
+              "text": "If not otherwise specified, each stack lasts for 8 seconds. (BuffDefinitions 2368 shares MergeMode=1 with Withered BuffDefinitions 499.)"
             },
             {
               "kind": "observed",
               "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=tL9KoTGJaGE",
+              "conditions": "47 to 56 s: Withered steps down one stack at a time (72 -> 64 -> 56 -> 48 -> 40 -> 32 -> 8 -> 0%)."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
+              "source": "https://www.youtube.com/watch?v=bbewSnAgtwk",
+              "conditions": "31 to 36 s: Withered steps down one stack at a time (70 -> 56 -> 42 -> 35 -> 28%)."
+            },
+            {
+              "kind": "observed",
+              "namespace": "observation",
+              "patch": "poe2_1.0",
               "source": "https://www.youtube.com/watch?v=rN4c5sxbO0g",
-              "conditions": "The counter falls one by one after the fight moves away. The first stack lasted about 9 s with a duration support."
+              "conditions": "125.8 to 134.8 s: first stack expires alone at ~9.0 s with Prolonged Duration II, matching Preview 1.0.1's 9.47 s."
             }
           ],
-          "next": "Watch the counter after the player walks away."
+          "next": "None."
         },
         "ranged_contact": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "Share of a boss fight in which a player with a bow, Spell, Totem or Trap stands within 4 metres. The first ten players gave a lower bound of 0.62 with unclear seconds outside. Five other players on pinnacle bosses, 207 seconds, give 0.14 to 0.72, mean 0.52, 90% interval 0.30 to 0.74. No crossbow player was seen.",
+          "scope": "Share of a boss fight in which a player with a bow, crossbow, Spell, Totem or Trap stands within 4 metres. The first ten players gave a lower bound of 0.62 with unclear seconds outside. Five unseen pinnacle-boss players (207 s) gave 0.14 to 0.72, mean 0.52, 90% interval 0.30 to 0.74. Zero crossbow films exist. Phase 4 ablation confirmed 37/37 affected builds (+10.95 max drop, including 3 Shaman Turning of the Seasons ranged builds) rode ranged_contact (0/37 were melee/short-reach).",
           "evidence": [
             {
               "namespace": "client",
@@ -13482,16 +13630,17 @@
       },
       "validation": {
         "level": "weak",
-        "checked": "2026-12-25",
+        "checked": "2026-12-26",
         "patch": "poe2_1.0",
         "sources": [
-          "Client build 27491293, KeywordPopups 162",
-          "15 films of patch 1.0, counted second by second"
+          "PoE2 1.0.1 client build 27643583: ActiveSkills 940, GrantedEffectStatSets 563 (6,000 ms), BuffDefinitions 499 (MergeMode=1), KeywordPopups 105 and 162, Mods 9666 (Fury of the King)",
+          "Three patch 1.0 stack-expiry films (tL9KoTGJaGE, bbewSnAgtwk, rN4c5sxbO0g) confirming stacks_end_alone",
+          "15 patch 1.0 boss-contact films counted second by second (five unseen pinnacle players: LCB 0.30, 0 crossbow films)"
         ],
-        "checked_by": "Two auditors for ranged_contact. The second used five players that the first had not seen.",
-        "refutation": "0.62 does not hold as a careful value. On pinnacle bosses the low end is 0.30.",
-        "score_effect": "At 0.30 at most 1.5 points, at 0.62 up to 3.2 for Poisonburst Arrow.",
-        "overturned_by": "Ten or more new players on pinnacle bosses with a low end of 0.62 or more."
+        "checked_by": "Two auditors for ranged_contact; Phase 4 Batch 2 auditor on 26 December 2026 for 1.0.1 stacks_end_alone and Fury of the King",
+        "refutation": "stacks_end_alone is supported (0 score change; periodic_wither already models independent 6.0 s stacks). ranged_contact stays refuted at 0.62 (pinnacle LCB 0.30, binary gate overpays 100%, 0 crossbow films). Fixed live Fury of the King Presence Exposure leak for ranged skills.",
+        "score_effect": "Zero official score change from stacks_end_alone; Phase 4 ablation shows +10.95 max drop across 37 ranged builds if ranged_contact were opened at 100%, vs <=1.5 pts at 0.30.",
+        "overturned_by": "Ten or more new pinnacle-boss players (including crossbows) with a low end of 0.62 or more, plus fractional-contact engine code."
       }
     },
     {
@@ -13888,7 +14037,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: KeywordPopups 28, 36, 147 and 402 (Leech), Stats 29460 and 29463 (Leech on the killing blow).",
+        "source": "PoE2 1.0.1 client build 27643583: KeywordPopups 28, 36, 147, 402 (Leech), GameConstants 131 (40,000 cap), Stats 29465 and 29468 (non-instant Blood Loss Leech on Killing Blow; shifted from 29460/29463 in 1.0.0).",
         "url": "https://poe2db.tw/us/Leech",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -13898,8 +14047,8 @@
         "validation": "Not paid while the rule is unverified. With the rule open, 88 saved builds were simulated again on 23 December 2026: all 13 Eviscerates with a score above zero, the 9 Blood Mages and the best others with Leech. Nine move by 0.3 points or more, all through survival in maps. In the endgame Master at Arms goes from 50.8 to 60.0, Witchhunter from 66.2 to 71.2 and Tactician from 44.0 to 47.1. Of the 79 that stay, 68 already survive 99% of their maps, and the other 11 leech at most 2% of their life per second."
       },
       "verification_questions": [
-        "Does a hit that deals more damage than the monster has life leech from all of it?",
-        "On film the life was full after 0.3 seconds. Does the leech of a last kill run its whole second on a character that is far from full life?"
+        "In 1 clean 1.0/1.0.1 clip of a character at <60% Life (low regen, no Life Flask) killing the last isolated monster with non-instant Leech, does Life continue climbing smoothly for the full ~1.0 s after death with no off-screen hits?",
+        "Does a hit that deals more damage than the monster has remaining life leech from overkill damage? (Unpaid conservatively via pack_leech.share(mob_hp).)"
       ],
       "coverage": {
         "priority": 2,
@@ -13915,7 +14064,7 @@
             "note": "Preview gives the rate, the instant part and the duration of a leech, for steady hits on a target that lives."
           }
         },
-        "next": "Film the life number after the last kill of a pack with a large character at low life, then compare a hit that kills with one that does not."
+        "next": "Phase 4 #10 (+6.39 max drop in 120/84; +5.32 / +4.01 on top-3 Eviscerate builds at 400/280; up to +9.21 on saved Master at Arms): one cheap 2-second 1.0/1.0.1 clip of a low-life (<60% HP) character with low regen and no Life Flask killing an isolated last monster and climbing smoothly for the full ~1.0 s settles after_kill; overkill stays unpaid."
       },
       "parts": {
         "after_kill": {
@@ -13963,6 +14112,19 @@
           ],
           "next": "Compare one hit that kills with one that does not, on the same monster, with the life bar in view."
         }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-26",
+        "patch": "poe2_1.0",
+        "sources": [
+          "PoE2 1.0.1 client build 27643583: KeywordPopups Leech/LifeLeech/ManaLeech/EnergyShieldLeech, GameConstants 131 (40,000), Stats 29465/29468 (Blood Loss Leech on Killing Blow)",
+          "https://www.youtube.com/watch?v=FnsUk4cGOmA (535.50-535.80 s: 0.30 s climb to full life, off-screen monster unruled out)"
+        ],
+        "checked_by": "First auditor on 23 December 2026; Phase 4 Early and Batch 3 adversarial auditors on 26 December 2026",
+        "refutation": "1.0.1 client strongly supports after_kill and engine/C-kernel _RunningLeech is conservative (0 overkill credit), but no written GGG ruling confirms normal-hit post-kill persistence and the sole 1.0 clip spans only 0.30 s to full life without ruling out an off-screen enemy — insufficient for a +4.0 to +9.2 pt official swing on the #1 league archetype (Eviscerate).",
+        "score_effect": "Phase 4 ablation: +6.39 max drop (+5.32 / +4.01 on top-3 Eviscerate builds at 400/280; up to +9.21 on saved Master at Arms); stays 0 officially.",
+        "overturned_by": "One unconfounded 1.0/1.0.1 low-life (<60% HP) isolated last-kill clip showing smooth non-instant Leech recovery for the full ~1.0 s after death."
       }
     },
     {
@@ -15093,7 +15255,7 @@
             "patch": "poe2_1.0"
           }
         },
-        "next": "Count the bolts between heated shots on film, then charge their time."
+        "next": "Confirm 1 Heat/bolt threshold (4 vs 5 Rapid Shot bolts) in-game, count >=2 sustained 1.0.1 boss fights (>=5 Incendiary Shots), and replace the free incendiaryShotConsumedHeat toggle with a same-weapon-set Heat-, time-, and Mana-budgeted rotation pricer."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -15116,7 +15278,8 @@
         ]
       },
       "verification_questions": [
-        "How many bolts of Rapid Shot does a player fire between two heated Incendiary Shots, and in which share of the time does the heated Ignite burn?"
+        "In a 1.0.1 isolated control (4 vs 5 Rapid Shot bolts before 1 Incendiary Shot), does Rapid Shot grant exactly 1 Heat per bolt and does Heat persist across weapon swaps?",
+        "Across >=2 sustained 1.0.1 boss fights (>=5 Incendiary Shots) with Rapid Shot on the bar, how many shots are heated and what time/Mana budget is spent generating Heat?"
       ],
       "parts": {
         "supply": {
@@ -15124,20 +15287,21 @@
           "state": "unresolved",
           "scope": "Heat per bolt and the time to gain it.",
           "evidence": [],
-          "next": "Count the bolts between heated shots on film."
+          "next": "Phase 4 #9 (+14.95 max drop, 6 builds, Gemling #9 +4.43 at 400/280): 1.0.1 SS#205 confirms 5 Heat -> +100% MORE Ignite Magnitude (0% Hit), SS#262 Rapid Shot cap 45 @Lv20 (60 Q20), 4.0s decay delay, 10/s decay, 10s overheat lockout; '1 Heat/bolt' is absent from client tables, and the sole sustained 1.0 boss fight (sAtE28mheuk) heated 0/14 shots (4 other players showed 1-shot openers only). Engine defect: verifier.py:746 gives free 100%-shot 2.0x Ignite while rotation_optimizer.py:1196 bills only 1 bolt/4.0s. Confirm 4-vs-5 bolt Heat threshold, count >=2 sustained 1.0.1 boss fights (>=5 shots), and build a same-weapon-set Heat- and Mana-budgeted rotation pricer."
         }
       },
       "validation": {
         "level": "weak",
-        "checked": "2026-12-24",
+        "checked": "2026-12-26",
         "patch": "poe2_1.0",
         "sources": [
-          "client build 27491293, GrantedEffectStatSets 205"
+          "PoE2 1.0.1 client build 27643583: IncendiaryShotPlayer SS#205 (5 Heat -> +100% MORE Ignite), RapidShotPlayer SS#262 (cap 45 @Lv20 / 60 Q20), Misc.lua (4.0s delay, 10/s decay)",
+          "14 patch 1.0 Incendiary Shot videos audited (sole sustained fight sAtE28mheuk heated 0/14 shots; 4 others 1-shot openers only)"
         ],
-        "checked_by": "one auditor and the integrating session",
-        "refutation": "Not tried yet.",
-        "score_effect": "Two Gemlings lose 6.0 and 6.1 points (57.1 to 51.1 and 69.8 to 63.7), part of it from Veilpiercer. A Deadeye loses 4.0 (74.3 to 70.3).",
-        "overturned_by": "A film in which nearly every shot is heated without extra bolts."
+        "checked_by": "First auditor, footage auditor, and Phase 4 Batch 2 auditor on 26 December 2026",
+        "refutation": "Fixed 5 Heat -> 2.0x Ignite effect and storage/decay constants are proven, but 1 Heat/bolt is absent from client tables, sustained boss footage showed 0/14 heated shots, and verifier.py:746 + rotation_optimizer.py:1196 currently grant free unbudgeted 2.0x Ignite on 100% of shots for a 1-bolt/4s heuristic.",
+        "score_effect": "Phase 4 ablation: +14.95 max drop (+6.53 median, 6 builds, Gemling #9 +4.43 at 400/280) from unbudgeted 2.0x Ignite; stays 0 officially.",
+        "overturned_by": "Confirmed 1 Heat/bolt threshold, >=2 sustained 1.0.1 boss fights showing heated Ignite cycles, and a dedicated Heat-budgeted rotation pricer."
       }
     },
     {
