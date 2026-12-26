@@ -25,7 +25,11 @@ from poe2_engine.config import BUDGET_TIERS
 from poe2_engine.data_extractor import GameData, load_game_data
 from poe2_engine.economy import EconomySnapshot
 
-SQLITE_DB_PATH = Path(r"G:\Pathofexile2BuildEngine\build\game-index\game-27643583.sqlite")
+import os
+from poe2_engine.game_combo_edges import default_game_combo_db_path
+
+_SQLITE_ENV = os.environ.get("POE2_GAME_INDEX_DB") or os.environ.get("POE2_GAME_INDEX")
+SQLITE_DB_PATH = Path(_SQLITE_ENV) if _SQLITE_ENV else (default_game_combo_db_path() or Path("__missing_game_index__.sqlite"))
 HAS_SQLITE_DB = SQLITE_DB_PATH.is_file()
 
 

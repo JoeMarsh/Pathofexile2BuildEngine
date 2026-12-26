@@ -16,8 +16,14 @@ import pytest
 
 from poe2_engine import gpu_megabatch as gm
 
+_REPO_ROOT = Path(__file__).resolve().parents[1]
 ENTRIES_JSONL = Path(
-    r"G:\Pathofexile2BuildEngine\build\phase-a2-defects\release\v335\control\entries.jsonl"
+    os.environ.get("POE2_BENCH_ENTRIES_JSONL")
+    or next(
+        (p / "build/phase-a2-defects/release/v335/control/entries.jsonl" for p in (_REPO_ROOT, *_REPO_ROOT.parents)
+         if (p / "build/phase-a2-defects/release/v335/control/entries.jsonl").is_file()),
+        _REPO_ROOT / "build/phase-a2-defects/release/v335/control/entries.jsonl",
+    )
 )
 
 

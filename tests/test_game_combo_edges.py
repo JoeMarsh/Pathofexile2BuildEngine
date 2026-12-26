@@ -20,7 +20,11 @@ from poe2_engine.game_combo_edges import (
 from poe2_engine.game_index import GameIndex
 from poe2_engine.mechanic_primitives import InteractionRegistry, load_verified_interactions
 
-SQLITE_DB_PATH = Path(r"G:\Pathofexile2BuildEngine\build\game-index\game-27643583.sqlite")
+import os
+from poe2_engine.game_combo_edges import default_game_combo_db_path
+
+_SQLITE_ENV = os.environ.get("POE2_GAME_INDEX_DB") or os.environ.get("POE2_GAME_INDEX")
+SQLITE_DB_PATH = Path(_SQLITE_ENV) if _SQLITE_ENV else (default_game_combo_db_path() or Path("__missing_game_index__.sqlite"))
 HAS_SQLITE_DB = SQLITE_DB_PATH.is_file()
 
 

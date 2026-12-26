@@ -12,7 +12,15 @@ from poe2_engine import gpu_megabatch, native_search
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.pob_runtime import PoBWorker
 
-ENTRIES_PATH = Path(r"G:\Pathofexile2BuildEngine\build\phase-a2-defects\release\v335\control\entries.jsonl")
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+ENTRIES_PATH = Path(
+    os.environ.get("POE2_BENCH_ENTRIES_JSONL")
+    or next(
+        (p / "build/phase-a2-defects/release/v335/control/entries.jsonl" for p in (_REPO_ROOT, *_REPO_ROOT.parents)
+         if (p / "build/phase-a2-defects/release/v335/control/entries.jsonl").is_file()),
+        _REPO_ROOT / "build/phase-a2-defects/release/v335/control/entries.jsonl",
+    )
+)
 
 
 def test_native_search_api_available():

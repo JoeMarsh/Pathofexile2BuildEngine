@@ -168,10 +168,11 @@ def default_game_combo_db_path() -> Path | None:
     if base is not None and base.is_file():
         return base
     repo_root = Path(__file__).resolve().parents[2]
-    search_dirs = [
-        repo_root / "build" / "game-index",
-        Path(r"G:\Pathofexile2BuildEngine\build\game-index"),
-    ]
+    search_dirs = [repo_root / "build" / "game-index"]
+    for parent in repo_root.parents:
+        candidate = parent / "build" / "game-index"
+        if candidate not in search_dirs:
+            search_dirs.append(candidate)
     for d in search_dirs:
         if not d.is_dir():
             continue

@@ -2,11 +2,11 @@ name: Build Native Accelerator
 
 on:
   workflow_dispatch:
+  release:
+    types: [published]
   push:
     branches:
-      - "**"
-    tags:
-      - "v*"
+      - main
     paths:
       - "native/poe2_accel/**"
       - "scripts/build_native_accel.py"
@@ -136,7 +136,7 @@ jobs:
 
   release:
     name: Attach prebuilt binaries to release
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')
     needs:
       - wasm-check
       - build-native
@@ -166,4 +166,3 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: release_assets/*
-          generate_release_notes: true

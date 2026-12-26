@@ -692,7 +692,16 @@ def test_archive_reprice_non_witness_probes_strip_leaked_gw():
     assert seen == [(2, False, False)]
 
 
-ARCHIVE_V320 = Path(r"G:\Pathofexile2BuildEngine\build\phase-a2-defects\release\v320\tuned\map_elites_endgame.json")
+import os
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+ARCHIVE_V320 = Path(
+    os.environ.get("POE2_BENCH_ARCHIVE_V320")
+    or next(
+        (p / "build/phase-a2-defects/release/v320/tuned/map_elites_endgame.json" for p in (_REPO_ROOT, *_REPO_ROOT.parents)
+         if (p / "build/phase-a2-defects/release/v320/tuned/map_elites_endgame.json").is_file()),
+        _REPO_ROOT / "build/phase-a2-defects/release/v320/tuned/map_elites_endgame.json",
+    )
+)
 
 
 @pytest.mark.skipif(not ARCHIVE_V320.is_file(), reason="local v320 tuned archive not present")
