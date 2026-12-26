@@ -218,7 +218,15 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
     notables: list[str] = []
     keystones: list[str] = []
     keystone_node_ids: list[int] = []
+    quest_reward_ids = getattr(gd, "quest_reward_node_ids", frozenset())
     for nid in all_nodes:
+        if nid in quest_reward_ids:
+            # PoE2 1.0+ detached Campaign Quest Reward nodes (e.g. Gemrot Skull +30 Spirit,
+            # Head of the Winter Wolf +10% Cold Res, Venom Draught, Tattoos): intentionally omitted
+            # from gd.nodes planning graph; cost 0 passive points and must never be treated as
+            # outdated pre-1.0 unknown_nodes or spent main passives!
+            quest_reward_nodes.append(nid)
+            continue
         nd = gd.nodes.get(nid)
         if not nd:
             # Skip removed/outdated passive node IDs from pre-1.0 trees (e.g. PoE2 0.5 node 13823)

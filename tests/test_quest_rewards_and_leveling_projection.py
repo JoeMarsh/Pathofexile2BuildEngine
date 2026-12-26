@@ -194,6 +194,26 @@ def test_parse_xml_separates_quest_rewards_from_main_and_unknown():
     assert not (set(parsed["active_main_nodes"]) & set(QUEST_REWARD_SAMPLE))
 
 
+def test_freshly_extracted_cache_lists_quest_reward_ids_without_planning_nodes(tmp_path):
+    """Fresh Preview 1.0 extraction keeps quest rewards out of tree.json['nodes'] (test_pob_versions)
+    while recording questRewardNodeIds so _parse_xml_tree_and_skills never misclassifies them as unknown."""
+    import json
+    from poe2_engine.data_extractor import extract_all_data
+
+    extract_all_data(cache_dir=tmp_path)
+    raw_tree = json.loads((tmp_path / "tree.json").read_text(encoding="utf-8"))
+    assert "46213" not in raw_tree["nodes"]
+    assert "14354" not in raw_tree["nodes"]
+    assert set(QUEST_REWARD_SAMPLE).issubset(set(raw_tree.get("questRewardNodeIds") or []))
+
+    gd_fresh = load_game_data(tmp_path, auto_extract=False)
+    xml, main_nodes, _, _ = _build_lv56_shaman_radiance_xml(gd_fresh, n_main=58)
+    parsed = _parse_xml_tree_and_skills(xml, gd_fresh)
+    assert parsed["unknown_nodes"] == [], f"Fresh cache misclassified quest rewards as unknown: {parsed['unknown_nodes']}"
+    assert sorted(parsed["quest_reward_nodes"]) == sorted(QUEST_REWARD_SAMPLE)
+    assert len(parsed["active_main_nodes"]) == len(main_nodes)
+
+
 def test_build_initial_connected_tree_preserves_numerically_sorted_seed():
     gd, _ = _load_preview_gd()
     cls = gd.find_class("Druid")

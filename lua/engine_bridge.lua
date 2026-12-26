@@ -2033,9 +2033,12 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 	table.sort(classesOut, function(a, b) return a.id < b.id end)
 
 	local nodesOut = {}
+	local questRewardNodeIds = {}
 	for nid, node in pairs(tree.nodes) do
 		-- Quest rewards are settings of a build (see QUEST_PASSIVES), not passives to plan with.
-		if type(nid) == "number" and node.type ~= "OnlyImage" and not node.isQuestReward then
+		if type(nid) == "number" and node.isQuestReward then
+			table.insert(questRewardNodeIds, nid)
+		elseif type(nid) == "number" and node.type ~= "OnlyImage" then
 			local linked = {}
 			for _, lid in ipairs(node.linkedId or {}) do
 				table.insert(linked, lid)
@@ -2162,11 +2165,13 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 		end
 	end
 
+	table.sort(questRewardNodeIds)
 	local ok1, err1 = writeJsonFile(cacheDir .. "/tree.json", {
 		treeVersion = build.spec.treeVersion,
 		orbitRadii = orbitRadiiOut,
 		classes = classesOut,
 		nodes = nodesOut,
+		questRewardNodeIds = questRewardNodeIds,
 	})
 	if not ok1 then return dkjson.encode({ ok = false, error = err1 }) end
 

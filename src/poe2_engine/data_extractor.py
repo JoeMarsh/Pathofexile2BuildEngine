@@ -563,6 +563,7 @@ class GameData:
     captured_minions_by_id: dict[str, CapturedMinionInfo] = field(default_factory=dict)
     spectre_overrides: dict[str, str] = field(default_factory=dict)
     oracle_unseen_graph: nx.Graph = field(default_factory=nx.Graph)
+    quest_reward_node_ids: frozenset[int] = field(default_factory=frozenset)
 
     def resolve_captured_minion_id(self, minion_id: str) -> str:
         """Resolve any pre-capture Ambush/wrapper monster ID through PoB2's `SpectreOverrides.dat` mapping."""
@@ -1859,6 +1860,21 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         except Exception:
             pass
 
+    quest_reward_ids: set[int] = {
+        int(x) for x in (tree_raw.get("questRewardNodeIds") or ()) if str(x).isdigit()
+    }
+    # Fallback PoE2 1.0 detached Campaign Quest Reward node IDs for caches extracted before questRewardNodeIds existed
+    if str(tree_raw.get("treeVersion", "")) == "1_0":
+        quest_reward_ids.update((
+            7753, 7855, 9654, 14354, 17386, 22820, 30762, 34570, 44745,
+            46213, 48343, 49123, 49308, 52660, 55625, 57906, 61559, 61963, 64768,
+        ))
+    for nid_q, nd_q in nodes.items():
+        if nd_q.get("isQuestReward") or (
+            nd_q.get("isFreeAllocate") and not nd_q.get("ascendancyName") and not (nd_q.get("linked") or ())
+        ):
+            quest_reward_ids.add(nid_q)
+
     gd = GameData(
         tree_version=str(tree_raw.get("treeVersion", "0_5")),
         classes=classes,
@@ -1882,6 +1898,7 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
         captured_minions_by_id=captured_by_id,
         spectre_overrides=spectre_overrides,
         oracle_unseen_graph=oracle_unseen_graph,
+        quest_reward_node_ids=frozenset(quest_reward_ids),
         skill_type_map={str(k): int(v) for k, v in (gems_raw.get("skillTypes") or {}).items()},
     )
     if not auto_extract:
