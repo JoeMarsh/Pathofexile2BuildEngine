@@ -9,7 +9,8 @@ use std::time::Instant;
 
 use poe2_calcs::{
     rel_err, run_full_calc, ActiveSkillConfig, CalcEnv, DamageCategory, FullCalcOutput,
-    RawEnvInputs, SkillFlags, SlotDefence, SlotDefenceMod,
+    RawEnvInputs, SkillFlags, SlotDefence, SlotDefenceMod, ORACLE_MINION_OFFENCE,
+    ORACLE_MULTI_FULL_DPS,
 };
 use poe2_moddb::{ActorKind, ConversionMatrix, EvalContext, Mod, ModDB, ModTag, ModType, STAT_UNSET};
 
@@ -761,6 +762,30 @@ fn live_diff_against_25_pob2_preview_builds() {
             fx.keystones,
         );
         let out = run_full_calc(&mut env);
+        // Safety guard assertions on the 25 real PoE2 builds.
+        if slot == 16 || slot == 24 {
+            assert!(out.needs_oracle, "slot {slot} should flag needs_oracle");
+            assert_ne!(
+                out.oracle_reasons & ORACLE_MINION_OFFENCE,
+                0,
+                "slot {slot} should flag ORACLE_MINION_OFFENCE"
+            );
+        } else if slot == 5 || slot == 20 {
+            assert!(out.needs_oracle, "slot {slot} should flag needs_oracle");
+            assert_ne!(
+                out.oracle_reasons & ORACLE_MULTI_FULL_DPS,
+                0,
+                "slot {slot} should flag ORACLE_MULTI_FULL_DPS"
+            );
+        } else {
+            assert!(
+                !out.needs_oracle && out.oracle_reasons == 0,
+                "slot {slot} ({}) unexpectedly flagged needs_oracle={} reasons={:#x}",
+                fx.label,
+                out.needs_oracle,
+                out.oracle_reasons
+            );
+        }
         let iters = 1000u64;
         let t0 = Instant::now();
         let mut sink = 0.0f64;
@@ -776,13 +801,18 @@ fn live_diff_against_25_pob2_preview_builds() {
         build_count += 1;
 
         let us_per_eval = (dt.as_nanos() as f64) / (iters as f64) / 1000.0;
-        let tag = if is_minion {
-            " [MINION]"
+        let mut tag = String::new();
+        if is_minion {
+            tag.push_str(" [MINION]");
         } else if is_pure_dot {
-            " [PURE-DOT]"
-        } else {
-            ""
-        };
+            tag.push_str(" [PURE-DOT]");
+        }
+        if (out.oracle_reasons & ORACLE_MINION_OFFENCE) != 0 {
+            tag.push_str(" [ORACLE:MINION]");
+        }
+        if (out.oracle_reasons & ORACLE_MULTI_FULL_DPS) != 0 {
+            tag.push_str(" [ORACLE:MULTI_FULL_DPS]");
+        }
         println!(
             "\n[{slot:02}] {}{} | lua={:.1}ms rust={:.2}us | Life={:.0}/{:.0} ES={:.0}/{:.0} Ar={:.0}/{:.0} Ev={:.0}/{:.0} Spd={:.3}/{:.3} DPS={:.0}/{:.0} Comb={:.0}/{:.0} EHP={:.0}/{:.0}",
             fx.label,

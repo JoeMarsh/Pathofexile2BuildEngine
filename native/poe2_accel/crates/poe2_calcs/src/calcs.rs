@@ -5,13 +5,18 @@
 
 use alloc::string::String;
 use poe2_moddb::math_nostd::{f64_abs, f64_max};
-use poe2_moddb::{BuildSnapshot, DamageType};
+use poe2_moddb::{BuildSnapshot, DamageType, KeywordFlag};
 
 use crate::calc_defence::DefenceOutputs;
 use crate::calc_offence::OffenceOutputs;
 use crate::calc_perform::perform;
 use crate::calc_setup::{CalcEnv, RawEnvOverrides, ReqCheck, SpiritState};
 use crate::calc_triggers::MetaTriggerOutput;
+
+/// Safety-guard bitflag: active skill is minion-offence (player calc outputs 0 DPS).
+pub const ORACLE_MINION_OFFENCE: u32 = 1 << 0;
+/// Safety-guard bitflag: build uses multi-group `FullDPS` (single-skill calc covers 1 group).
+pub const ORACLE_MULTI_FULL_DPS: u32 = 1 << 1;
 
 /// Complete from-scratch PoB2 calculation output.
 #[derive(Copy, Clone, Debug, Default)]
@@ -60,6 +65,8 @@ pub struct FullCalcOutput {
     pub es_regen_recovery: f64,
     pub mana_cost: f64,
     pub meta_trigger: Option<MetaTriggerOutput>,
+    pub needs_oracle: bool,
+    pub oracle_reasons: u32,
     pub defence: DefenceOutputs,
     pub offence: OffenceOutputs,
 }
@@ -106,6 +113,13 @@ impl FullCalcOutput {
 /// Run the full from-scratch PoB2 calculation pipeline on a reusable `CalcEnv`.
 pub fn run_full_calc(env: &mut CalcEnv) -> FullCalcOutput {
     let r = perform(env);
+    let mut oracle_reasons = 0u32;
+    if env.skill.flags.is_minion || (env.skill.kw_flags & KeywordFlag::Minion) != 0 {
+        oracle_reasons |= ORACLE_MINION_OFFENCE;
+    }
+    if env.skill.flags.use_full_dps && env.skill.full_dps_groups > 1 {
+        oracle_reasons |= ORACLE_MULTI_FULL_DPS;
+    }
     FullCalcOutput {
         str_val: r.str_val,
         dex_val: r.dex_val,
@@ -149,6 +163,8 @@ pub fn run_full_calc(env: &mut CalcEnv) -> FullCalcOutput {
         es_regen_recovery: r.defence.es_regen_recovery,
         mana_cost: r.offence.mana_cost,
         meta_trigger: r.meta_trigger,
+        needs_oracle: oracle_reasons != 0,
+        oracle_reasons,
         defence: r.defence,
         offence: r.offence,
     }
@@ -162,7 +178,12 @@ pub fn run_full_calc_from_snapshot(
     overrides: &RawEnvOverrides,
 ) -> FullCalcOutput {
     let mut env = CalcEnv::from_snapshot_raw(snap, source_names, overrides);
-    run_full_calc(&mut env)
+    let mut out = run_full_calc(&mut env);
+    if snap.baseline.minion_combined_dps > 0.0 {
+        out.oracle_reasons |= ORACLE_MINION_OFFENCE;
+        out.needs_oracle = true;
+    }
+    out
 }
 
 /// Relative error helper: returns `|got - expected| / max(1.0, |expected|)`.

@@ -5,12 +5,10 @@
 //! to 100%), gain-as-extra table, and flat base damage assembly.
 
 use alloc::string::String;
-use poe2_moddb::math_nostd::f64_max;
+use poe2_moddb::math_nostd::{f64_max, f64_min, pob_round};
 use poe2_moddb::{
     ConversionMatrix, KeywordFlag, ModFlag, ModType, QueryView, WellKnownStats,
 };
-
-use crate::calc_tools::validate_convert;
 
 /// Active skill boolean flags mirroring `mainSkill.skillFlags`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -268,6 +266,31 @@ pub fn build_conversion_table(
     let mut mat = ConversionMatrix::default();
     let mut any_mod_found = false;
 
+    let scale_row = |raw_pct: &[f64; 5]| -> ([f64; 5], f64, bool) {
+        let mut frac = [0.0f64; 5];
+        let mut total = 0.0f64;
+        for dst in 0..5 {
+            let v = f64_max(0.0, raw_pct[dst]);
+            frac[dst] = v * 0.01;
+            total += v;
+        }
+        let any = total > 0.0;
+        if total > 100.0 {
+            let scale = 100.0 / total;
+            for dst in 0..5 {
+                frac[dst] *= scale;
+            }
+            total = 100.0;
+        }
+        (frac, f64_max(0.0, 1.0 - total * 0.01), any)
+    };
+
+    let mut skill_frac = [[0.0f64; 5]; 5];
+    let mut skill_rem = [1.0f64; 5];
+    let mut global_frac = [[0.0f64; 5]; 5];
+    let mut global_rem = [1.0f64; 5];
+    let mut global_has = [false; 5];
+
     for src in 0..5 {
         let is_ele = src == 1 || src == 2 || src == 3;
         let is_non_chaos = src != 4;
@@ -305,6 +328,7 @@ pub fn build_conversion_table(
                     any_mod_found = true;
                 }
             }
+            // Match `CalcOffence.lua:processDamageConversion` (includes self-conversion, e.g. Elemental -> Fire/Cold/Light).
             let gc = view.sum_multi(
                 ModType::Base,
                 &[
@@ -331,17 +355,49 @@ pub fn build_conversion_table(
             }
         }
 
-        // PoB2 rule: skill conversion scales first up to 100%, global conversion scales into remaining share.
-        let (skill_frac, skill_rem) = validate_convert(&skill_raw, src);
-        let (global_frac, global_rem) = validate_convert(&global_raw, src);
-        let mut used_total = 0.0;
-        for dst in 0..5 {
-            let combined = skill_frac[dst] + global_frac[dst] * skill_rem;
-            mat.convert[src][dst] = combined;
-            used_total += combined;
+        let (sf, sr, _) = scale_row(&skill_raw);
+        let (gf, gr, gh) = scale_row(&global_raw);
+        skill_frac[src] = sf;
+        skill_rem[src] = sr;
+        global_frac[src] = gf;
+        global_rem[src] = gr;
+        global_has[src] = gh;
+    }
+
+    // PoB2 Preview two-stage rule (`CalcOffence.lua:2970-3025`):
+    // 1. Skill conversion runs first.
+    // 2. Global conversion runs simultaneously on BOTH unconverted damage AND skill-converted damage.
+    // 3. Each final destination share is rounded to a whole percent.
+    for src in 0..5 {
+        let row = skill_frac[src];
+        let mult = skill_rem[src];
+        let mut new_row = row;
+        let mut new_mult = mult;
+
+        if mult > 0.0 && global_has[src] {
+            new_mult = mult * global_rem[src];
+            for g_to in 0..5 {
+                new_row[g_to] += mult * global_frac[src][g_to];
+            }
         }
-        let _ = global_rem;
-        mat.remain[src] = f64_max(0.0, 1.0 - used_total);
+        for to_type in 0..5 {
+            let amt = row[to_type];
+            if amt > 0.0 && global_has[to_type] {
+                new_row[to_type] -= amt;
+                new_row[to_type] += amt * global_rem[to_type];
+                for g_to in 0..5 {
+                    new_row[g_to] += amt * global_frac[to_type][g_to];
+                }
+            }
+        }
+        let _ = new_mult;
+        let mut conv_total = 0.0;
+        for dst in 0..5 {
+            let pct = pob_round(new_row[dst] * 100.0);
+            mat.convert[src][dst] = pct * 0.01;
+            conv_total += pct;
+        }
+        mat.remain[src] = f64_max(0.0, 1.0 - f64_min(conv_total, 100.0) * 0.01);
     }
 
     if !any_mod_found {

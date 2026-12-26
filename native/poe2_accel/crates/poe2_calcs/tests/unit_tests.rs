@@ -7,11 +7,11 @@ use poe2_calcs::{
     calc_trigger_rate, deflect_chance, monster_hit_chance, player_hit_chance, rel_err,
     run_full_calc, run_full_calc_from_snapshot, ActiveSkillConfig, CalcEnv, FullDpsAccumulator,
     MetaTriggerInput, MetaTriggerKind, RawEnvInputs, RawEnvOverrides, TriggerInput,
-    SERVER_TICK_RATE, SERVER_TICK_TIME,
+    ORACLE_MINION_OFFENCE, ORACLE_MULTI_FULL_DPS, SERVER_TICK_RATE, SERVER_TICK_TIME,
 };
 use poe2_moddb::{
-    BaselineOutputs, BuildSnapshot, ConversionMatrix, EvalContext, Mod, ModDB, ModFlag, ModTag,
-    ModType, SkillMeta, WellKnownStats,
+    BaselineOutputs, BuildSnapshot, ConversionMatrix, EvalContext, KeywordFlag, Mod, ModDB,
+    ModFlag, ModTag, ModType, SkillMeta, WellKnownStats,
 };
 
 fn make_names() -> Vec<String> {
@@ -442,4 +442,177 @@ fn test_defence_formulas_ci_chaos_double_es_and_ailments() {
     assert!((acc.total_dps - 250.0).abs() < 1e-9);
     assert_eq!(acc.group_count, 2);
     assert!(rel_err(101.0, 100.0) < 0.02);
+}
+
+#[test]
+fn test_oracle_safety_guards_minion_and_multi_full_dps() {
+    let names = make_names();
+    let run_with = |mut skill: ActiveSkillConfig| {
+        skill.base_min = [100.0, 0.0, 0.0, 0.0, 0.0];
+        skill.base_max = [100.0, 0.0, 0.0, 0.0, 0.0];
+        let mut env = CalcEnv::new(
+            &names,
+            ModDB::default(),
+            ModDB::default(),
+            ModDB::default(),
+            EvalContext::default(),
+            skill,
+            RawEnvInputs::default(),
+            vec![],
+        );
+        run_full_calc(&mut env)
+    };
+
+    // 1. Ordinary single-skill player build -> clean (no oracle needed)
+    let out_plain = run_with(ActiveSkillConfig::default());
+    assert!(!out_plain.needs_oracle);
+    assert_eq!(out_plain.oracle_reasons, 0);
+
+    // 2. Single-group FullDPS or multi-group without use_full_dps -> clean
+    let mut single_full = ActiveSkillConfig::default();
+    single_full.flags.use_full_dps = true;
+    single_full.full_dps_groups = 1;
+    let out_single_full = run_with(single_full);
+    assert!(!out_single_full.needs_oracle);
+    assert_eq!(out_single_full.oracle_reasons, 0);
+
+    let mut unused_multi = ActiveSkillConfig::default();
+    unused_multi.flags.use_full_dps = false;
+    unused_multi.full_dps_groups = 3;
+    let out_unused_multi = run_with(unused_multi);
+    assert!(!out_unused_multi.needs_oracle);
+    assert_eq!(out_unused_multi.oracle_reasons, 0);
+
+    // 3. Pure trigger skill (has_triggers_or_minions = true, NOT minion) -> does not flag MINION
+    let mut trigger_only = ActiveSkillConfig::default();
+    trigger_only.flags.has_triggers_or_minions = true;
+    trigger_only.flags.triggered = true;
+    let out_trigger = run_with(trigger_only);
+    assert!(!out_trigger.needs_oracle);
+    assert_eq!(out_trigger.oracle_reasons, 0);
+
+    // 4. Minion offence via SkillFlags::is_minion
+    let mut minion = ActiveSkillConfig::default();
+    minion.flags.is_minion = true;
+    let out_minion = run_with(minion);
+    assert!(out_minion.needs_oracle);
+    assert_eq!(out_minion.oracle_reasons, ORACLE_MINION_OFFENCE);
+
+    // 5. Minion offence via KeywordFlag::Minion
+    let mut minion_kw = ActiveSkillConfig::default();
+    minion_kw.kw_flags |= KeywordFlag::Minion;
+    let out_minion_kw = run_with(minion_kw);
+    assert!(out_minion_kw.needs_oracle);
+    assert_eq!(out_minion_kw.oracle_reasons, ORACLE_MINION_OFFENCE);
+
+    // 6. Multi-skill FullDPS
+    let mut multi = ActiveSkillConfig::default();
+    multi.flags.use_full_dps = true;
+    multi.full_dps_groups = 2;
+    let out_multi = run_with(multi);
+    assert!(out_multi.needs_oracle);
+    assert_eq!(out_multi.oracle_reasons, ORACLE_MULTI_FULL_DPS);
+
+    // 7. Combined minion + multi-skill FullDPS sets both bitflags
+    let mut both = ActiveSkillConfig::default();
+    both.flags.is_minion = true;
+    both.flags.use_full_dps = true;
+    both.full_dps_groups = 2;
+    let out_both = run_with(both);
+    assert!(out_both.needs_oracle);
+    assert_eq!(
+        out_both.oracle_reasons,
+        ORACLE_MINION_OFFENCE | ORACLE_MULTI_FULL_DPS
+    );
+
+    // 8. Snapshot path catches baseline.minion_combined_dps > 0.0
+    let sm = SkillMeta {
+        is_spell: true,
+        base_min: [100.0, 0.0, 0.0, 0.0, 0.0],
+        base_max: [100.0, 0.0, 0.0, 0.0, 0.0],
+        base_time: 1.0,
+        ..SkillMeta::default()
+    };
+    let b = BaselineOutputs {
+        minion_combined_dps: 18_942.5,
+        ..BaselineOutputs::default()
+    };
+    let snap = BuildSnapshot::new(
+        names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sm,
+        b,
+        vec![],
+    );
+    let out_snap = run_full_calc_from_snapshot(&snap, &[], &RawEnvOverrides::default());
+    assert!(out_snap.needs_oracle);
+    assert_eq!(out_snap.oracle_reasons, ORACLE_MINION_OFFENCE);
+}
+
+#[test]
+fn test_strongest_ailments_matches_order_statistic() {
+    use poe2_calcs::calc_offence::strongest_ailments;
+    // Constant damage (no spread, no crit): mean of best 1 of 4 hits is exact hit damage.
+    let flat = strongest_ailments(&[0.0], 100.0, 2.0, 0.0, 1.0, 1.0, 4.0, 1);
+    assert!((flat - 100.0).abs() < 1e-9);
+
+    // Uniform [100, 200], 100% ignite chance, 0% crit, best 1 of 3 hits: E[max(U1,U2,U3)] = 100 + 100*3/4 = 175.
+    let best1_of_3 = strongest_ailments(&[100.0], 100.0, 2.0, 0.0, 1.0, 1.0, 3.0, 1);
+    assert!((best1_of_3 - 175.0).abs() < 1e-3, "got {best1_of_3}");
+
+    // With partial crit (25%, 2x mult), exact expectation must stay strictly below the
+    // over-optimistic independent heuristic (roll_avg=175 * (1 - 0.75^3)*2 + 0.75^3*1).
+    let with_crit = strongest_ailments(&[100.0], 100.0, 2.0, 0.25, 1.0, 1.0, 3.0, 1);
+    let indep_heuristic = 175.0 * (1.0 + (1.0 - 0.75_f64.powi(3)));
+    assert!(with_crit > 175.0 && with_crit < indep_heuristic);
+}
+
+#[test]
+fn test_two_stage_skill_then_global_conversion_chaining() {
+    let mut names = make_names();
+    for extra in [
+        "SkillPhysicalDamageConvertToCold",
+        "ElementalDamageConvertToLightning",
+        "ElementalDamageConvertToCold",
+        "ElementalDamageConvertToFire",
+    ] {
+        names.push(extra.to_string());
+    }
+    let stats = WellKnownStats::resolve(&names);
+    let p_mods = vec![
+        Mod::new(sid(&names, "ElementalDamageConvertToLightning"), ModType::Base, 33.0, 0, 0, 0),
+        Mod::new(sid(&names, "ElementalDamageConvertToCold"), ModType::Base, 33.0, 0, 0, 0),
+        Mod::new(sid(&names, "ElementalDamageConvertToFire"), ModType::Base, 33.0, 0, 0, 0),
+    ];
+    let s_mods = vec![Mod::new(
+        sid(&names, "SkillPhysicalDamageConvertToCold"),
+        ModType::Base,
+        80.0,
+        0,
+        0,
+        0,
+    )];
+    let player_db = ModDB::from_mods(names.len(), p_mods, vec![], vec![], vec![]);
+    let skill_db = ModDB::from_mods(names.len(), s_mods, vec![], vec![], vec![]);
+    let env = CalcEnv::new(
+        &names,
+        player_db,
+        skill_db,
+        ModDB::default(),
+        EvalContext::default(),
+        ActiveSkillConfig::default(),
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let conv = build_conversion_table(&env.skill_view(), &stats, None);
+    // 80% Phys->Cold * (33/33/33% Elemental->L/C/F) => rounded [0, 26, 27, 26, 0], remain 21%
+    assert!((conv.remain[0] - 0.21).abs() < 1e-12);
+    assert!((conv.convert[0][1] - 0.26).abs() < 1e-12);
+    assert!((conv.convert[0][2] - 0.27).abs() < 1e-12);
+    assert!((conv.convert[0][3] - 0.26).abs() < 1e-12);
+    assert!((conv.remain[3] - 0.01).abs() < 1e-12);
+    assert!((conv.convert[3][3] - 0.33).abs() < 1e-12);
 }

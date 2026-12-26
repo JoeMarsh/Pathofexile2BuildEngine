@@ -50,4 +50,7 @@ pub use calc_triggers::{
     MetaTriggerInput, MetaTriggerKind, MetaTriggerOutput, TriggerInput, TriggerOutput,
     SERVER_TICK_RATE, SERVER_TICK_TIME,
 };
-pub use calcs::{rel_err, run_full_calc, run_full_calc_from_snapshot, FullCalcOutput};
+pub use calcs::{
+    rel_err, run_full_calc, run_full_calc_from_snapshot, FullCalcOutput, ORACLE_MINION_OFFENCE,
+    ORACLE_MULTI_FULL_DPS,
+};

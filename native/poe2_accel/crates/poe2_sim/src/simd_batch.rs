@@ -3,7 +3,9 @@
 //! All `f64` mitigation kernels avoid FMA contraction so AVX-512F, AVX2, and scalar produce
 //! bit-exact identical IEEE-754 results (`to_bits()` equality).
 
-use crate::philox::{fill_philox_f32, u32_to_uniform_f32, PHILOX_M0, PHILOX_M1, PHILOX_W0, PHILOX_W1};
+use crate::philox::fill_philox_f32;
+#[cfg(target_arch = "x86_64")]
+use crate::philox::{u32_to_uniform_f32, PHILOX_M0, PHILOX_M1, PHILOX_W0, PHILOX_W1};
 use crate::types::{mitigate_hit, MitigationCurve};
 
 pub const CPU_SSE41: u32 = 1 << 0;

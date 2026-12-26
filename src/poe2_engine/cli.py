@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -50,6 +51,41 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 console = Console()
+
+_ACCEL_NOTICE_EMITTED = False
+_PORTABLE_ACCEL_NOTICE = (
+    "Note: running in portable Python mode "
+    "(optional native accelerator not installed; run scripts/build_native_accel.py to build)."
+)
+
+
+def _maybe_emit_portable_accel_notice() -> None:
+    """Emit a one-time stderr note when running CLI/UI without the optional native accelerator."""
+    global _ACCEL_NOTICE_EMITTED
+    if _ACCEL_NOTICE_EMITTED:
+        return
+    if "pytest" in sys.modules or os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    if sys.platform == "emscripten" or "pyodide" in sys.modules:
+        return
+    if os.environ.get("POE2_QUIET_ACCEL", "").strip().lower() in ("1", "true", "yes", "on"):
+        return
+    if os.environ.get("POE2_USE_RUST_ACCEL", "").strip().lower() in ("0", "false", "no", "off"):
+        return
+    try:
+        from poe2_engine import native_accel
+
+        available = native_accel.is_available()
+    except Exception:
+        available = False
+    _ACCEL_NOTICE_EMITTED = True
+    if not available:
+        print(_PORTABLE_ACCEL_NOTICE, file=sys.stderr, flush=True)
+
+
+@app.callback()
+def _cli_startup() -> None:
+    _maybe_emit_portable_accel_notice()
 
 
 @app.command()

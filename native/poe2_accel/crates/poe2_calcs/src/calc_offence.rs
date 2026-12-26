@@ -13,7 +13,7 @@
 //! - PoE2 Ailments from `Misc.lua` (`Ignite` 20%/s 5s, `Bleed` 30%/s 8s, `Poison` 20%/s 4s)
 //! - `CombinedDPS` + multi-group `FullDpsAccumulator`!
 
-use poe2_moddb::math_nostd::{f64_clamp, f64_max, f64_min, pob_round, pob_round2};
+use poe2_moddb::math_nostd::{f64_clamp, f64_floor, f64_max, f64_min, pob_round, pob_round2};
 use poe2_moddb::{DamageType, ModType, STAT_UNSET};
 
 use crate::calc_active_skill::{
@@ -48,6 +48,125 @@ const KW_FLAG_IGNITE: u32 = 0x0080_0000;
 const KW_FLAG_PHYS_DOT: u32 = 0x0100_0000;
 const KW_FLAG_FIRE_DOT: u32 = 0x0800_0000;
 const KW_FLAG_CHAOS_DOT: u32 = 0x1000_0000;
+
+/// Mean total of the strongest `limit` out of `attempts` ailment applications.
+/// Mirrors `strongestAilments` in `lua/engine_bridge.lua` (exact order-statistic
+/// integral of `E[min(limit, #above x)]` over `x` via 128-panel Simpson's rule).
+pub fn strongest_ailments(
+    spans: &[f64],
+    mut low: f64,
+    crit_mult: f64,
+    crit_chance: f64,
+    chance_hit: f64,
+    chance_crit: f64,
+    attempts: f64,
+    limit: usize,
+) -> f64 {
+    if limit == 0 || attempts <= 0.0 || !attempts.is_finite() {
+        return 0.0;
+    }
+    let mut big = 0.0f64;
+    for &w in spans {
+        if w > big {
+            big = w;
+        }
+    }
+    let mut keep = [0.0f64; 5];
+    let mut n = 0usize;
+    let mut prod = 1.0f64;
+    let mut fact = 1.0f64;
+    let mut high = low;
+    for &w in spans {
+        if w <= 0.0 {
+            continue;
+        }
+        if w > 0.02 * big && n < keep.len() {
+            keep[n] = w;
+            n += 1;
+            prod *= w;
+            fact *= n as f64;
+            high += w;
+        } else {
+            low += w * 0.5;
+            high += w * 0.5;
+        }
+    }
+    let above = |x: f64| -> f64 {
+        if x <= low {
+            1.0
+        } else if x >= high || n == 0 {
+            0.0
+        } else {
+            let mut total = 0.0f64;
+            let subsets = 1usize << n;
+            for set in 0..subsets {
+                let mut rest = x - low;
+                let mut sign = 1.0f64;
+                for (i, &kw) in keep[..n].iter().enumerate() {
+                    if (set & (1usize << i)) != 0 {
+                        rest -= kw;
+                        sign = -sign;
+                    }
+                }
+                if rest > 0.0 {
+                    let mut p = 1.0f64;
+                    for _ in 0..n {
+                        p *= rest;
+                    }
+                    total += sign * p;
+                }
+            }
+            1.0 - total / fact / prod
+        }
+    };
+    let cm = if crit_mult > 0.0 { crit_mult } else { 1.0 };
+    let lim_f = limit as f64;
+    let counted = |count: f64, x: f64| -> f64 {
+        let s = (1.0 - crit_chance) * chance_hit * above(x)
+            + crit_chance * chance_crit * above(x / cm);
+        if s <= 0.0 {
+            return 0.0;
+        }
+        if s >= 1.0 - 1e-15 {
+            return f64_min(lim_f, count);
+        }
+        let max_j = if (limit - 1) as f64 <= count {
+            limit - 1
+        } else {
+            count as usize
+        };
+        let mut p = pow_f(1.0 - s, count);
+        let mut missing = 0.0f64;
+        for j in 0..=max_j {
+            missing += (lim_f - j as f64) * p;
+            p = p * (count - j as f64) / ((j + 1) as f64) * s / (1.0 - s);
+        }
+        lim_f - missing
+    };
+    let top = if crit_chance > 0.0 { high * cm } else { high };
+    let total = |count: f64| -> f64 {
+        if count <= 0.0 {
+            return 0.0;
+        }
+        const STEPS: usize = 128;
+        let h = (top - low) / (STEPS as f64);
+        let mut sum = 0.0f64;
+        for i in 0..=STEPS {
+            let weight = if i == 0 || i == STEPS {
+                1.0
+            } else if i % 2 == 1 {
+                4.0
+            } else {
+                2.0
+            };
+            sum += counted(count, low + (i as f64) * h) * weight;
+        }
+        low * counted(count, 0.0) + sum * h / 3.0
+    };
+    let whole = f64_floor(attempts);
+    let rest = attempts - whole;
+    total(whole) * (1.0 - rest) + if rest > 0.0 { total(whole + 1.0) * rest } else { 0.0 }
+}
 
 /// Exact PoE2 Preview `calcs.hitChance(evasion, accuracy)` (`CalcDefence.lua:33`).
 #[inline]
@@ -737,6 +856,7 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
                         dur_base: f64,
                         src_min: f64,
                         src_max: f64,
+                        spans: &[f64],
                         max_stacks: f64,
                         dot_dt_idx: usize,
                         is_gas_cloud: bool,
@@ -769,8 +889,8 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
             1.0
         };
 
-        let chance_pct = if is_gas_cloud {
-            100.0
+        let (chance_on_hit_pct, chance_on_crit_pct, chance_pct) = if is_gas_cloud {
+            (100.0, 100.0, 100.0)
         } else if is_ignite && enemy_threshold > 0.0 {
             // Exact PoE2 Flammability Ignite chance (`CalcOffence.lua:6685-6710`)
             let ig_base = if ex.enemy_ignite_chance != STAT_UNSET {
@@ -808,13 +928,19 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
             let hr = (hit_chance * 0.01) * eff_ailment_hit_speed * dps_mult;
             let avg_flam = hit_flam * (1.0 - ailment_cc_frac) + crit_flam * ailment_cc_frac;
             let other_flam = avg_flam * f64_max(hr * BASE_FLAMMABILITY_DURATION - 1.0, 0.0);
-            hit_flam = f64_min(100.0, hit_flam + other_flam);
-            crit_flam = f64_min(100.0, crit_flam + other_flam);
-            f64_clamp(hit_flam * (1.0 - ailment_cc_frac) + crit_flam * ailment_cc_frac, 0.0, 100.0)
+            hit_flam = f64_clamp(hit_flam + other_flam, 0.0, 100.0);
+            crit_flam = f64_clamp(crit_flam + other_flam, 0.0, 100.0);
+            let combined = f64_clamp(
+                hit_flam * (1.0 - ailment_cc_frac) + crit_flam * ailment_cc_frac,
+                0.0,
+                100.0,
+            );
+            (hit_flam, crit_flam, combined)
         } else {
             let ch_b = sv.sum_multi(ModType::Base, &[chance_stat, ex.ailment_chance]);
             let ch_m = calc_mod(&sv, &[chance_stat, ex.ailment_chance]);
-            f64_clamp(ch_b * ch_m, 0.0, 100.0)
+            let c = f64_clamp(ch_b * ch_m, 0.0, 100.0);
+            (c, c, c)
         };
         if chance_pct <= 0.0 {
             return (0.0, dur_base, 0.0);
@@ -841,16 +967,42 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
         if !stacks.is_finite() {
             stacks = 1.0;
         }
-        let potential = stacks / f64_max(1.0, max_stacks);
-        let roll_avg = if potential > 1.0 {
-            (stacks - (max_stacks - 1.0) * 0.5) / (stacks + 1.0)
+        let active_stacks = f64_min(stacks, max_stacks);
+        let dmg_avg = if !is_gas_cloud
+            && max_stacks.is_finite()
+            && max_stacks >= 1.0
+            && max_stacks <= 1000.0
+            && stacks > 0.0
+            && hit_chance > 0.0
+            && active_stacks > 0.0
+        {
+            // Exact order-statistic strongest-ailment expectation (`engine_bridge.lua:431-511`)
+            let hit = hit_chance * 0.01;
+            let attempts = stacks / (hit * (chance_pct * 0.01));
+            let lim = pob_round(max_stacks) as usize;
+            let sum = strongest_ailments(
+                spans,
+                src_min,
+                if crit_multiplier > 0.0 { crit_multiplier } else { 1.0 },
+                ailment_cc_frac,
+                hit * (chance_on_hit_pct * 0.01),
+                hit * (chance_on_crit_pct * 0.01),
+                attempts,
+                lim,
+            );
+            sum / active_stacks
         } else {
-            0.5
+            let potential = stacks / f64_max(1.0, max_stacks);
+            let roll_avg = if potential > 1.0 {
+                (stacks - (max_stacks - 1.0) * 0.5) / (stacks + 1.0)
+            } else {
+                0.5
+            };
+            let a_hit_avg = src_min + (src_max - src_min) * roll_avg;
+            let a_crit_avg = a_hit_avg * crit_multiplier;
+            let a_crit_p = 1.0 - pow_f(1.0 - ailment_cc_frac, f64_max(potential, 1.0));
+            a_hit_avg * (1.0 - a_crit_p) + a_crit_avg * a_crit_p
         };
-        let a_hit_avg = src_min + (src_max - src_min) * roll_avg;
-        let a_crit_avg = a_hit_avg * crit_multiplier;
-        let a_crit_p = 1.0 - pow_f(1.0 - ailment_cc_frac, f64_max(potential, 1.0));
-        let dmg_avg = a_hit_avg * (1.0 - a_crit_p) + a_crit_avg * a_crit_p;
 
         let e_res = match raw.enemy_resist_override {
             Some(ov) => ov[dot_dt_idx],
@@ -878,7 +1030,6 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
                 * dot_taken_more,
         );
 
-        let active_stacks = f64_min(stacks, max_stacks);
         let dps = f64_min(
             dmg_avg * (pct_base * ailment_mag) * ailment_eff * rate_mod * active_stacks * eff_m,
             DOT_DPS_CAP,
@@ -890,6 +1041,8 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
     let (ig_ch, ig_dur, ig_dps) = if cannot_ignite || sk.flags.fake_hit {
         (0.0, IGNITE_DURATION_BASE, 0.0)
     } else {
+        let fire_i = DamageType::Fire as usize;
+        let ig_spans = [hit_max[fire_i] - hit_min[fire_i]];
         calc_ailment(
             ex.ignite_chance,
             ex.ignite_duration,
@@ -897,10 +1050,11 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
             ex.ignite_slower,
             IGNITE_PERCENT_BASE,
             IGNITE_DURATION_BASE,
-            hit_min[DamageType::Fire as usize],
-            hit_max[DamageType::Fire as usize],
+            hit_min[fire_i],
+            hit_max[fire_i],
+            &ig_spans,
             1.0,
-            DamageType::Fire as usize,
+            fire_i,
             false,
             true,
             KW_FLAG_IGNITE,
@@ -915,6 +1069,8 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
     let (bl_ch, bl_dur, bl_dps) = if cannot_bleed || sk.flags.fake_hit {
         (0.0, BLEED_DURATION_BASE, 0.0)
     } else {
+        let phys_i = DamageType::Physical as usize;
+        let bl_spans = [hit_max[phys_i] - hit_min[phys_i]];
         calc_ailment(
             ex.bleed_chance,
             ex.bleed_duration,
@@ -922,10 +1078,11 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
             ex.bleed_slower,
             BLEED_PERCENT_BASE,
             BLEED_DURATION_BASE,
-            hit_min[DamageType::Physical as usize],
-            hit_max[DamageType::Physical as usize],
+            hit_min[phys_i],
+            hit_max[phys_i],
+            &bl_spans,
             bleed_max_stacks,
-            DamageType::Physical as usize,
+            phys_i,
             false,
             false,
             KW_FLAG_BLEED,
@@ -940,6 +1097,9 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
     let (po_ch, po_dur, po_dps) = if cannot_poison || (sk.flags.fake_hit && !sk.flags.gas_cloud_poison) {
         (0.0, POISON_DURATION_BASE, 0.0)
     } else {
+        let phys_i = DamageType::Physical as usize;
+        let chaos_i = DamageType::Chaos as usize;
+        let po_spans = [hit_max[phys_i] - hit_min[phys_i], hit_max[chaos_i] - hit_min[chaos_i]];
         calc_ailment(
             ex.poison_chance,
             ex.poison_duration,
@@ -947,10 +1107,11 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
             ex.poison_slower,
             POISON_PERCENT_BASE,
             POISON_DURATION_BASE,
-            hit_min[DamageType::Physical as usize] + hit_min[DamageType::Chaos as usize],
-            hit_max[DamageType::Physical as usize] + hit_max[DamageType::Chaos as usize],
+            hit_min[phys_i] + hit_min[chaos_i],
+            hit_max[phys_i] + hit_max[chaos_i],
+            &po_spans,
             poison_max_stacks,
-            DamageType::Chaos as usize,
+            chaos_i,
             sk.flags.gas_cloud_poison,
             false,
             KW_FLAG_POISON,
