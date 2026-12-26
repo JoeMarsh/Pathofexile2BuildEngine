@@ -9,11 +9,13 @@ on:
       - main
     paths:
       - "native/poe2_accel/**"
+      - "native/poe2_wasm/**"
       - "scripts/build_native_accel.py"
       - ".github/workflows/build-native-accel.yml"
   pull_request:
     paths:
       - "native/poe2_accel/**"
+      - "native/poe2_wasm/**"
       - "scripts/build_native_accel.py"
       - ".github/workflows/build-native-accel.yml"
 
@@ -57,7 +59,7 @@ jobs:
         run: >
           cargo build --release
           --target wasm32-unknown-unknown
-          -p poe2_accel
+          -p poe2_wasm_cdylib
 
   build-native:
     name: Build (${{ matrix.target }})
