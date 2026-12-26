@@ -70,31 +70,97 @@ pub struct ExtraStats {
     pub blood_magic: u16,
     pub eldritch_battery: u16,
     pub eternal_youth: u16,
+    pub eternal_life: u16,
+    pub mana_first_hit: u16,
     pub zealots_oath: u16,
+    pub aegis_value: u16,
+    pub ele_aegis_value: u16,
+    pub ailment_threshold: u16,
+    pub enemy_ignite_chance: u16,
+    pub self_ignite_chance: u16,
+    pub cannot_ignite: u16,
+    pub cannot_bleed: u16,
+    pub cannot_poison: u16,
+    pub fire_cannot_ignite: u16,
+    pub phys_cannot_bleed: u16,
+    pub chaos_cannot_poison: u16,
+    pub never_crit: u16,
+    pub block_chance_stat: u16,
+    pub spell_block_chance_stat: u16,
+    pub deal_no_type: [u16; 5],
+    pub pen_min_type: [u16; 5],
+    pub ele_pen: u16,
+    pub ele_pen_min: u16,
     pub double_body_armour_defence: u16,
     pub unbreakable: u16,
+    pub convert_body_armour_to_ward: u16,
+    pub body_armour_to_ward_pct: u16,
+    pub convert_armour_es_to_life: u16,
+    pub energy_shield_to_ward: u16,
+    pub armour_es_recovery_cap: u16,
+    pub evasion_es_recovery_cap: u16,
     pub cannot_block_attacks: u16,
     pub cannot_block_spells: u16,
     pub cannot_be_blocked: u16,
     pub block_effect: u16,
+    pub block_is_lucky: u16,
+    pub block_is_unlucky: u16,
+    pub spell_block_is_lucky: u16,
+    pub spell_block_is_unlucky: u16,
     pub reduce_enemy_block: u16,
     pub life_loss_prevented: u16,
+    pub life_loss_below_half_prevented: u16,
     pub evade_chance_max: u16,
     pub enemy_hit_chance: u16,
     pub enemy_cannot_be_evaded: u16,
+    pub enemy_accuracy_distance_penalty: u16,
+    pub mult_enemy_distance: u16,
+    pub enemy_crit_chance_inc: u16,
+    pub enemy_crit_chance_ov: u16,
+    pub enemy_never_crit: u16,
+    pub enemy_always_crit: u16,
+    pub enemy_unlucky_crit: u16,
+    pub crit_extra_dr: u16,
+    pub life_on_block: u16,
+    pub mana_on_block: u16,
+    pub es_on_block: u16,
+    pub es_on_spell_block: u16,
+    pub ward_on_block: u16,
+    pub life_on_suppress: u16,
+    pub es_on_suppress: u16,
+    pub blocked_damage_doesnt_bypass_es: u16,
+    pub avoid_all_from_hits: u16,
+    pub avoid_projectiles: u16,
+    pub avoid_type_dmg: [u16; 5],
+    pub attack_dodge: u16,
+    pub spell_dodge: u16,
+    pub cannot_be_suppressed: u16,
+    pub suppress_is_lucky: u16,
+    pub suppress_is_unlucky: u16,
+    pub recoup_type_life: [u16; 5],
+    pub recoup_all_life: u16,
+    pub recoup_all_mana: u16,
+    pub recoup_all_es: u16,
     // Damage taken as [src][dst] (Phys, Light, Cold, Fire, Chaos)
     pub taken_as: [[u16; 5]; 5],
     pub hit_taken_as: [[u16; 5]; 5],
     pub ele_taken_as: [u16; 5],
     pub ele_hit_taken_as: [u16; 5],
-    // Taken multipliers / bypass / armour-applies-to-ele
+    // Taken multipliers / bypass / armour-applies-to (exact PoB2 Preview names!)
     pub dmg_taken: u16,
     pub dmg_taken_type: [u16; 5],
     pub ele_dmg_taken: u16,
     pub hit_dmg_taken: u16,
     pub dot_dmg_taken: u16,
     pub dot_dmg_taken_type: [u16; 5],
-    pub armour_applies_to_ele: [u16; 5],
+    pub armour_applies_to: [u16; 5],
+    pub armour_applies_to_ele_all: u16,
+    pub armour_does_not_apply_to: [u16; 5],
+    pub armour_does_not_apply_to_ele: u16,
+    pub evasion_applies_to: [u16; 5],
+    pub evasion_does_not_apply_to: [u16; 5],
+    pub es_applies_to: [u16; 5],
+    pub es_does_not_apply_to: [u16; 5],
     pub es_bypass: [u16; 5],
     pub enemy_pen: [u16; 5],
     pub enemy_overwhelm: [u16; 5],
@@ -164,9 +230,17 @@ pub struct ExtraStats {
     pub bleed_stacks: u16,
     pub poison_can_stack: u16,
     pub bleed_can_stack: u16,
-    // Mana cost
+    // Mana cost & skill-specific speed / crossbow / totem
     pub mana_cost_more: u16,
     pub dexterity_acc_override: u16,
+    pub chance_to_not_consume_ammo: u16,
+    pub instant_reload_chance: u16,
+    pub reload_speed: u16,
+    pub totem_action_speed: u16,
+    pub active_totem_limit: u16,
+    pub active_ballista_limit: u16,
+    pub totems_summoned: u16,
+    pub skill_attack_time: u16,
 }
 
 const RES_NAMES: [&str; 6] = ["Armour", "Evasion", "EnergyShield", "Ward", "Life", "Mana"];
@@ -195,9 +269,18 @@ impl ExtraStats {
         let mut ele_hit_taken_as = [STAT_UNSET; 5];
         let mut dmg_taken_type = [STAT_UNSET; 5];
         let mut dot_dmg_taken_type = [STAT_UNSET; 5];
-        let mut armour_applies_to_ele = [STAT_UNSET; 5];
+        let mut armour_applies_to = [STAT_UNSET; 5];
+        let mut armour_does_not_apply_to = [STAT_UNSET; 5];
+        let mut evasion_applies_to = [STAT_UNSET; 5];
+        let mut evasion_does_not_apply_to = [STAT_UNSET; 5];
+        let mut es_applies_to = [STAT_UNSET; 5];
+        let mut es_does_not_apply_to = [STAT_UNSET; 5];
+        let mut avoid_type_dmg = [STAT_UNSET; 5];
+        let mut recoup_type_life = [STAT_UNSET; 5];
         let mut es_bypass = [STAT_UNSET; 5];
         let mut enemy_pen = [STAT_UNSET; 5];
+        let mut deal_no_type = [STAT_UNSET; 5];
+        let mut pen_min_type = [STAT_UNSET; 5];
         let mut enemy_overwhelm = [STAT_UNSET; 5];
         let mut min_type_more = [STAT_UNSET; 5];
         let mut max_type_more = [STAT_UNSET; 5];
@@ -209,9 +292,18 @@ impl ExtraStats {
             ele_hit_taken_as[i] = find_concat2(names, "ElementalDamageFromHitsTakenAs", dt);
             dmg_taken_type[i] = find_concat2(names, dt, "DamageTaken");
             dot_dmg_taken_type[i] = find_concat2(names, dt, "DamageTakenOverTime");
-            armour_applies_to_ele[i] = find_concat2(names, "ArmourAppliesTo", dt);
+            armour_applies_to[i] = find_concat3(names, "ArmourAppliesTo", dt, "DamageTaken");
+            armour_does_not_apply_to[i] = find_concat3(names, "ArmourDoesNotApplyTo", dt, "DamageTaken");
+            evasion_applies_to[i] = find_concat3(names, "EvasionAppliesTo", dt, "DamageTaken");
+            evasion_does_not_apply_to[i] = find_concat3(names, "EvasionDoesNotApplyTo", dt, "DamageTaken");
+            es_applies_to[i] = find_concat3(names, "EnergyShieldAppliesTo", dt, "DamageTaken");
+            es_does_not_apply_to[i] = find_concat3(names, "EnergyShieldDoesNotApplyTo", dt, "DamageTaken");
+            avoid_type_dmg[i] = find_concat3(names, "Avoid", dt, "DamageChance");
+            recoup_type_life[i] = find_concat2(names, dt, "LifeRecoup");
             es_bypass[i] = find_concat2(names, dt, "EnergyShieldBypass");
             enemy_pen[i] = find_concat2(names, dt, "Penetration");
+            deal_no_type[i] = find_concat2(names, "DealNo", dt);
+            pen_min_type[i] = find_concat2(names, dt, "PenetrationMinimum");
             enemy_overwhelm[i] = find_concat2(names, dt, "DamageReductionOverwhelm");
             min_type_more[i] = find_concat3(names, "Min", dt, "Damage");
             max_type_more[i] = find_concat3(names, "Max", dt, "Damage");
@@ -237,18 +329,77 @@ impl ExtraStats {
             blood_magic: find_stat(names, "BloodMagic"),
             eldritch_battery: find_stat(names, "EldritchBattery"),
             eternal_youth: find_stat(names, "EternalYouth"),
+            eternal_life: find_stat(names, "EternalLife"),
+            mana_first_hit: find_stat(names, "ManaFirstHit"),
             zealots_oath: find_stat(names, "ZealotsOath"),
+            aegis_value: find_stat(names, "AegisValue"),
+            ele_aegis_value: find_stat(names, "ElementalAegisValue"),
+            ailment_threshold: find_stat(names, "AilmentThreshold"),
+            enemy_ignite_chance: find_stat(names, "EnemyIgniteChance"),
+            self_ignite_chance: find_stat(names, "SelfIgniteChance"),
+            cannot_ignite: find_stat(names, "CannotIgnite"),
+            cannot_bleed: find_stat(names, "CannotBleed"),
+            cannot_poison: find_stat(names, "CannotPoison"),
+            fire_cannot_ignite: find_stat(names, "FireCannotIgnite"),
+            phys_cannot_bleed: find_stat(names, "PhysicalCannotBleed"),
+            chaos_cannot_poison: find_stat(names, "ChaosCannotPoison"),
+            never_crit: find_stat(names, "NeverCrit"),
+            block_chance_stat: find_stat(names, "BlockChance"),
+            spell_block_chance_stat: find_stat(names, "SpellBlockChance"),
+            deal_no_type,
+            pen_min_type,
+            ele_pen: find_stat(names, "ElementalPenetration"),
+            ele_pen_min: find_stat(names, "ElementalPenetrationMinimum"),
             double_body_armour_defence: find_stat(names, "DoubleBodyArmourDefence"),
             unbreakable: find_stat(names, "Unbreakable"),
+            convert_body_armour_to_ward: find_stat(names, "ConvertBodyArmourArmourEvasionToWard"),
+            body_armour_to_ward_pct: find_stat(names, "BodyArmourArmourEvasionToWardPercent"),
+            convert_armour_es_to_life: find_stat(names, "ConvertArmourESToLife"),
+            energy_shield_to_ward: find_stat(names, "EnergyShieldToWard"),
+            armour_es_recovery_cap: find_stat(names, "ArmourESRecoveryCap"),
+            evasion_es_recovery_cap: find_stat(names, "EvasionESRecoveryCap"),
             cannot_block_attacks: find_stat(names, "CannotBlockAttacks"),
             cannot_block_spells: find_stat(names, "CannotBlockSpells"),
             cannot_be_blocked: find_stat(names, "CannotBeBlocked"),
             block_effect: find_stat(names, "BlockEffect"),
+            block_is_lucky: find_stat(names, "BlockChanceIsLucky"),
+            block_is_unlucky: find_stat(names, "BlockChanceIsUnlucky"),
+            spell_block_is_lucky: find_stat(names, "SpellBlockChanceIsLucky"),
+            spell_block_is_unlucky: find_stat(names, "SpellBlockChanceIsUnlucky"),
             reduce_enemy_block: find_stat(names, "reduceEnemyBlock"),
             life_loss_prevented: find_stat(names, "LifeLossPrevented"),
+            life_loss_below_half_prevented: find_stat(names, "LifeLossBelowHalfPrevented"),
             evade_chance_max: find_stat(names, "EvadeChanceMax"),
             enemy_hit_chance: find_stat(names, "HitChance"),
             enemy_cannot_be_evaded: find_stat(names, "CannotBeEvaded"),
+            enemy_accuracy_distance_penalty: find_stat(names, "EnemyAccuracyDistancePenalty"),
+            mult_enemy_distance: find_stat(names, "Multiplier:enemyDistance"),
+            enemy_crit_chance_inc: find_stat(names, "EnemyCritChance"),
+            enemy_crit_chance_ov: find_stat(names, "enemyCritChance"),
+            enemy_never_crit: find_stat(names, "NeverCrit"),
+            enemy_always_crit: find_stat(names, "AlwaysCrit"),
+            enemy_unlucky_crit: find_stat(names, "EnemyUnluckyCrit"),
+            crit_extra_dr: find_stat(names, "CritExtraDamageReduction"),
+            life_on_block: find_stat(names, "LifeOnBlock"),
+            mana_on_block: find_stat(names, "ManaOnBlock"),
+            es_on_block: find_stat(names, "EnergyShieldOnBlock"),
+            es_on_spell_block: find_stat(names, "EnergyShieldOnSpellBlock"),
+            ward_on_block: find_stat(names, "WardOnBlock"),
+            life_on_suppress: find_stat(names, "LifeOnSuppress"),
+            es_on_suppress: find_stat(names, "EnergyShieldOnSuppress"),
+            blocked_damage_doesnt_bypass_es: find_stat(names, "BlockedDamageDoesntBypassES"),
+            avoid_all_from_hits: find_stat(names, "AvoidAllDamageFromHitsChance"),
+            avoid_projectiles: find_stat(names, "AvoidProjectilesChance"),
+            avoid_type_dmg,
+            attack_dodge: find_stat(names, "AttackDodgeChance"),
+            spell_dodge: find_stat(names, "SpellDodgeChance"),
+            cannot_be_suppressed: find_stat(names, "CannotBeSuppressed"),
+            suppress_is_lucky: find_stat(names, "SpellSuppressionIsLucky"),
+            suppress_is_unlucky: find_stat(names, "SpellSuppressionIsUnlucky"),
+            recoup_type_life,
+            recoup_all_life: find_stat(names, "LifeRecoup"),
+            recoup_all_mana: find_stat(names, "ManaRecoup"),
+            recoup_all_es: find_stat(names, "EnergyShieldRecoup"),
             taken_as,
             hit_taken_as,
             ele_taken_as,
@@ -259,7 +410,14 @@ impl ExtraStats {
             hit_dmg_taken: find_stat(names, "DamageTakenWhenHit"),
             dot_dmg_taken: find_stat(names, "DamageTakenOverTime"),
             dot_dmg_taken_type,
-            armour_applies_to_ele,
+            armour_applies_to,
+            armour_applies_to_ele_all: find_stat(names, "ArmourAppliesToElementalDamageTaken"),
+            armour_does_not_apply_to,
+            armour_does_not_apply_to_ele: find_stat(names, "ArmourDoesNotApplyToElementalDamageTaken"),
+            evasion_applies_to,
+            evasion_does_not_apply_to,
+            es_applies_to,
+            es_does_not_apply_to,
             es_bypass,
             enemy_pen,
             enemy_overwhelm,
@@ -327,6 +485,68 @@ impl ExtraStats {
             bleed_can_stack: find_stat(names, "BleedCanStack"),
             mana_cost_more: find_stat(names, "ManaCost"),
             dexterity_acc_override: find_stat(names, "DexAccBonusOverride"),
+            chance_to_not_consume_ammo: find_stat(names, "ChanceToNotConsumeAmmo"),
+            instant_reload_chance: find_stat(names, "InstantReloadChance"),
+            reload_speed: find_stat(names, "ReloadSpeed"),
+            totem_action_speed: find_stat(names, "TotemActionSpeed"),
+            active_totem_limit: find_stat(names, "ActiveTotemLimit"),
+            active_ballista_limit: find_stat(names, "ActiveBallistaLimit"),
+            totems_summoned: find_stat(names, "TotemsSummoned"),
+            skill_attack_time: find_stat(names, "SkillAttackTime"),
+        }
+    }
+}
+
+/// Raw per-slot armour/evasion/ES/ward/block gear base values (from item `armourData`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SlotDefence {
+    pub slot: String,
+    pub armour: f64,
+    pub evasion: f64,
+    pub energy_shield: f64,
+    pub ward: f64,
+    pub block_chance: f64,
+}
+
+/// Slot-scoped defence modifier (e.g. `SlotName = "Body Armour"`, `80% increased Armour`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SlotDefenceMod {
+    pub slot: String,
+    pub stat_id: u16,
+    pub mod_type: poe2_moddb::ModType,
+    pub value: f64,
+    /// Optional condition index into `ctx.player_conditions` (when `Some(true)` active).
+    pub cond_active: bool,
+}
+
+/// Enemy damage category for EHP / defence estimations (`CalcDefence.lua`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DamageCategory {
+    Average,
+    Melee,
+    Projectile,
+    Spell,
+    SpellProjectile,
+    Untyped,
+    DamageOverTime,
+}
+
+impl DamageCategory {
+    pub fn from_name(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("Melee") {
+            Self::Melee
+        } else if s.eq_ignore_ascii_case("Projectile") {
+            Self::Projectile
+        } else if s.eq_ignore_ascii_case("Spell") {
+            Self::Spell
+        } else if s.eq_ignore_ascii_case("SpellProjectile") {
+            Self::SpellProjectile
+        } else if s.eq_ignore_ascii_case("Untyped") {
+            Self::Untyped
+        } else if s.eq_ignore_ascii_case("DamageOverTime") {
+            Self::DamageOverTime
+        } else {
+            Self::Average
         }
     }
 }
@@ -342,16 +562,22 @@ pub struct RawEnvInputs {
     pub gear_evasion: f64,
     pub gear_es: f64,
     pub gear_ward: f64,
+    /// Per-slot raw gear base values (`Helmet`, `Gloves`, `Boots`, `Body Armour`, `Weapon 2`, `Weapon 3`).
+    pub slot_defences: Vec<SlotDefence>,
+    /// Slot-scoped (`SlotName` tag) defence mods evaluated per slot when summing gear defences.
+    pub slot_defence_mods: Vec<SlotDefenceMod>,
     pub shield_block_chance: f64,
     pub req_str: f64,
     pub req_dex: f64,
     pub req_int: f64,
     pub spirit_reserved: f64,
     pub life_reserved: f64,
+    pub mana_reserved: f64,
     pub enemy_level: f64,
     pub enemy_accuracy: f64,
     pub enemy_evasion: f64,
     pub enemy_block_chance: f64,
+    pub enemy_ailment_threshold: f64,
     pub enemy_damage: [f64; 5],
     pub enemy_damage_mult: [f64; 5],
     pub enemy_pen: [f64; 5],
@@ -363,10 +589,13 @@ pub struct RawEnvInputs {
     pub phys_damage_reduction_max: f64,
     pub vaal_arctic_armour_mitigation: f64,
     pub block_effect_pct: f64,
+    pub disable_ehp_gain_on_block: bool,
+    pub damage_category: DamageCategory,
     pub damage_category_average: bool,
     pub ehp_unlucky_worst_of: u32,
     pub enemy_crit_chance: f64,
     pub enemy_crit_effect: f64,
+    pub enemy_crit_damage_pct: f64,
     pub mana_cost_base: f64,
     /// Optional explicit elemental armour application factors (Phys=1.0, others default 0.0).
     pub armour_applies_to_type_override: Option<[f64; 5]>,
@@ -386,16 +615,20 @@ impl Default for RawEnvInputs {
             gear_evasion: 0.0,
             gear_es: 0.0,
             gear_ward: 0.0,
+            slot_defences: Vec::new(),
+            slot_defence_mods: Vec::new(),
             shield_block_chance: 0.0,
             req_str: 0.0,
             req_dex: 0.0,
             req_int: 0.0,
             spirit_reserved: 0.0,
             life_reserved: 0.0,
+            mana_reserved: 0.0,
             enemy_level: 82.0,
             enemy_accuracy: 100.0,
             enemy_evasion: 0.0,
             enemy_block_chance: 0.0,
+            enemy_ailment_threshold: 0.0,
             enemy_damage: [100.0, 0.0, 0.0, 0.0, 0.0],
             enemy_damage_mult: [1.0; 5],
             enemy_pen: [0.0; 5],
@@ -407,10 +640,13 @@ impl Default for RawEnvInputs {
             phys_damage_reduction_max: 90.0,
             vaal_arctic_armour_mitigation: 0.0,
             block_effect_pct: 100.0,
+            disable_ehp_gain_on_block: false,
+            damage_category: DamageCategory::Average,
             damage_category_average: true,
             ehp_unlucky_worst_of: 1,
-            enemy_crit_chance: 0.0,
+            enemy_crit_chance: 5.0,
             enemy_crit_effect: 1.0,
+            enemy_crit_damage_pct: 30.0,
             mana_cost_base: 0.0,
             armour_applies_to_type_override: None,
             damage_shift_override: None,
@@ -463,16 +699,20 @@ impl RawEnvInputs {
             gear_evasion: b.gear_evasion,
             gear_es: b.gear_es,
             gear_ward: b.gear_ward,
+            slot_defences: Vec::new(),
+            slot_defence_mods: Vec::new(),
             shield_block_chance: overrides.shield_block_chance.unwrap_or(0.0),
             req_str: b.req_str,
             req_dex: b.req_dex,
             req_int: b.req_int,
             spirit_reserved: overrides.spirit_reserved.unwrap_or(0.0),
             life_reserved: overrides.life_reserved.unwrap_or(0.0),
+            mana_reserved: 0.0,
             enemy_level: sm.enemy_level,
             enemy_accuracy: sm.enemy_accuracy,
             enemy_evasion: sm.enemy_evasion,
             enemy_block_chance: sm.enemy_block_chance,
+            enemy_ailment_threshold: 0.0,
             enemy_damage: b.enemy_damage,
             enemy_damage_mult: b.enemy_damage_mult,
             enemy_pen: b.enemy_pen,
@@ -488,10 +728,17 @@ impl RawEnvInputs {
             },
             vaal_arctic_armour_mitigation: overrides.vaal_arctic_armour_mitigation.unwrap_or(0.0),
             block_effect_pct: overrides.block_effect_pct.unwrap_or(100.0),
+            disable_ehp_gain_on_block: false,
+            damage_category: if b.damage_category_average {
+                DamageCategory::Average
+            } else {
+                DamageCategory::Melee
+            },
             damage_category_average: b.damage_category_average,
             ehp_unlucky_worst_of: 1,
-            enemy_crit_chance: 0.0,
+            enemy_crit_chance: 5.0,
             enemy_crit_effect: 1.0,
+            enemy_crit_damage_pct: 30.0,
             mana_cost_base: overrides.mana_cost_base.unwrap_or(0.0),
             armour_applies_to_type_override: overrides.armour_applies_to_type,
             damage_shift_override: overrides.damage_shift_override,
@@ -529,6 +776,8 @@ pub struct CalcEnv {
     pub enemy_db: ModDB,
     /// Scratch `EvalContext` updated in-place during `perform` (attributes, pools, conditions).
     pub ctx: EvalContext,
+    /// Pre-swapped `EvalContext` for `enemy_db` queries (so `Condition` / `Multiplier` read `enemy_*`).
+    pub enemy_ctx: EvalContext,
     pub stats: WellKnownStats,
     pub extra: ExtraStats,
     pub skill: ActiveSkillConfig,
@@ -563,11 +812,25 @@ impl CalcEnv {
         if out_ctx.player_stats.len() < stat_names.len() {
             out_ctx.player_stats.resize(stat_names.len(), 0.0);
         }
+        let enemy_ctx = EvalContext {
+            flags: 0,
+            kw_flags: 0,
+            skill_dist: out_ctx.skill_dist,
+            player_conditions: out_ctx.enemy_conditions.clone(),
+            enemy_conditions: out_ctx.player_conditions.clone(),
+            skill_flags: out_ctx.skill_flags.clone(),
+            skill_types: out_ctx.skill_types.clone(),
+            player_multipliers: out_ctx.enemy_multipliers.clone(),
+            enemy_multipliers: out_ctx.player_multipliers.clone(),
+            player_stats: out_ctx.enemy_stats.clone(),
+            enemy_stats: out_ctx.player_stats.clone(),
+        };
         Self {
             player_db,
             skill_db,
             enemy_db,
             ctx: out_ctx,
+            enemy_ctx,
             stats,
             extra,
             skill,
@@ -616,16 +879,21 @@ impl CalcEnv {
             active_skill_count: sm.active_skill_count,
             base_min: sm.base_min,
             base_max: sm.base_max,
+            offhand_base_min: [0.0; 5],
+            offhand_base_max: [0.0; 5],
+            has_offhand_base: false,
             source_min: [0.0; 5],
             source_max: [0.0; 5],
             has_source_damage: false,
             base_multiplier: sm.base_multiplier,
             damage_effectiveness: sm.damage_effectiveness,
             base_crit: sm.base_crit,
+            offhand_base_crit: 0.0,
             crit_chance_cap: sm.crit_chance_cap,
             base_time: sm.base_time,
             action_speed_mod_override: overrides.action_speed_mod_override,
             cooldown_base: overrides.cooldown_base.unwrap_or(0.0),
+            cooldown_override: 0.0,
             stored_uses: 1,
             repeats: overrides.repeats.unwrap_or(1.0),
             trap_batch_size: overrides.trap_batch_size.unwrap_or(1.0),
@@ -634,6 +902,25 @@ impl CalcEnv {
             quantity_multiplier: sm.quantity_multiplier,
             cull_multiplier: sm.cull_multiplier,
             reservation_dps_multiplier: sm.reservation_dps_multiplier,
+            max_stages: 0.0,
+            channel_time_multiplier: 0.0,
+            hit_time_multiplier: 0.0,
+            min_channel_time: 0.0,
+            hit_time_override: 0.0,
+            time_override: 0.0,
+            reload_time: 0.0,
+            shots_per_reload: 0.0,
+            additional_attack_time: 0.0,
+            attack_speed_multiplier: 0.0,
+            attack_speed_final: 0.0,
+            skill_attack_time_more: 1.0,
+            skill_data_attack_time_ms: 0.0,
+            skill_data_cast_time: 1.0,
+            shield_wall_limit: 0.0,
+            totem_limit: 0.0,
+            mh_attack_cond: None,
+            oh_attack_cond: None,
+            crit_strike_cond: None,
             pre_built_conversion: Some(sm.conversion.clone()),
             skill_damage_base_added_min: [0.0; 5],
             skill_damage_base_added_max: [0.0; 5],
@@ -649,11 +936,25 @@ impl CalcEnv {
             ctx.player_stats.resize(len, 0.0);
         }
         let base_player_stats = ctx.player_stats.clone();
+        let enemy_ctx = EvalContext {
+            flags: 0,
+            kw_flags: 0,
+            skill_dist: ctx.skill_dist,
+            player_conditions: ctx.enemy_conditions.clone(),
+            enemy_conditions: ctx.player_conditions.clone(),
+            skill_flags: ctx.skill_flags.clone(),
+            skill_types: ctx.skill_types.clone(),
+            player_multipliers: ctx.enemy_multipliers.clone(),
+            enemy_multipliers: ctx.player_multipliers.clone(),
+            player_stats: ctx.enemy_stats.clone(),
+            enemy_stats: ctx.player_stats.clone(),
+        };
         Self {
             player_db: snap.player_db.clone(),
             skill_db: snap.skill_db.clone(),
             enemy_db: snap.enemy_db.clone(),
             ctx,
+            enemy_ctx,
             stats: snap.stats.clone(),
             extra: ExtraStats::resolve(&snap.stat_names),
             skill,
@@ -678,6 +979,9 @@ impl CalcEnv {
             if idx < self.ctx.player_stats.len() {
                 self.ctx.player_stats[idx] = value;
             }
+            if idx < self.enemy_ctx.enemy_stats.len() {
+                self.enemy_ctx.enemy_stats[idx] = value;
+            }
         }
     }
 
@@ -701,10 +1005,36 @@ impl CalcEnv {
             .with_overlay(&[], &[], &[], &[], &[], &self.raw.skip_player_source_ids)
     }
 
-    /// Enemy `enemy_db` view (with `flags = 0, kw_flags = 0`).
+    /// Enemy `enemy_db` view (with swapped `enemy_ctx` so `Condition`/`Multiplier` read `enemy_*`!).
     #[inline(always)]
     pub fn enemy_view(&self) -> QueryView<'_> {
-        self.enemy_db.query(&self.ctx).with_flags(0, 0)
+        self.enemy_db.query(&self.enemy_ctx).with_flags(0, 0)
+    }
+
+    /// Enemy `enemy_db` view using active skill `ModFlag`/`KeywordFlag` (matches `CalcOffence.lua:5100`).
+    #[inline(always)]
+    pub fn enemy_hit_view(&self) -> QueryView<'_> {
+        self.enemy_db
+            .query(&self.enemy_ctx)
+            .with_flags(self.skill.mod_flags, self.skill.kw_flags)
+    }
+
+    /// Enemy `enemy_db` view for DoT/ailment queries (`CalcOffence.lua:6430`).
+    #[inline(always)]
+    pub fn enemy_dot_view(&self, mod_flags: u64, kw_flags: u32) -> QueryView<'_> {
+        self.enemy_db
+            .query(&self.enemy_ctx)
+            .with_flags(mod_flags, kw_flags)
+    }
+
+    /// Ailment-specific `skill_db` layered over `player_db` view matching `CalcOffence.lua:6255`.
+    #[inline(always)]
+    pub fn ailment_view(&self, mod_flags: u64, kw_flags: u32) -> QueryView<'_> {
+        self.player_db
+            .query(&self.ctx)
+            .with_flags(mod_flags, kw_flags)
+            .with_extra_layer(&self.skill_db)
+            .with_overlay(&[], &[], &[], &[], &[], &self.raw.skip_player_source_ids)
     }
 
     /// Check attribute requirements against computed `Str`/`Dex`/`Int`.

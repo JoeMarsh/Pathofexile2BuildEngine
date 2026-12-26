@@ -40,7 +40,10 @@ pub use calc_offence::{
     compute_offence, player_hit_chance, AilmentOutputs, FullDpsAccumulator, OffenceOutputs,
 };
 pub use calc_perform::{perform, PerformResult};
-pub use calc_setup::{CalcEnv, ExtraStats, RawEnvInputs, RawEnvOverrides, ReqCheck, SpiritState};
+pub use calc_setup::{
+    CalcEnv, DamageCategory, ExtraStats, RawEnvInputs, RawEnvOverrides, ReqCheck, SlotDefence,
+    SlotDefenceMod, SpiritState,
+};
 pub use calc_triggers::{
     calc_cooldown_alignment_impact, calc_meta_gem_trigger, calc_skill_cooldown,
     calc_socketed_skill_energy, calc_trigger_rate, round_energy, CooldownResult, CooldownStatIds,

@@ -16,6 +16,12 @@ Standalone, zero-dependency Rust crate (`rlib` + `cdylib` + `poe2_gpu_bench`) pr
    - `poe2_gpu_philox_selftest(ordinal) -> i32`
    - `poe2_gpu_dag_megabatch_fp32(ordinal, snap, in_soa, out_soa, count, out_kernel_ms, out_total_ms) -> i32`
    - `poe2_gpu_mc_combat_megabatch_fp32(ordinal, builds, out, n_builds, n_trials, seed_lo, seed_hi, out_kernel_ms, out_total_ms) -> i32`
+   - Reusable session handles (compile PTX once, reuse across calls on the creating thread):
+     - `poe2_gpu_session_create() -> *mut GpuSession`
+     - `poe2_gpu_session_free(ptr)`
+     - `poe2_gpu_session_device_info(ptr, out_buf, buf_len) -> i32`
+     - `poe2_gpu_session_dag_megabatch_fp32(ptr, snap, in_soa, out_soa, count, out_kernel_ms, out_total_ms) -> i32`
+     - `poe2_gpu_session_mc_combat_megabatch_fp32(ptr, builds, out, n_builds, n_trials, seed_lo, seed_hi, out_kernel_ms, out_total_ms) -> i32`
 
 ## Build & Benchmark
 

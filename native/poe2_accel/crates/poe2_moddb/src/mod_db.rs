@@ -1042,6 +1042,89 @@ impl<'a> QueryView<'a> {
         false
     }
 
+    pub fn has_unsupported_tag_for_stat(&self, stat_id: u16, want_type: Option<ModType>) -> bool {
+        if stat_id == STAT_UNSET {
+            return false;
+        }
+        let check_slice = |slice: &[Mod], tags_pool: &[ModTag], base_off: u32, check_idx: bool| -> bool {
+            for (i, m) in slice.iter().enumerate() {
+                if check_idx && self.is_skipped(base_off + i as u32, m.source_id) {
+                    continue;
+                }
+                if !check_idx && !self.skip_source_ids.is_empty() && self.skip_source_ids.contains(&m.source_id) {
+                    continue;
+                }
+                if let Some(wt) = want_type {
+                    if m.kind() != wt {
+                        continue;
+                    }
+                }
+                if !self.mod_matches_flags(m) {
+                    continue;
+                }
+                if m.tag_len == 0 {
+                    continue;
+                }
+                let s = m.tag_off as usize;
+                let e = s.saturating_add(m.tag_len as usize);
+                if e > tags_pool.len() {
+                    return true;
+                }
+                for tag in &tags_pool[s..e] {
+                    match *tag {
+                        ModTag::Unsupported { .. }
+                        | ModTag::PerStat {
+                            stat_id: STAT_UNSET,
+                            ..
+                        }
+                        | ModTag::PercentStat {
+                            stat_id: STAT_UNSET,
+                            ..
+                        }
+                        | ModTag::StatThreshold {
+                            stat_id: STAT_UNSET,
+                            ..
+                        }
+                        | ModTag::ActorCondition {
+                            actor: ActorKind::Unknown,
+                            ..
+                        }
+                        | ModTag::Multiplier {
+                            actor: ActorKind::Unknown,
+                            ..
+                        }
+                        | ModTag::MultiplierThreshold {
+                            actor: ActorKind::Unknown,
+                            ..
+                        } => return true,
+                        _ => {}
+                    }
+                }
+            }
+            false
+        };
+        let (base_off, base_slice) = self.base.bucket_slice(stat_id);
+        if check_slice(base_slice, &self.base.tags, base_off, true) {
+            return true;
+        }
+        if let Some(layer) = self.extra_layer {
+            let (_, layer_slice) = layer.bucket_slice(stat_id);
+            if check_slice(layer_slice, &layer.tags, 0, false) {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn has_unsupported_tag_multi(&self, stat_ids: &[u16], want_type: Option<ModType>) -> bool {
+        for &sid in stat_ids {
+            if self.has_unsupported_tag_for_stat(sid, want_type) {
+                return true;
+            }
+        }
+        false
+    }
+
     #[inline(always)]
     pub fn calc_mod(&self, stat_ids: &[u16]) -> f64 {
         let inc = self.sum_multi(ModType::Inc, stat_ids);
@@ -1057,7 +1140,12 @@ pub struct WellKnownStats {
     pub str_stat: u16,
     pub dex_stat: u16,
     pub int_stat: u16,
+    pub str_dex: u16,
+    pub str_int: u16,
+    pub dex_int: u16,
     pub all_attributes: u16,
+    pub lowest_attribute: u16,
+    pub highest_attribute: u16,
     // Pools
     pub life: u16,
     pub extra_life: u16,
@@ -1098,6 +1186,27 @@ pub struct WellKnownStats {
     pub phys_damage_reduction: u16,
     pub base_phys_damage_reduction: u16,
     pub damage_reduction_max: u16,
+    pub armour_defense: u16,
+    pub armour_applies_to: [u16; 5],
+    pub armour_applies_to_ele: u16,
+    pub armour_does_not_apply_to: [u16; 5],
+    pub evasion_applies_to: [u16; 5],
+    pub evasion_applies_to_ele: u16,
+    pub evasion_does_not_apply_to: [u16; 5],
+    pub es_applies_to: [u16; 5],
+    pub es_applies_to_ele: u16,
+    pub es_does_not_apply_to: [u16; 5],
+    pub aegis_stats: [u16; 7], // shared, ele, Phys, Light, Cold, Fire, Chaos
+    pub mom_type_mana_before_life: [u16; 5],
+    pub on_block_stats: [u16; 6], // LifeOnBlock, ESOnBlock, ESSpellOnBlock, ManaOnBlock, WardOnBlock, DamageTakenOnBlock
+    pub deal_no: [u16; 5],        // DealNoPhysical, Lightning, Cold, Fire, Chaos
+    pub exert_warcry_count: u16,
+    pub num_infernal_empowers: u16,
+    pub light_radius: u16,
+    pub projectile_speed: u16,
+    pub proj_speed_applies_to_bow: u16,
+    pub light_radius_applies_any: Vec<u16>,
+    pub proj_speed_applies_any: Vec<u16>,
     // Resists
     pub fire_resist: u16,
     pub cold_resist: u16,
@@ -1158,6 +1267,7 @@ pub struct WellKnownStats {
     pub no_crit_multiplier: u16,
     pub deflect_is_lucky: u16,
     pub always_deflect: u16,
+    pub enemy_acc_dist_penalty: u16,
     pub spell_block_is_block: u16,
     pub mom_mana_before_life: u16,
     pub melding_ele_max: u16,
@@ -1175,6 +1285,170 @@ pub struct WellKnownStats {
     pub global_gain_as: [u16; 5],
     // Flat stat name lookup for classification
     pub stat_names_count: usize,
+    pub inert_stat_mask: Vec<bool>,
+}
+
+/// Strictly PoB2-verified inert secondary stats that never change
+/// `[d_log_dps, d_log_ehp, d_log_phys, d_log_ele, d_spirit, d_mana_regen]`.
+/// Verified against `build/preview101/preview/src/Modules/Calc*.lua` AND
+/// live PoB2 Preview across 30+ archived builds + full passive tree audit.
+/// NEVER includes ArmourAppliesTo*, EvasionAppliesTo*, EnergyShieldAppliesTo*,
+/// DamageTaken*, ExtraSkill, MinionModifier, EnemyModifier, ExtraAura*,
+/// Conversion, GainAs, Penetration, Aegis, AilmentMagnitude/Chance/Duration,
+/// AreaOfEffect, ReloadSpeed, CanCull, CullPercent, AccuracyPenalty,
+/// ActiveTotemLimit, ActiveMinionLimit, AncestralBoostDamage, MinimumWarcryPower,
+/// CooldownRecovery, AdditionalCooldownUses, ReservationEfficiency, *OnBlock,
+/// *OnSuppress, Duration, MovementSpeed, or ProjectileSpeedAppliesToBowDamage.
+fn is_known_inert_name(name: &str) -> bool {
+    matches!(
+        name,
+        // Stun / Freeze / Electrocute / Pin / Immobilise buildup & thresholds
+        "EnemyHeavyStunBuildup"
+            | "EnemyFreezeBuildup"
+            | "EnemyElectrocuteBuildup"
+            | "EnemyImmobilisationBuildup"
+            | "EnemyPinBuildup"
+            | "EnemyDazeBuildup"
+            | "StunThreshold"
+            | "StunThresholdFromEnergyShield"
+            | "StunRecovery"
+            | "StunImmune"
+            | "FreezeThreshold"
+            | "AilmentThreshold"
+            | "AilmentThresholdFromEnergyShield"
+            | "CanPin"
+            // Non-DPS ailment control & self-debuffs/immunities
+            | "EnemyFreezeDuration"
+            | "EnemyChillDuration"
+            | "EnemyChillMagnitude"
+            | "SelfIgniteEffect"
+            | "SelfChillEffect"
+            | "SelfBleedEffect"
+            | "SelfShockEffect"
+            | "SelfPoisonEffect"
+            | "SelfIgniteDuration"
+            | "SelfChillDuration"
+            | "SelfBleedDuration"
+            | "SelfPoisonDuration"
+            | "SelfDebuffExpirationRate"
+            | "SlowEffectOnSelf"
+            | "UnaffectedBySlows"
+            | "PoisonImmune"
+            | "BleedImmune"
+            | "IgniteImmune"
+            | "FreezeImmune"
+            | "ChillImmune"
+            | "ShockImmune"
+            // Flasks, charms, remnants, on-kill, on-hit, leech, recoup, non-mana regen/recharge
+            | "FlaskLifeRecovery"
+            | "FlaskManaRecovery"
+            | "FlaskChargesGenerated"
+            | "FlaskChargesUsed"
+            | "FlaskEffect"
+            | "FlaskDuration"
+            | "LifeFlaskChargesGenerated"
+            | "ManaFlaskChargesGenerated"
+            | "LifeFlaskChargesUsed"
+            | "ManaFlaskChargesUsed"
+            | "LifeFlaskChargesGained"
+            | "ManaFlaskChargesGained"
+            | "FlaskChargesGained"
+            | "CharmChargesGenerated"
+            | "CharmChargesGained"
+            | "CharmEffect"
+            | "CharmLimit"
+            | "CharmMana"
+            | "CharmDuration"
+            | "RemnantDistance"
+            | "RemnantEffect"
+            | "LifeOnKill"
+            | "ManaOnKill"
+            | "LifeOnHit"
+            | "ManaOnHit"
+            | "LifeLeechAmount"
+            | "DamageLifeLeech"
+            | "LifeLeechBasedOnElementalDamage"
+            | "LifeLeechSpeed"
+            | "ManaLeechAmount"
+            | "DamageManaLeech"
+            | "EnergyShieldLeechAmount"
+            | "EnergyShieldRechargeFaster"
+            | "EnergyShieldRecharge"
+            | "LifeRecoveryRate"
+            | "EnergyShieldRecoveryRate"
+            | "LifeRegenPercent"
+            // Hybrid attribute summary metadata (PoB2 already decomposes into Str/Dex/Int mods)
+            | "StrDex"
+            | "StrInt"
+            | "DexInt"
+            // Utility / meta / cosmetic / tree metadata
+            | "ItemRarity"
+            | "ItemQuantity"
+            | "ExperienceGain"
+            | "GoldFound"
+            | "WeaponSwapSpeed"
+            | "SkillSlots"
+            | "AdditionalRingSlot"
+            | "NonUniqueTimeLostJewelRadius"
+            | "SocketRunesOnCharacter"
+            | "EnableProsperosCoins"
+            | "HonourShrine"
+            | "KillstreakGained"
+            | "PassivePointsToWeaponSetPoints"
+            | "FeathersPerDodge"
+            | "OwlFeatherRate"
+            | "ArcEvents"
+            // Non-DPS totem/warcry/curse/proj/energy/concentration/glory/parry/movement-penalty stats
+            | "TotemPlacementSpeed"
+            | "MinionRevivalSpeed"
+            | "WarcryCooldownRecovery"
+            | "EnemyCurseLimit"
+            | "CurseDuration"
+            | "CurseAreaOfEffect"
+            | "StrikeSplashRadius"
+            | "PierceChance"
+            | "PierceCount"
+            | "ChainChance"
+            | "TerrainChainChance"
+            | "MaximumEnergy"
+            | "EnergyGenerated"
+            | "EnergyConsumeHalfChance"
+            | "EnergyRefundChance"
+            | "ConcentrationPercent"
+            | "ConcentrationBreak"
+            | "ConcentrationRecovery"
+            | "GloryGeneration"
+            | "GloryPerTick"
+            | "ForgedGain"
+            | "ParryDebuffDuration"
+            | "ParryDebuffMagnitude"
+            | "SurroundedArea"
+            | "IceCrystalLife"
+            | "AncestralBoostAreaOfEffect"
+            | "MovementSpeedPenalty"
+            | "EnduranceChargesDuration"
+            | "PowerChargesDuration"
+            | "FrenzyChargesDuration"
+            | "InherentRageLoss"
+            | "ExtraInfusions"
+            | "ExtraFreezeUses"
+            | "ExtraFrenzyChance"
+            | "ThirdSlamAftershocks"
+            | "MirageStrikes"
+            | "ThrownCold"
+            | "ThrownFire"
+            | "ThrownLightning"
+            | "Condition:StrategicEmbankments"
+            | "Condition:CeremonialAblution"
+            | "Command:ChilledGroundBurstWaterDjinn"
+            | "Command:ChilledGroundOasisConvertWaterDjinn"
+            | "Command:ESRechargeForceRestartWaterDjinn"
+            | "Command:ExplosiveTeleportSandDjinn"
+            | "Command:FireRuneFireDjinn"
+            | "Command:HandSlamSandDjinn"
+            | "Command:MassFusilladeFireDjinn"
+            | "Command:MeteorFireDjinn"
+    )
 }
 
 const DMG_NAMES: [&str; 5] = ["Physical", "Lightning", "Cold", "Fire", "Chaos"];
@@ -1265,11 +1539,75 @@ impl WellKnownStats {
             }
         }
 
+        let mut armour_applies_to = [STAT_UNSET; 5];
+        let mut armour_does_not_apply_to = [STAT_UNSET; 5];
+        let mut evasion_applies_to = [STAT_UNSET; 5];
+        let mut evasion_does_not_apply_to = [STAT_UNSET; 5];
+        let mut es_applies_to = [STAT_UNSET; 5];
+        let mut es_does_not_apply_to = [STAT_UNSET; 5];
+        let mut mom_type_mana_before_life = [STAT_UNSET; 5];
+        for i in 0..5 {
+            let dt = DMG_NAMES[i];
+            armour_applies_to[i] = find_concat3(names, "ArmourAppliesTo", dt, "DamageTaken");
+            armour_does_not_apply_to[i] =
+                find_concat3(names, "ArmourDoesNotApplyTo", dt, "DamageTaken");
+            evasion_applies_to[i] = find_concat3(names, "EvasionAppliesTo", dt, "DamageTaken");
+            evasion_does_not_apply_to[i] =
+                find_concat3(names, "EvasionDoesNotApplyTo", dt, "DamageTaken");
+            es_applies_to[i] = find_concat3(names, "EnergyShieldAppliesTo", dt, "DamageTaken");
+            es_does_not_apply_to[i] =
+                find_concat3(names, "EnergyShieldDoesNotApplyTo", dt, "DamageTaken");
+            mom_type_mana_before_life[i] =
+                find_concat2(names, dt, "DamageTakenFromManaBeforeLife");
+        }
+        let aegis_stats = [
+            find_stat(names, "AegisValue"),
+            find_stat(names, "ElementalAegisValue"),
+            find_stat(names, "PhysicalAegisValue"),
+            find_stat(names, "LightningAegisValue"),
+            find_stat(names, "ColdAegisValue"),
+            find_stat(names, "FireAegisValue"),
+            find_stat(names, "ChaosAegisValue"),
+        ];
+        let on_block_stats = [
+            find_stat(names, "LifeOnBlock"),
+            find_stat(names, "EnergyShieldOnBlock"),
+            find_stat(names, "EnergyShieldOnSpellBlock"),
+            find_stat(names, "ManaOnBlock"),
+            find_stat(names, "WardOnBlock"),
+            find_stat(names, "DamageTakenOnBlock"),
+        ];
+        let mut deal_no = [STAT_UNSET; 5];
+        for i in 0..5 {
+            deal_no[i] = find_concat2(names, "DealNo", DMG_NAMES[i]);
+        }
+        let mut light_radius_applies_any = Vec::new();
+        let mut proj_speed_applies_any = Vec::new();
+        let mut inert_stat_mask = vec![false; names.len()];
+        for (i, n) in names.iter().enumerate() {
+            if is_known_inert_name(n) {
+                inert_stat_mask[i] = true;
+            }
+            if i < u16::MAX as usize {
+                if n.contains("LightRadiusAppliesTo") || n.contains("PerLightRadius") {
+                    light_radius_applies_any.push(i as u16);
+                }
+                if n.contains("ProjectileSpeedAppliesTo") {
+                    proj_speed_applies_any.push(i as u16);
+                }
+            }
+        }
+
         Self {
             str_stat: find_stat(names, "Str"),
             dex_stat: find_stat(names, "Dex"),
             int_stat: find_stat(names, "Int"),
+            str_dex: find_stat(names, "StrDex"),
+            str_int: find_stat(names, "StrInt"),
+            dex_int: find_stat(names, "DexInt"),
             all_attributes: find_stat(names, "AllAttributes"),
+            lowest_attribute: find_stat(names, "LowestAttribute"),
+            highest_attribute: find_stat(names, "HighestAttribute"),
             life: find_stat(names, "Life"),
             extra_life: find_stat(names, "ExtraLife"),
             life_total: find_stat(names, "LifeTotal"),
@@ -1308,6 +1646,27 @@ impl WellKnownStats {
             phys_damage_reduction: find_stat(names, "PhysicalDamageReduction"),
             base_phys_damage_reduction: find_stat(names, "BasePhysicalDamageReduction"),
             damage_reduction_max: find_stat(names, "DamageReductionMax"),
+            armour_defense: find_stat(names, "ArmourDefense"),
+            armour_applies_to,
+            armour_applies_to_ele: find_stat(names, "ArmourAppliesToElementalDamageTaken"),
+            armour_does_not_apply_to,
+            evasion_applies_to,
+            evasion_applies_to_ele: find_stat(names, "EvasionAppliesToElementalDamageTaken"),
+            evasion_does_not_apply_to,
+            es_applies_to,
+            es_applies_to_ele: find_stat(names, "EnergyShieldAppliesToElementalDamageTaken"),
+            es_does_not_apply_to,
+            aegis_stats,
+            mom_type_mana_before_life,
+            on_block_stats,
+            deal_no,
+            exert_warcry_count: find_stat(names, "Multiplier:EmpoweringWarcryCount"),
+            num_infernal_empowers: find_stat(names, "NumInfernalEmpowers"),
+            light_radius: find_stat(names, "LightRadius"),
+            projectile_speed: find_stat(names, "ProjectileSpeed"),
+            proj_speed_applies_to_bow: find_stat(names, "ProjectileSpeedAppliesToBowDamage"),
+            light_radius_applies_any,
+            proj_speed_applies_any,
             fire_resist: find_stat(names, "FireResist"),
             cold_resist: find_stat(names, "ColdResist"),
             lightning_resist: find_stat(names, "LightningResist"),
@@ -1364,6 +1723,7 @@ impl WellKnownStats {
             no_crit_multiplier: find_stat(names, "NoCritMultiplier"),
             deflect_is_lucky: find_stat(names, "DeflectIsLucky"),
             always_deflect: find_stat(names, "AlwaysDeflect"),
+            enemy_acc_dist_penalty: find_stat(names, "EnemyAccuracyDistancePenalty"),
             spell_block_is_block: find_stat(names, "SpellBlockChanceIsBlockChance"),
             mom_mana_before_life: find_stat(names, "DamageTakenFromManaBeforeLife"),
             melding_ele_max: find_stat(names, "ElementalResistMaxIsHighestResistMax"),
@@ -1379,7 +1739,19 @@ impl WellKnownStats {
             non_chaos_gain_as,
             global_gain_as,
             stat_names_count: names.len(),
+            inert_stat_mask,
         }
+    }
+
+    #[inline(always)]
+    pub fn is_inert_stat(&self, sid: u16) -> bool {
+        if sid == STAT_UNSET {
+            return false;
+        }
+        self.inert_stat_mask
+            .get(sid as usize)
+            .copied()
+            .unwrap_or(false)
     }
 
     #[inline(always)]
@@ -1485,7 +1857,54 @@ impl WellKnownStats {
             return true;
         }
         for i in 0..5 {
-            if eq(self.min_damage[i]) || eq(self.max_damage[i]) || eq(self.added_type_damage[i]) {
+            if eq(self.min_damage[i])
+                || eq(self.max_damage[i])
+                || eq(self.added_type_damage[i])
+                || eq(self.armour_applies_to[i])
+                || eq(self.evasion_applies_to[i])
+                || eq(self.es_applies_to[i])
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// True if `stat_id` can alter offensive DPS of any socket group (used for multi-group FullDPS guard).
+    pub fn is_offence_stat(&self, sid: u16) -> bool {
+        if sid == STAT_UNSET {
+            return false;
+        }
+        let eq = |x: u16| x != STAT_UNSET && x == sid;
+        if eq(self.damage)
+            || eq(self.physical_damage)
+            || eq(self.elemental_damage)
+            || eq(self.fire_damage)
+            || eq(self.cold_damage)
+            || eq(self.lightning_damage)
+            || eq(self.chaos_damage)
+            || eq(self.added_damage)
+            || eq(self.crit_chance)
+            || eq(self.crit_multiplier)
+            || eq(self.speed)
+            || eq(self.total_attack_time)
+            || eq(self.total_cast_time)
+            || eq(self.action_speed)
+            || eq(self.accuracy)
+            || eq(self.hit_chance)
+            || eq(self.dps)
+            || eq(self.str_stat)
+            || eq(self.dex_stat)
+            || eq(self.int_stat)
+            || eq(self.all_attributes)
+        {
+            return true;
+        }
+        for i in 0..5 {
+            if eq(self.min_damage[i])
+                || eq(self.max_damage[i])
+                || eq(self.added_type_damage[i])
+            {
                 return true;
             }
         }

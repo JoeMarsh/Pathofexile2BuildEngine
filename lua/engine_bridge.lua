@@ -7565,6 +7565,9 @@ function ENGINE_EXPORT_MODDB_SNAPSHOT(jsonParams)
 		end
 
 		local function cleanNumOrNil(v)
+			if type(v) == "string" then
+				v = tonumber(v)
+			end
 			if type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge then
 				return v
 			end
@@ -7719,12 +7722,40 @@ function ENGINE_EXPORT_MODDB_SNAPSHOT(jsonParams)
 					limitVar = tag.limitVar ~= nil and tostring(tag.limitVar) or nil,
 					neg = tag.neg == true or nil,
 				}
-			elseif tt == "SkillName" or tt == "SkillId" or tt == "SkillPart" or tt == "SlotName" or tt == "BaseFlag" or tt == "GemTag" or tt == "SocketedIn" or tt == "ItemCondition" or tt == "MonsterTag" then
+			elseif tt == "ConditionAny" then
+				local o = { type = "ConditionAny", neg = tag.neg == true or nil }
+				if tag.actor ~= nil then o.actor = tostring(tag.actor) end
+				if tag.var ~= nil then o.var = tostring(tag.var) end
+				if type(tag.varList) == "table" then
+					local vl = {}
+					for _, x in ipairs(tag.varList) do vl[#vl + 1] = tostring(x) end
+					o.varList = vl
+				end
+				return o
+			elseif tt == "SlotName" then
+				local o = { type = "SlotName", neg = tag.neg == true or nil }
+				if tag.slotName ~= nil then o.slotName = tostring(tag.slotName) end
+				if tag.slotNumber ~= nil then o.slotNumber = cleanNumOrNil(tag.slotNumber)
+				elseif tag.num ~= nil then o.slotNumber = cleanNumOrNil(tag.num) end
+				if type(tag.slotNameList) == "table" then
+					local sl = {}
+					for _, x in ipairs(tag.slotNameList) do sl[#sl + 1] = tostring(x) end
+					o.slotNameList = sl
+				end
+				return o
+			elseif tt == "SkillName" or tt == "SkillId" or tt == "SkillPart" or tt == "BaseFlag" or tt == "GemTag" or tt == "SocketedIn" or tt == "ItemCondition" or tt == "MonsterTag" then
 				return { type = "Unsupported", rawType = tostring(tt) }
 			else
 				return { type = "Unsupported", rawType = tostring(tt) }
 			end
 		end
+
+		-- Confirmed non-gating metadata tags ignored by ModStore.lua:EvalMod.
+		local META_NOOP_TAGS = {
+			Global = true,
+			GlobalEffect = true,
+			IgnoreCond = true,
+		}
 
 		local function serializeMod(mod)
 			if type(mod) ~= "table" then
@@ -7775,9 +7806,14 @@ function ENGINE_EXPORT_MODDB_SNAPSHOT(jsonParams)
 			if #mod > 0 then
 				local tags = {}
 				for i = 1, #mod do
-					tags[i] = serializeTag(mod[i])
+					local rawTag = mod[i]
+					if not (type(rawTag) == "table" and META_NOOP_TAGS[rawTag.type]) then
+						tags[#tags + 1] = serializeTag(rawTag)
+					end
 				end
-				entry.tags = tags
+				if #tags > 0 then
+					entry.tags = tags
+				end
 			end
 			return entry
 		end
@@ -7817,11 +7853,14 @@ function ENGINE_EXPORT_MODDB_SNAPSHOT(jsonParams)
 			return out
 		end
 
-		local function exportFlatMap(store, fieldName, onlyBool)
+		local function exportFlatMap(store, fieldName, onlyBool, cfg, stopAt)
 			local out = {}
+			if not store then
+				return out
+			end
 			local visited = {}
 			local cur = store
-			while cur and not visited[cur] do
+			while cur and cur ~= stopAt and not visited[cur] do
 				visited[cur] = true
 				local tbl = cur[fieldName]
 				if type(tbl) == "table" then
@@ -7844,6 +7883,44 @@ function ENGINE_EXPORT_MODDB_SNAPSHOT(jsonParams)
 				end
 				cur = cur.parent
 			end
+			-- Mirror PoB2 ModStore:GetCondition / GetMultiplier: also inspect Condition:<var>
+			-- (FLAG) and Multiplier:<var> (BASE/OVERRIDE) entries stored inside store.mods.
+			local prefix = onlyBool and "Condition:" or "Multiplier:"
+			local prefixLen = #prefix
+			local seenModVars = {}
+			visited = {}
+			cur = store
+			while cur and cur ~= stopAt and not visited[cur] do
+				visited[cur] = true
+				if type(cur.mods) == "table" then
+					for k in pairs(cur.mods) do
+						if type(k) == "string" and k:sub(1, prefixLen) == prefix then
+							local var = k:sub(prefixLen + 1)
+							if var ~= "" and not seenModVars[var] then
+								seenModVars[var] = true
+								if onlyBool then
+									if out[var] ~= true and store.GetCondition then
+										local okG, gv = pcall(store.GetCondition, store, var, cfg)
+										if okG and gv == true then
+											out[var] = true
+										end
+									end
+								else
+									if store.GetMultiplier then
+										local okG, gv = pcall(store.GetMultiplier, store, var, cfg)
+										if okG and type(gv) == "number" and gv == gv and gv ~= math.huge and gv ~= -math.huge then
+											if gv ~= 0 or out[var] ~= nil then
+												out[var] = gv
+											end
+										end
+									end
+								end
+							end
+						end
+					end
+				end
+				cur = cur.parent
+			end
 			return out
 		end
 
@@ -7851,10 +7928,10 @@ function ENGINE_EXPORT_MODDB_SNAPSHOT(jsonParams)
 		local enemyMods = exportModStore(enemyDB, nil)
 		local skillMods = exportModStore(skillModList, player.modDB)
 
-		local conditions = exportFlatMap(player.modDB, "conditions", true)
-		local enemyConditions = exportFlatMap(enemyDB, "conditions", true)
-		local multipliers = exportFlatMap(player.modDB, "multipliers", false)
-		local enemyMultipliers = exportFlatMap(enemyDB, "multipliers", false)
+		local conditions = exportFlatMap(player.modDB, "conditions", true, nil, nil)
+		local enemyConditions = exportFlatMap(enemyDB, "conditions", true, nil, nil)
+		local multipliers = exportFlatMap(player.modDB, "multipliers", false, nil, nil)
+		local enemyMultipliers = exportFlatMap(enemyDB, "multipliers", false, nil, nil)
 
 		local activeEff = mainSkill and mainSkill.activeEffect
 		local mainFlags = (mainSkill and type(mainSkill.skillFlags) == "table" and next(mainSkill.skillFlags) and mainSkill.skillFlags)
@@ -8042,6 +8119,209 @@ function ENGINE_EXPORT_MODDB_SNAPSHOT(jsonParams)
 			enemyLevel = cleanNum(env.enemyLevel or output.EnemyLevel or 82),
 			damageCategoryConfig = tostring((env.configInput and env.configInput.enemyDamageType) or "Average"),
 		}
+		do
+			local skillConds = exportFlatMap(skillModList, "conditions", true, skillCfg, player.modDB)
+			local skillMults = exportFlatMap(skillModList, "multipliers", false, skillCfg, player.modDB)
+			skillMeta.skillConditions = skillConds
+			skillMeta.skillMultipliers = skillMults
+
+			local skillTypesTbl = (mainSkill and mainSkill.skillTypes) or {}
+			local isChannel = (SkillType and skillTypesTbl[SkillType.Channel] == true)
+				or (mainFlags.channel == true)
+				or (skillData.channelTimeMultiplier ~= nil)
+				or (output.ChannelTime ~= nil)
+			local nameNoSpace = ((grantedEff and grantedEff.name) or ""):gsub("%s+", "")
+			local maxStages = 0
+			local activeStages = 0
+			if skillModList and nameNoSpace ~= "" then
+				maxStages = cleanNum(skillModList:Sum("BASE", skillCfg, "Multiplier:" .. nameNoSpace .. "MaxStages"))
+				activeStages = cleanNum(skillModList:Sum("BASE", skillCfg, "Multiplier:" .. nameNoSpace .. "Stage"))
+			end
+			if activeStages == 0 and mainSkill and type(mainSkill.activeStageCount) == "number" then
+				activeStages = cleanNum(mainSkill.activeStageCount + 1)
+			end
+			if maxStages == 0 and type(skillData.channelTimeMultiplier) == "number" and skillData.channelTimeMultiplier >= 1 and math.floor(skillData.channelTimeMultiplier) == skillData.channelTimeMultiplier then
+				maxStages = cleanNum(skillData.channelTimeMultiplier)
+			end
+
+			local isTotem = (mainFlags.totem == true)
+				or (SkillType and (skillTypesTbl[SkillType.SummonsTotem] == true or skillTypesTbl[SkillType.SummonsAttackTotem] == true or skillTypesTbl[SkillType.UsedByTotem] == true))
+				or false
+			local isCrossbow = (SkillType and (skillTypesTbl[SkillType.CrossbowSkill] == true or skillTypesTbl[SkillType.CrossbowAmmoSkill] == true))
+				or (w1.type == "Crossbow")
+				or (output.ReloadTime ~= nil and output.ReloadTime > 0)
+				or (skillData.reloadTime ~= nil and skillData.reloadTime > 0)
+
+			skillMeta.isChanneling = isChannel
+			skillMeta.maxStages = maxStages
+			skillMeta.activeStages = activeStages
+			skillMeta.channelSpeed = cleanNum(output.ChannelSpeed)
+			skillMeta.channelTime = cleanNum(output.ChannelTime)
+			skillMeta.channelTimeMultiplier = cleanNumOrNil(skillData.channelTimeMultiplier)
+			skillMeta.minChannelTime = cleanNumOrNil(skillData.minChannelTime)
+
+			skillMeta.isTotem = isTotem
+			skillMeta.totemLimit = cleanNum(output.ActiveTotemLimit)
+			skillMeta.totemsSummoned = cleanNum(output.TotemsSummoned)
+			skillMeta.totemActionSpeed = cleanNum(output.TotemActionSpeed or 1)
+
+			skillMeta.isCrossbow = isCrossbow
+			skillMeta.reloadTime = cleanNum(output.ReloadTime or skillData.reloadTime)
+			skillMeta.effectiveReloadTime = cleanNum(output.EffectiveReloadTime)
+			skillMeta.reloadRate = cleanNum(output.ReloadRate)
+			skillMeta.shotsPerReload = cleanNum(output.BoltCount or skillData.boltCount)
+			skillMeta.ammoMax = cleanNum(output.BoltCount or skillData.boltCount)
+			skillMeta.effectiveBoltCount = cleanNum(output.EffectiveBoltCount)
+			skillMeta.firingRate = cleanNum(output.FiringRate)
+			skillMeta.totalFiringTime = cleanNum(output.TotalFiringTime)
+			skillMeta.chanceToNotConsumeAmmo = cleanNum(output.ChanceToNotConsumeAmmo)
+			skillMeta.chanceToReloadInstantly = cleanNum(output.ChanceToReloadInstantly)
+
+			skillMeta.attackTime = cleanNum(skillData.attackTime)
+			skillMeta.castTime = cleanNum(skillData.castTimeOverride or (grantedEff and grantedEff.castTime))
+			skillMeta.repeatCount = cleanNum(output.Repeats or output.RepeatCount or 1)
+			skillMeta.hitsPerUse = cleanNum(skillData.hitsPerUse or skillData.hitCount or output.TrapBatchSize or 1)
+			skillMeta.hitTimeMultiplier = cleanNumOrNil(skillData.hitTimeMultiplier)
+			skillMeta.hitTimeOverride = cleanNumOrNil(skillData.hitTimeOverride)
+			skillMeta.cooldown = cleanNum(output.Cooldown)
+
+			local function extractHandFull(h, bdTbl, wCfg, wData)
+				if type(h) ~= "table" or next(h) == nil then return nil end
+				local ar = cleanNum(wData and wData.AttackRate)
+				local hBaseTime = 1.0
+				if skillData.attackTime and skillData.attackTime > 0 then
+					hBaseTime = cleanNum(skillData.attackTime / 1000)
+				elseif ar > 0 then
+					hBaseTime = 1.0 / ar
+				end
+				return {
+					baseDamages = bdTbl,
+					Speed = cleanNum(h.Speed),
+					HitSpeed = cleanNum(h.HitSpeed),
+					Time = cleanNum(h.Time),
+					CritChance = cleanNum(h.CritChance),
+					PreEffectiveCritChance = cleanNum(h.PreEffectiveCritChance),
+					CritMultiplier = cleanNum(h.CritMultiplier),
+					Accuracy = cleanNum(h.Accuracy),
+					AccuracyHitChance = cleanNum(h.AccuracyHitChance),
+					HitChance = cleanNum(h.HitChance),
+					AverageHit = cleanNum(h.AverageHit),
+					AverageDamage = cleanNum(h.AverageDamage),
+					TotalDPS = cleanNum(h.TotalDPS),
+					DpsMultiplier = cleanNum(h.DpsMultiplier),
+					baseCrit = cleanNum((wData and wData.CritChance) or skillData.critChance or h.CritChance or 0),
+					baseTime = hBaseTime,
+					attackRate = ar,
+					weaponType = tostring((wData and wData.type) or ""),
+					modFlags = cleanNum(wCfg and wCfg.flags),
+					kwFlags = cleanNum(wCfg and wCfg.keywordFlags),
+				}
+			end
+			skillMeta.mainHandFull = extractHandFull(output.MainHand, baseDamages, mainSkill and mainSkill.weapon1Cfg, w1)
+			skillMeta.offHandFull = extractHandFull(output.OffHand, offHandBaseDamages, mainSkill and mainSkill.weapon2Cfg, w2)
+
+			-- Shield / shield-armour metadata (e.g. Shield Wall, shieldAttack skills)
+			local shieldItem = player.itemList and player.itemList["Weapon 2"]
+			skillMeta.isShieldAttack = mainFlags.shieldAttack == true
+			skillMeta.shieldWallLimit = cleanNum(output.ShieldWallLimit)
+			if shieldItem and shieldItem.armourData then
+				local function getShieldDef(stat)
+					if shieldItem.GetArmourDataValue then
+						local okS, sv = pcall(shieldItem.GetArmourDataValue, shieldItem, stat, player.level)
+						if okS and type(sv) == "number" then
+							return cleanNum(sv)
+						end
+					end
+					return cleanNum(shieldItem.armourData[stat])
+				end
+				skillMeta.shieldArmourData = {
+					type = tostring(shieldItem.type or ""),
+					Armour = getShieldDef("Armour"),
+					Evasion = getShieldDef("Evasion"),
+					EnergyShield = getShieldDef("EnergyShield"),
+					Ward = getShieldDef("Ward"),
+					BlockChance = cleanNum(shieldItem.armourData.BlockChance),
+				}
+			end
+
+			local effDps = useFullDps and cleanNum(output.FullDPS)
+				or math.max(
+					cleanNum(output.CombinedDPS),
+					cleanNum(output.TotalDPS) + cleanNum(output.TotalDot),
+					(output.Minion and cleanNum(output.Minion.CombinedDPS)) or 0
+				)
+			skillMeta.dotBreakdown = {
+				TotalDot = cleanNum(output.TotalDot),
+				TotalDotInstance = cleanNum(output.TotalDotInstance),
+				TotalDotDPS = cleanNum(output.TotalDotDPS),
+				BleedDPS = cleanNum(output.BleedDPS),
+				TotalBleedDPS = cleanNum(output.TotalBleedDPS),
+				IgniteDPS = cleanNum(output.IgniteDPS),
+				TotalIgniteDPS = cleanNum(output.TotalIgniteDPS),
+				PoisonDPS = cleanNum(output.PoisonDPS),
+				TotalPoisonDPS = cleanNum(output.TotalPoisonDPS),
+				CausticGroundDPS = cleanNum(output.CausticGroundDPS),
+				BurningGroundDPS = cleanNum(output.BurningGroundDPS),
+				DecayDPS = cleanNum(output.DecayDPS),
+				ImpaleDPS = cleanNum(output.ImpaleDPS),
+				WithBleedDPS = cleanNum(output.WithBleedDPS),
+				WithIgniteDPS = cleanNum(output.WithIgniteDPS),
+				WithPoisonDPS = cleanNum(output.WithPoisonDPS),
+				WithDotDPS = cleanNum(output.WithDotDPS),
+				WithImpaleDPS = cleanNum(output.WithImpaleDPS),
+				TotalDPS = cleanNum(output.TotalDPS),
+				CombinedDPS = cleanNum(output.CombinedDPS),
+				FullDPS = cleanNum(output.FullDPS),
+				effectiveDPS = effDps,
+			}
+
+			local dwFlag = false
+			if skillModList and skillModList.Flag then
+				local okDw, dwv = pcall(skillModList.Flag, skillModList, skillCfg, "DualWielding")
+				dwFlag = okDw and dwv == true
+			end
+			local skillAtkTimeMore = 1.0
+			if skillModList and calcLib and calcLib.mod then
+				local okAtm, atmv = pcall(calcLib.mod, skillModList, skillCfg, "SkillAttackTime")
+				if okAtm and type(atmv) == "number" then
+					skillAtkTimeMore = cleanNum(atmv)
+				end
+			end
+			skillMeta.speedMods = {
+				ActionSpeedMod = cleanNum(output.ActionSpeedMod or 1),
+				HitSpeed = cleanNum(output.HitSpeed),
+				Speed = cleanNum(output.Speed),
+				CastRate = cleanNum(output.CastRate),
+				Time = cleanNum(output.Time),
+				HitTime = cleanNum(output.HitTime),
+				skillDataAttackTime = cleanNum(skillData.attackTime),
+				skillDataCastTime = cleanNum(skillData.castTimeOverride or (grantedEff and grantedEff.castTime)),
+				mainHandTime = cleanNum(output.MainHand and output.MainHand.Time),
+				offHandTime = cleanNum(output.OffHand and output.OffHand.Time),
+				isDualWieldingFlag = dwFlag,
+				bothWeaponAttack = mainFlags.bothWeaponAttack == true,
+				combinesHitsWhenDualWielding = skillData.combinesHitsWhenDualWielding == true,
+				doubleHitsWhenDualWielding = skillData.doubleHitsWhenDualWielding == true,
+				attackSpeedCannotBeModified = (function()
+					if skillData.attackSpeedCannotBeModified == true then return true end
+					if skillModList and skillModList:Flag(skillCfg, "AttackSpeedCannotBeModified") == true then return true end
+					local ss = activeEff and activeEff.statSet
+					if ss and type(ss.stats) == "table" then
+						for _, stName in ipairs(ss.stats) do
+							if stName == "attack_speed_cannot_be_modified" then return true end
+						end
+					end
+					return false
+				end)(),
+				castTimeOverridesAttackTime = skillData.castTimeOverridesAttackTime == true,
+				skillAttackTimeMore = skillAtkTimeMore,
+				attackSpeedMultiplier = cleanNum(skillData.attackSpeedMultiplier),
+				attackSpeedFinal = cleanNum(skillData.attackSpeedFinal),
+				additionalAttackTime = cleanNum(skillData.additionalAttackTime),
+				totalAttackTimeFlat = cleanNum(skillModList and skillModList:Sum("BASE", skillCfg, "TotalAttackTime") or 0),
+				totalCastTimeFlat = cleanNum(skillModList and skillModList:Sum("BASE", skillCfg, "TotalCastTime") or 0),
+			}
+		end
 
 		local shiftOut = {}
 		if type(player.damageShiftTable) == "table" then
@@ -8129,6 +8409,191 @@ function ENGINE_EXPORT_MODDB_SNAPSHOT(jsonParams)
 		baseline.AnyTakenReflect = player.modDB:Flag(nil, "AnyTakenReflect") == true or safeNum(output.AnyTakenReflect) > 0
 		baseline.MinionCombinedDPS = (output.Minion and cleanNum(output.Minion.CombinedDPS)) or 0
 		baseline.damageShiftTable = shiftOut
+
+		-- Exact ResistMax evaluated from player.modDB matching CalcDefence.lua:954-1008
+		do
+			local maxResistCap = (data and data.misc and data.misc.MaxResistCap) or 90
+			local isElem = { Fire = true, Cold = true, Lightning = true, Chaos = false }
+			local highestElemResistMax = 0
+			local useHighest = player.modDB:Flag(nil, "ElementalResistMaxIsHighestResistMax") == true
+			if useHighest then
+				for _, elem in ipairs({ "Fire", "Cold", "Lightning" }) do
+					local rm = player.modDB:Override(nil, elem .. "ResistMax")
+						or math.min(maxResistCap, player.modDB:Sum("BASE", nil, elem .. "ResistMax", "ElementalResistMax"))
+					if rm > highestElemResistMax then
+						highestElemResistMax = rm
+					end
+				end
+			end
+			local blockMaxBonus = 0
+			if player.modDB:Flag(nil, "MaxBlockChanceModsApplyMaxResist") then
+				blockMaxBonus = player.modDB:Override(nil, "BlockChanceMax") and 0 or cleanNum(player.modDB:Sum("BASE", nil, "BlockChanceMax"))
+			end
+			for _, elem in ipairs({ "Fire", "Cold", "Lightning", "Chaos" }) do
+				local rm
+				if isElem[elem] and useHighest then
+					rm = highestElemResistMax
+				else
+					rm = player.modDB:Override(nil, elem .. "ResistMax")
+						or math.min(maxResistCap, player.modDB:Sum("BASE", nil, elem .. "ResistMax", isElem[elem] and "ElementalResistMax" or nil) + blockMaxBonus)
+				end
+				local intRm = math.modf(cleanNum(rm))
+				baseline[elem .. "ResistMax"] = cleanNum(intRm)
+			end
+		end
+
+		-- Per-slot Gear:* defence bases and body-armour / conversion flags matching CalcDefence.lua:1256-1430
+		do
+			local slotDefences = {}
+			local defenceSlots = { "Helmet", "Gloves", "Boots", "Body Armour", "Weapon 2", "Weapon 3" }
+			for _, slotName in ipairs(defenceSlots) do
+				local item = player.itemList and player.itemList[slotName]
+				if item and item.armourData then
+					local function getDefVal(stat)
+						if item.GetArmourDataValue then
+							local okV, val = pcall(item.GetArmourDataValue, item, stat, player.level)
+							if okV and type(val) == "number" then
+								return cleanNum(val)
+							end
+						end
+						return cleanNum(item.armourData[stat])
+					end
+					slotDefences[slotName] = {
+						Armour = getDefVal("Armour"),
+						Evasion = getDefVal("Evasion"),
+						EnergyShield = getDefVal("EnergyShield"),
+						Ward = getDefVal("Ward"),
+						BlockChance = cleanNum(item.armourData.BlockChance),
+					}
+				end
+			end
+			baseline.slotDefences = slotDefences
+
+			local itemSlotNames = {}
+			if type(player.itemList) == "table" then
+				for slotName, item in pairs(player.itemList) do
+					if item ~= nil then
+						itemSlotNames[#itemSlotNames + 1] = tostring(slotName)
+					end
+				end
+				table.sort(itemSlotNames)
+			end
+			baseline.itemSlotNames = itemSlotNames
+
+			baseline.DoubleBodyArmourDefence = player.modDB:Flag(nil, "DoubleBodyArmourDefence") == true
+			baseline.HalfBodyArmour = player.modDB:Flag(nil, "HalfBodyArmour") == true
+			baseline.Unbreakable = player.modDB:Flag(nil, "Unbreakable") == true
+			baseline.ConvertBodyArmourArmourEvasionToWard = player.modDB:Flag(nil, "ConvertBodyArmourArmourEvasionToWard") == true
+			baseline.BodyArmourArmourEvasionToWardPercent = cleanNum(player.modDB:Sum("BASE", nil, "BodyArmourArmourEvasionToWardPercent"))
+			baseline.ConvertArmourESToLife = player.modDB:Flag(nil, "ConvertArmourESToLife") == true
+			baseline.EnergyShieldToWard = player.modDB:Flag(nil, "EnergyShieldToWard") == true
+			baseline.ArmourESRecoveryCap = player.modDB:Flag(nil, "ArmourESRecoveryCap") == true
+			baseline.EvasionESRecoveryCap = player.modDB:Flag(nil, "EvasionESRecoveryCap") == true
+			baseline.ShieldBlockChance = cleanNum(output.ShieldBlockChance)
+			baseline.BlockEffect = cleanNum(output.BlockEffect)
+		end
+
+		-- PoE2 elemental armour application & TotalEHP inputs matching CalcDefence.lua:2624-2645, 3364-3545
+		do
+			local isElem = { Physical = false, Lightning = true, Cold = true, Fire = true, Chaos = false }
+			local effectiveAppliedArmour = {}
+			local elemArmourPct = (not player.modDB:Flag(nil, "ArmourDoesNotApplyToElementalDamageTaken"))
+				and cleanNum(player.modDB:Sum("BASE", nil, "ArmourAppliesToElementalDamageTaken")) or 0
+			local armourAppliesTo = {
+				Elemental = elemArmourPct,
+				ArmourDefendNonPhysical = cleanNum(player.modDB:Sum("BASE", nil, "ArmourDefendNonPhysical")),
+			}
+			local evasionAppliesTo = {}
+			local energyShieldAppliesTo = {}
+			for _, dt in ipairs(dmgTypes) do
+				effectiveAppliedArmour[dt] = cleanNum(output[dt .. "EffectiveAppliedArmour"])
+				local pct = 0
+				if not player.modDB:Flag(nil, "ArmourDoesNotApplyTo" .. dt .. "DamageTaken") then
+					pct = cleanNum(player.modDB:Sum("BASE", nil, "ArmourAppliesTo" .. dt .. "DamageTaken"))
+				end
+				if isElem[dt] then
+					pct = pct + elemArmourPct
+				end
+				armourAppliesTo[dt] = pct
+				evasionAppliesTo[dt] = (not player.modDB:Flag(nil, "EvasionDoesNotApplyTo" .. dt .. "DamageTaken"))
+					and cleanNum(player.modDB:Sum("BASE", nil, "EvasionAppliesTo" .. dt .. "DamageTaken")) or 0
+				energyShieldAppliesTo[dt] = (not player.modDB:Flag(nil, "EnergyShieldDoesNotApplyTo" .. dt .. "DamageTaken"))
+					and cleanNum(player.modDB:Sum("BASE", nil, "EnergyShieldAppliesTo" .. dt .. "DamageTaken")) or 0
+			end
+			baseline.effectiveAppliedArmour = effectiveAppliedArmour
+			baseline.armourAppliesTo = armourAppliesTo
+			baseline.evasionAppliesTo = evasionAppliesTo
+			baseline.energyShieldAppliesTo = energyShieldAppliesTo
+
+			local enemyEleResist = {}
+			for _, elem in ipairs({ "Fire", "Cold", "Lightning", "Chaos" }) do
+				enemyEleResist[elem] = cleanNum(enemyDB and enemyDB:Sum("BASE", nil, elem .. "Resist", isElem[elem] and "ElementalResist" or nil) or 0)
+			end
+			local lifeRes = cleanNum(output.LifeReserved)
+			local manaRes = cleanNum(output.ManaReserved)
+			local spiritRes = cleanNum(output.SpiritReserved)
+			baseline.ehpDetails = {
+				totalEnemyDamageIn = cleanNum(output.totalEnemyDamageIn),
+				totalTakenHit = cleanNum(output.totalTakenHit),
+				TotalNumberOfHits = cleanNum(output.TotalNumberOfHits),
+				NumberOfDamagingHits = cleanNum(output.NumberOfDamagingHits),
+				NumberOfMitigatedDamagingHits = cleanNum(output.NumberOfMitigatedDamagingHits),
+				ConfiguredNotHitChance = cleanNum(output.ConfiguredNotHitChance),
+				ConfiguredDamageChance = cleanNum(output.ConfiguredDamageChance),
+				ConfiguredEvadeChance = cleanNum(output.ConfiguredEvadeChance),
+				SpellSuppressionChance = cleanNum(output.SpellSuppressionChance),
+				SpellSuppressionEffect = cleanNum(output.SpellSuppressionEffect),
+				EffectiveSpellSuppressionChance = cleanNum(output.EffectiveSpellSuppressionChance),
+				anyRecoup = cleanNum(output.anyRecoup),
+				preventedLifeLossTotal = cleanNum(output.preventedLifeLossTotal),
+				DamageTakenOnBlock = cleanNum(output.DamageTakenOnBlock),
+				BlockEffect = cleanNum(output.BlockEffect),
+				EffectiveBlockChance = cleanNum(output.EffectiveBlockChance),
+				EffectiveProjectileBlockChance = cleanNum(output.EffectiveProjectileBlockChance),
+				EffectiveSpellBlockChance = cleanNum(output.EffectiveSpellBlockChance),
+				EffectiveSpellProjectileBlockChance = cleanNum(output.EffectiveSpellProjectileBlockChance),
+				DeflectChance = cleanNum(output.DeflectChance),
+				DeflectEffect = cleanNum(output.DeflectEffect),
+				AvoidAllDamageFromHitsChance = cleanNum(output.AvoidAllDamageFromHitsChance),
+				AvoidPhysicalDamageChance = cleanNum(output.AvoidPhysicalDamageChance),
+				AvoidFireDamageChance = cleanNum(output.AvoidFireDamageChance),
+				AvoidColdDamageChance = cleanNum(output.AvoidColdDamageChance),
+				AvoidLightningDamageChance = cleanNum(output.AvoidLightningDamageChance),
+				AvoidChaosDamageChance = cleanNum(output.AvoidChaosDamageChance),
+				AvoidProjectilesChance = cleanNum(output.AvoidProjectilesChance),
+				specificTypeAvoidance = output.specificTypeAvoidance == true,
+				AttackDodgeChance = cleanNum(output.AttackDodgeChance),
+				SpellDodgeChance = cleanNum(output.SpellDodgeChance),
+				LifeOnBlock = cleanNum(output.LifeOnBlock),
+				ManaOnBlock = cleanNum(output.ManaOnBlock),
+				EnergyShieldOnBlock = cleanNum(output.EnergyShieldOnBlock),
+				EnergyShieldOnSpellBlock = cleanNum(output.EnergyShieldOnSpellBlock),
+				WardOnBlock = cleanNum(output.WardOnBlock),
+				EnergyShieldOnSuppress = cleanNum(output.EnergyShieldOnSuppress),
+				LifeOnSuppress = cleanNum(output.LifeOnSuppress),
+				DisableEHPGainOnBlock = (env.configInput and env.configInput.DisableEHPGainOnBlock == true) or false,
+				EHPUnluckyWorstOf = cleanNum((env.configInput and env.configInput.EHPUnluckyWorstOf) or 1),
+				BlockedDamageDoesntBypassES = player.modDB:Flag(nil, "BlockedDamageDoesntBypassES") == true,
+				EnemyCritChance = cleanNum(output.EnemyCritChance),
+				EnemyCritEffect = cleanNum(output.EnemyCritEffect),
+				EnergyShieldRecoveryCap = cleanNum(output.EnergyShieldRecoveryCap),
+				lifeReserved = lifeRes,
+				lifeReservedPercent = cleanNum(output.LifeReservedPercent),
+				lifeUnreserved = cleanNum(output.LifeUnreserved),
+				lifeRecoverable = cleanNum(output.LifeRecoverable),
+				manaReserved = manaRes,
+				manaReservedPercent = cleanNum(output.ManaReservedPercent),
+				manaUnreserved = cleanNum(output.ManaUnreserved),
+				spiritReserved = spiritRes,
+				spiritReservedPercent = cleanNum(output.SpiritReservedPercent),
+				spiritUnreserved = cleanNum(output.SpiritUnreserved),
+				enemyEleResist = enemyEleResist,
+				ArmourRatio = cleanNum((data and data.misc and data.misc.ArmourRatio) or 10),
+				AvoidChanceCap = cleanNum((data and data.misc and data.misc.AvoidChanceCap) or 75),
+				enemyLevel = cleanNum(env.enemyLevel or output.EnemyLevel or 82),
+				damageCategoryConfig = tostring((env.configInput and env.configInput.enemyDamageType) or "Average"),
+			}
+		end
 
 		local rawOutputs = {}
 		for k, v in pairs(output) do

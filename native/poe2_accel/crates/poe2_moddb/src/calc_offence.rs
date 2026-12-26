@@ -103,13 +103,14 @@ pub fn recompute_offence(
     base_view: &QueryView<'_>,
     delta_view: &QueryView<'_>,
     d_accuracy_from_dex: f64,
-    _guards: &mut GuardFlags,
+    guards: &mut GuardFlags,
 ) -> OffenceResult {
     let b = &snap.baseline;
     let sm = &snap.skill_meta;
     let s = &snap.stats;
 
     // 1. Accuracy & HitChance
+    let cannot_be_evaded = delta_view.flag(s.cannot_be_evaded) || !sm.is_attack;
     let old_acc_b = base_view.sum(ModType::Base, s.accuracy);
     let new_acc_b = delta_view.sum(ModType::Base, s.accuracy);
     let old_acc_m = base_view.calc_mod(&[s.accuracy]);
@@ -117,6 +118,12 @@ pub fn recompute_offence(
     let new_accuracy = if old_acc_b == new_acc_b && old_acc_m == new_acc_m && d_accuracy_from_dex == 0.0 {
         b.accuracy
     } else {
+        if base_view.has_unsupported_tag_for_stat(s.accuracy, None) {
+            guards.set(GuardFlags::UNSUPPORTED_TAG);
+        }
+        if b.accuracy == 0.0 && !cannot_be_evaded {
+            guards.set(GuardFlags::UNSUPPORTED_MOD);
+        }
         let eff_base = if old_acc_m > 0.0 {
             b.accuracy / old_acc_m
         } else {
@@ -130,7 +137,6 @@ pub fn recompute_offence(
 
     let old_hc_mod = base_view.calc_mod(&[s.hit_chance]);
     let new_hc_mod = delta_view.calc_mod(&[s.hit_chance]);
-    let cannot_be_evaded = delta_view.flag(s.cannot_be_evaded) || !sm.is_attack;
     let new_acc_hit_chance = if cannot_be_evaded || (new_accuracy == b.accuracy && new_hc_mod == old_hc_mod) {
         b.accuracy_hit_chance
     } else {
@@ -158,6 +164,11 @@ pub fn recompute_offence(
     {
         b.crit_chance
     } else {
+        if (old_cc_b != new_cc_b || old_cc_i != new_cc_i || old_cc_m != new_cc_m)
+            && base_view.has_unsupported_tag_for_stat(s.crit_chance, None)
+        {
+            guards.set(GuardFlags::UNSUPPORTED_TAG);
+        }
         let old_pre = pob_round(
             ((sm.base_crit + old_cc_b) * f64_max(0.0, 1.0 + old_cc_i * 0.01) * old_cc_m) * 100.0,
         ) * 0.01;
@@ -172,6 +183,12 @@ pub fn recompute_offence(
         } else {
             b.crit_chance
         };
+        if (old_cc_b != new_cc_b || old_cc_i != new_cc_i || old_cc_m != new_cc_m)
+            && base_pre > 0.0
+            && (pre_cap_old - base_pre).abs() > f64_max(0.5, base_pre * 0.05)
+        {
+            guards.set(GuardFlags::UNSUPPORTED_MOD);
+        }
         let eff_pre = f64_clamp(base_pre + d_pre, 0.0, sm.crit_chance_cap);
         let mut eff = eff_pre * (new_acc_hit_chance * 0.01);
         if delta_view.flag(s.crit_chance_lucky) {
@@ -192,8 +209,14 @@ pub fn recompute_offence(
     } else if old_cm_b == new_cm_b && old_cm_i == new_cm_i && old_cm_m == new_cm_m {
         b.crit_multiplier
     } else {
+        if base_view.has_unsupported_tag_for_stat(s.crit_multiplier, None) {
+            guards.set(GuardFlags::UNSUPPORTED_TAG);
+        }
         let old_extra = (old_cm_b * 0.01) * f64_max(0.0, 1.0 + old_cm_i * 0.01) * old_cm_m;
         let new_extra = (new_cm_b * 0.01) * f64_max(0.0, 1.0 + new_cm_i * 0.01) * new_cm_m;
+        if (1.0 + old_extra - b.crit_multiplier).abs() > 0.05 {
+            guards.set(GuardFlags::UNSUPPORTED_MOD);
+        }
         1.0 + f64_max(0.0, (b.crit_multiplier - 1.0) + (new_extra - old_extra))
     };
 
@@ -213,16 +236,39 @@ pub fn recompute_offence(
     {
         b.speed
     } else {
+        if base_view.has_unsupported_tag_multi(&[s.speed, s.total_attack_time, s.total_cast_time, s.action_speed], None) {
+            guards.set(GuardFlags::UNSUPPORTED_TAG);
+        }
         let old_rate_m = f64_max(0.01, pob_round2(f64_max(0.0, 1.0 + old_sp_i * 0.01) * old_sp_m));
         let new_rate_m = f64_max(0.01, pob_round2(f64_max(0.0, 1.0 + new_sp_i * 0.01) * new_sp_m));
+        // Detect fixed-attack-time / dual-wield / unmodeled speed multiplier mismatch:
+        // baseline Speed disagrees with reconstructed `rate_m * action_speed / base_time` by > 5%.
+        if (old_sp_i != new_sp_i || old_sp_m != new_sp_m)
+            && sm.base_time > 0.0
+            && old_add_t == 0.0
+            && b.speed > 0.0
+        {
+            let recon_speed = old_rate_m * old_as / sm.base_time;
+            if ((recon_speed - b.speed).abs() / b.speed) > 0.05 {
+                guards.set(GuardFlags::DUAL_WIELD);
+            }
+        }
         let old_t = sm.base_time / old_rate_m + old_add_t;
         let new_t = sm.base_time / new_rate_m + new_add_t;
         let as_ratio = if old_as > 0.0 { new_as / old_as } else { 1.0 };
-        if new_t > 0.0 && old_t > 0.0 {
+        let res_spd = if new_t > 0.0 && old_t > 0.0 {
             b.speed * (old_t / new_t) * as_ratio
         } else {
             b.speed * as_ratio
+        };
+        // Exerted attack uptime depends on player attack rate vs warcry cooldown.
+        if res_spd != b.speed
+            && (base_view.sum(ModType::Base, s.exert_warcry_count) > 0.0
+                || base_view.sum(ModType::Base, s.num_infernal_empowers) > 0.0)
+        {
+            guards.set(GuardFlags::OVERRIDE_STRUCTURAL);
         }
+        res_spd
     };
 
     // 4. Flat added damage -> conversion/gain -> INC/MORE per type
@@ -286,12 +332,28 @@ pub fn recompute_offence(
         let calc_new = sum_new_avg * new_m;
         if old_inc != new_inc || old_more != new_more {
             any_dmg_mod_changed = true;
+            if base_view.has_unsupported_tag_multi(&ids, None) {
+                guards.set(GuardFlags::UNSUPPORTED_TAG);
+            }
         }
         total_hit_old += base_type_avg;
         if base_type_avg > 0.0 && calc_old > 0.0 {
             total_hit_new += base_type_avg * (calc_new / calc_old);
         } else if calc_new > 0.0 && calc_old == 0.0 {
-            total_hit_new += calc_new;
+            if delta_view.flag(s.deal_no[i]) {
+                // PoB2 DealNo<Type> zeroes direct hit damage of this type (e.g. Brutality).
+                let has_conv_or_gain = (0..5).any(|dst| {
+                    dst != i
+                        && !delta_view.flag(s.deal_no[dst])
+                        && (sm.conversion.convert[i][dst] > 0.0 || sm.conversion.gain[i][dst] > 0.0)
+                });
+                if has_conv_or_gain {
+                    guards.set(GuardFlags::UNSUPPORTED_MOD);
+                }
+            } else {
+                // Zero baseline hit_avg cannot anchor enemy resist / damage taken / ElementalConflux.
+                guards.set(GuardFlags::UNSUPPORTED_MOD);
+            }
         } else {
             total_hit_new += base_type_avg;
         }
@@ -349,18 +411,54 @@ pub fn recompute_offence(
 
     let base_primary = b.primary_dps(sm.use_full_dps);
     let total_ratio = dmg_ratio * crit_ratio * hit_ratio * speed_ratio;
-    let new_primary_dps = if total_ratio == 1.0 {
+    let offence_mod_changed = any_dmg_mod_changed
+        || dps_stat_ratio != 1.0
+        || old_acc_b != new_acc_b
+        || old_acc_m != new_acc_m
+        || old_cc_b != new_cc_b
+        || old_cc_i != new_cc_i
+        || old_cc_m != new_cc_m
+        || old_cm_b != new_cm_b
+        || old_cm_i != new_cm_i
+        || old_cm_m != new_cm_m
+        || old_sp_i != new_sp_i
+        || old_sp_m != new_sp_m
+        || old_add_t != new_add_t
+        || old_as != new_as;
+    let new_primary_dps = if sm.use_full_dps
+        && b.full_dps > b.combined_dps * 1.01
+        && (total_ratio != 1.0 || offence_mod_changed)
+    {
+        // Multi-group FullDPS: single-skill snapshot lacks secondary groups' modDBs.
+        guards.set(GuardFlags::UNSUPPORTED_MOD);
+        base_primary
+    } else if total_ratio == 1.0 {
         base_primary
     } else if sm.use_full_dps && b.full_dps > 0.0 && b.combined_dps > 0.0 {
-        // Preserve FullDPS share of non-main groups: only scale main skill's share of FullDPS.
         let main_share = f64_min(b.combined_dps / b.full_dps, 1.0);
         f64_max(1.0, b.full_dps * (1.0 - main_share + main_share * total_ratio))
     } else if b.total_dot_dps > 0.0 && b.total_dps > 0.0 {
-        // Scale hit component directly; keep DoT component untouched unless DoT mod changed.
+        // Ignite/Bleed/Poison DoTs scale non-trivially with hit damage & crit multiplier.
+        if b.total_dot_dps > b.total_dps * 0.01 && (dmg_ratio != 1.0 || crit_ratio != 1.0) {
+            guards.set(GuardFlags::AILMENT_DOMINANT);
+        }
+        // Preserve ReservationDPS multiplier (`CombinedDPS = (TotalDPS + TotalDotDPS) * res_mult`).
+        let sum_base = b.total_dps + b.total_dot_dps;
+        let res_mult = if base_primary > sum_base {
+            base_primary / sum_base
+        } else {
+            1.0
+        };
         let hit_part = b.total_dps * total_ratio;
-        f64_max(1.0, hit_part + b.total_dot_dps)
+        f64_max(1.0, (hit_part + b.total_dot_dps) * res_mult)
     } else {
-        f64_max(1.0, base_primary * total_ratio)
+        let sum_base = b.total_dps;
+        let res_mult = if sum_base > 0.0 && base_primary > sum_base {
+            base_primary / sum_base
+        } else {
+            1.0
+        };
+        f64_max(1.0, (base_primary / res_mult) * total_ratio * res_mult)
     };
 
     OffenceResult {

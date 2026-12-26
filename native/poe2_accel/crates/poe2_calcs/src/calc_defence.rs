@@ -18,7 +18,7 @@ use poe2_moddb::math_nostd::{
 };
 use poe2_moddb::{DamageType, ModType, QueryView, WellKnownStats, STAT_UNSET};
 
-use crate::calc_setup::{CalcEnv, ExtraStats, RawEnvInputs};
+use crate::calc_setup::{CalcEnv, DamageCategory, ExtraStats, RawEnvInputs, SlotDefenceMod};
 use crate::calc_tools::{calc_mod, calc_mods, round_to};
 
 pub const ARMOUR_RATIO: f64 = 10.0;
@@ -30,7 +30,52 @@ pub const DEFLECTION_CHANCE_CAP: f64 = 95.0;
 pub const DEFAULT_DEFLECT_EFFECT: f64 = 40.0;
 pub const BLOCK_CHANCE_CAP: f64 = 90.0;
 pub const DEFAULT_BLOCK_MAX: f64 = 50.0;
+pub const AVOID_CHANCE_CAP: f64 = 75.0;
+pub const SUPPRESSION_CHANCE_CAP: f64 = 100.0;
+pub const DEFAULT_SUPPRESSION_EFFECT: f64 = 50.0;
+pub const EHP_MAX_DAMAGE: f64 = 1_000_000_000.0;
+pub const EHP_MAX_ITERATIONS: u32 = 1000;
+pub const EHP_SPEEDUP: f64 = 100.0;
 pub const MAX_HIT_SMOOTHING_PASSES: usize = 8;
+const DEF_SLOTS: [&str; 6] = [
+    "Helmet",
+    "Gloves",
+    "Boots",
+    "Body Armour",
+    "Weapon 2",
+    "Weapon 3",
+];
+
+#[inline]
+fn apply_luck_view(
+    pv: &QueryView<'_>,
+    mut chance: f64,
+    is_lucky: u16,
+    is_unlucky: u16,
+    worst_of: u32,
+) -> f64 {
+    let mut luck: f64 = 1.0;
+    if is_lucky != STAT_UNSET && pv.flag(is_lucky) {
+        luck *= 2.0;
+    }
+    if is_unlucky != STAT_UNSET && pv.flag(is_unlucky) {
+        luck /= 2.0;
+    }
+    if worst_of > 1 {
+        luck /= worst_of as f64;
+    }
+    while (luck - 1.0).abs() > 1e-9 && luck > 0.0 {
+        if luck > 1.0 {
+            luck *= 0.5;
+            let p = 1.0 - chance * 0.01;
+            chance = (1.0 - p * p) * 100.0;
+        } else {
+            luck *= 2.0;
+            chance = chance * chance * 0.01;
+        }
+    }
+    chance
+}
 
 /// Exact PoE2 Preview `calcs.armourReductionF(armour, raw)` (`CalcDefence.lua:57`).
 #[inline]
@@ -82,7 +127,9 @@ pub struct PoolOutputs {
     pub spirit: f64,
     pub energy_shield: f64,
     pub max_energy_shield: f64,
+    pub es_recovery_cap: f64,
     pub ward: f64,
+    pub shield_block_chance: f64,
     pub armour: f64,
     pub evasion: f64,
     pub melee_evasion: f64,
@@ -228,7 +275,71 @@ pub fn compute_pools_and_defences(
     let mana_from_int = int_val * int_mana_mult;
 
     // Resource indices: 0=Armour, 1=Evasion, 2=ES, 3=Ward, 4=Life, 5=Mana
-    let gear_base = [raw.gear_armour, raw.gear_evasion, raw.gear_es, raw.gear_ward, 0.0, 0.0];
+    let double_body = ex.double_body_armour_defence != STAT_UNSET && pv.flag(ex.double_body_armour_defence);
+    let unbreakable = ex.unbreakable != STAT_UNSET && pv.flag(ex.unbreakable);
+    let conv_body_ward = ex.convert_body_armour_to_ward != STAT_UNSET && pv.flag(ex.convert_body_armour_to_ward);
+    let body_ward_pct = if ex.body_armour_to_ward_pct != STAT_UNSET {
+        pv.sum(ModType::Base, ex.body_armour_to_ward_pct)
+    } else {
+        0.0
+    };
+    let conv_armour_es_life = ex.convert_armour_es_to_life != STAT_UNSET && pv.flag(ex.convert_armour_es_to_life);
+    let es_to_ward = ex.energy_shield_to_ward != STAT_UNSET && pv.flag(ex.energy_shield_to_ward);
+    let armour_es_cap = ex.armour_es_recovery_cap != STAT_UNSET && pv.flag(ex.armour_es_recovery_cap);
+    let evasion_es_cap = ex.evasion_es_recovery_cap != STAT_UNSET && pv.flag(ex.evasion_es_recovery_cap);
+
+    let use_per_slot = !raw.slot_defences.is_empty();
+    // [slot][resource 0..4]: 0=Armour, 1=Evasion, 2=ES, 3=Ward
+    let mut slot_base = [[0.0f64; 4]; 6];
+    let mut shield_block_from_slots = 0.0;
+    let mut gear_base = [raw.gear_armour, raw.gear_evasion, raw.gear_es, raw.gear_ward, 0.0, 0.0];
+    if use_per_slot {
+        gear_base = [0.0; 6];
+        for (si, &slot_name) in DEF_SLOTS.iter().enumerate() {
+            if let Some(sd) = raw.slot_defences.iter().find(|d| d.slot == slot_name) {
+                let mut a = sd.armour;
+                let mut e = sd.evasion;
+                let mut es = sd.energy_shield;
+                let mut w = sd.ward;
+                if slot_name == "Body Armour" {
+                    if double_body {
+                        a *= 2.0;
+                        e *= 2.0;
+                        es *= 2.0;
+                        w *= 2.0;
+                    }
+                    if unbreakable {
+                        a *= 2.0;
+                        if ir {
+                            e *= 2.0;
+                        }
+                    }
+                    if conv_body_ward {
+                        let keep = 1.0 - body_ward_pct * 0.01;
+                        a *= keep;
+                        e *= keep;
+                    }
+                }
+                if conv_armour_es_life && !es_to_ward {
+                    es = 0.0;
+                }
+                slot_base[si] = [a, e, es, w];
+                gear_base[0] += a;
+                gear_base[1] += e;
+                gear_base[2] += es;
+                gear_base[3] += w;
+                if slot_name == "Weapon 2" || slot_name == "Weapon 3" {
+                    shield_block_from_slots += sd.block_chance;
+                }
+            }
+        }
+    }
+    let shield_block_chance = if use_per_slot {
+        shield_block_from_slots
+    } else {
+        raw.shield_block_chance
+    };
+
     let global_mod_base = [
         pv.sum_multi(ModType::Base, &[s.armour, s.armour_and_evasion]),
         pv.sum_multi(ModType::Base, &[s.evasion, s.armour_and_evasion]),
@@ -284,10 +395,16 @@ pub fn compute_pools_and_defences(
     let mut rem_gear = gear_base;
     let mut rem_global = global_mod_base;
     let mut rem_total = total_mod_base;
+    let mut slot_converted = [[0.0f64; 4]; 6];
+    if use_per_slot {
+        slot_converted = slot_base;
+    }
 
     for src in 0..6 {
         let is_defence = src < 4;
-        let g_src = if src == 4 || src == 5 {
+        let g_src = if src == 4 && ci {
+            1.0
+        } else if src == 4 || src == 5 {
             global_mod_base[src]
         } else {
             pv.override_val(ex.resource_names[src])
@@ -302,10 +419,25 @@ pub fn compute_pools_and_defences(
             if rate > 0.0 {
                 if is_defence {
                     let frac = rate * 0.01;
-                    if dst < 4 {
-                        extra_gear[dst] += gear_base[src] * frac;
+                    if use_per_slot {
+                        for si in 0..6 {
+                            let sb = slot_converted[si][src];
+                            if sb > 0.0 {
+                                let tb = sb * frac;
+                                if dst < 4 {
+                                    slot_converted[si][dst] += tb;
+                                } else {
+                                    extra_global[dst] += tb;
+                                }
+                                slot_converted[si][src] *= (100.0 - total_conv[src]) * 0.01;
+                            }
+                        }
                     } else {
-                        extra_global[dst] += gear_base[src] * frac;
+                        if dst < 4 {
+                            extra_gear[dst] += gear_base[src] * frac;
+                        } else {
+                            extra_global[dst] += gear_base[src] * frac;
+                        }
                     }
                     extra_global[dst] += g_src * frac;
                     extra_total[dst] += total_mod_base[src] * frac;
@@ -322,6 +454,26 @@ pub fn compute_pools_and_defences(
             rem_total[src] = total_mod_base[src] * keep;
         }
     }
+
+    // Helper: accumulate slot-scoped INC/MORE mods matching `slot_name` & any stat in `stats`.
+    let slot_mod_delta = |slot_mods: &[SlotDefenceMod], slot_name: &str, stats: &[u16]| -> (f64, f64) {
+        let mut inc = 0.0;
+        let mut more = 1.0;
+        for sm in slot_mods {
+            if !sm.cond_active || sm.slot != slot_name {
+                continue;
+            }
+            if !stats.iter().any(|&id| id != STAT_UNSET && id == sm.stat_id) {
+                continue;
+            }
+            match sm.mod_type {
+                ModType::Inc => inc += sm.value,
+                ModType::More => more *= 1.0 + sm.value * 0.01,
+                _ => {}
+            }
+        }
+        (inc, more)
+    };
 
     // Life (idx 4) & Mana (idx 5) per CalcDefence.lua:88-136
     let life_conv_frac = total_conv[4] * 0.01;
@@ -362,50 +514,63 @@ pub fn compute_pools_and_defences(
         ),
     };
 
-    // Defences (0=Armour, 1=Evasion, 2=ES, 3=Ward)
-    let arm_mult = calc_mod(pv, &[s.armour, s.armour_and_evasion, s.defences]);
-    let armour = f64_max(
-        pob_round(
-            (rem_gear[0] + extra_gear[0] + rem_global[0] + extra_global[0]) * arm_mult
-                + rem_total[0]
-                + extra_total[0],
-        ),
-        0.0,
-    );
+    // Defences (0=Armour, 1=Evasion, 2=ES, 3=Ward) with exact per-slot SlotName evaluation!
+    let eval_defence = |res_idx: usize, stats: &[u16], extra_inc_stat: u16| -> f64 {
+        let (g_inc, g_more) = calc_mods(pv, stats);
+        let g_extra_inc = if extra_inc_stat != STAT_UNSET {
+            pv.sum(ModType::Inc, extra_inc_stat) * 0.01
+        } else {
+            0.0
+        };
+        if use_per_slot {
+            let mut sum = 0.0;
+            for (si, &slot_name) in DEF_SLOTS.iter().enumerate() {
+                let b = slot_converted[si][res_idx];
+                if b != 0.0 {
+                    let (s_inc, s_more) = slot_mod_delta(&raw.slot_defence_mods, slot_name, stats);
+                    let s_extra_inc = if extra_inc_stat != STAT_UNSET {
+                        slot_mod_delta(&raw.slot_defence_mods, slot_name, &[extra_inc_stat]).0 * 0.01
+                    } else {
+                        0.0
+                    };
+                    sum += b * (g_inc + g_extra_inc + s_inc * 0.01 + s_extra_inc) * (g_more * s_more);
+                }
+            }
+            sum += (rem_global[res_idx] + extra_global[res_idx]) * (g_inc + g_extra_inc) * g_more
+                + rem_total[res_idx]
+                + extra_total[res_idx];
+            f64_max(pob_round(sum), 0.0)
+        } else {
+            let m = (g_inc + g_extra_inc) * g_more;
+            f64_max(
+                pob_round(
+                    (rem_gear[res_idx] + extra_gear[res_idx] + rem_global[res_idx] + extra_global[res_idx]) * m
+                        + rem_total[res_idx]
+                        + extra_total[res_idx],
+                ),
+                0.0,
+            )
+        }
+    };
 
-    let eva_mult = calc_mod(pv, &[s.evasion, s.armour_and_evasion, s.defences]);
-    let evasion = f64_max(
-        pob_round(
-            (rem_gear[1] + extra_gear[1] + rem_global[1] + extra_global[1]) * eva_mult
-                + rem_total[1]
-                + extra_total[1],
-        ),
-        0.0,
-    );
-
-    let es_mult = calc_mod(pv, &[s.energy_shield, s.defences]);
+    let armour = eval_defence(0, &[s.armour, s.armour_and_evasion, s.defences], STAT_UNSET);
+    let evasion = eval_defence(1, &[s.evasion, s.armour_and_evasion, s.defences], STAT_UNSET);
     let max_energy_shield = match pv.override_val(s.energy_shield) {
         Some(ov) => ov,
-        None => f64_max(
-            pob_round(
-                (rem_gear[2] + extra_gear[2] + rem_global[2] + extra_global[2]) * es_mult
-                    + rem_total[2]
-                    + extra_total[2],
-            ),
-            0.0,
-        ),
+        None => eval_defence(2, &[s.energy_shield, s.defences], STAT_UNSET),
     };
     let energy_shield = if cannot_es { 0.0 } else { max_energy_shield };
-
-    let ward_mult = calc_mod(pv, &[s.ward, s.defences]);
-    let ward = f64_max(
-        pob_round(
-            (rem_gear[3] + extra_gear[3] + rem_global[3] + extra_global[3]) * ward_mult
-                + rem_total[3]
-                + extra_total[3],
-        ),
-        0.0,
-    );
+    let ward_extra_inc = if es_to_ward { s.energy_shield } else { STAT_UNSET };
+    let ward = eval_defence(3, &[s.ward, s.defences], ward_extra_inc);
+    let es_recovery_cap = if armour_es_cap && evasion_es_cap {
+        f64_min(f64_min(armour, evasion), energy_shield)
+    } else if armour_es_cap {
+        f64_min(armour, energy_shield)
+    } else if evasion_es_cap {
+        f64_min(evasion, energy_shield)
+    } else {
+        energy_shield
+    };
 
     let melee_evasion = f64_max(pob_round(evasion * calc_mod(pv, &[s.melee_evasion])), 0.0);
     let projectile_evasion =
@@ -436,7 +601,9 @@ pub fn compute_pools_and_defences(
         spirit,
         energy_shield,
         max_energy_shield,
+        es_recovery_cap,
         ward,
+        shield_block_chance,
         armour,
         evasion,
         melee_evasion,
@@ -587,106 +754,242 @@ fn reduce_pools_once(
     (overkill, remaining)
 }
 
-/// Fast analytical + exact pool-simulation `numberOfHitsToDie` matching `CalcDefence.lua:2116`.
-fn number_of_hits_to_die(
-    life: f64,
-    mana: f64,
-    es: f64,
-    ward: f64,
-    damage_in: &[f64; 5],
-    es_bypass: &[f64; 5],
+/// Parameters for exact PoB2 Preview `numberOfHitsToDie` (`CalcDefence.lua:2116-2295`).
+#[derive(Copy, Clone, Debug)]
+struct EhpSimParams {
+    life_max: f64,
+    life_recoverable: f64,
+    mana_unreserved: f64,
+    es_cap: f64,
+    ward_max: f64,
+    aegis_max: f64,
+    ele_aegis_max: f64,
+    eternal_life: bool,
+    mana_first_hit: bool,
+    es_bypass: [f64; 5],
     mom_frac: f64,
     chaos_double_es: bool,
+    life_loss_prevented_pct: f64,
+    life_loss_below_half_pct: f64,
+    gain_when_hit: bool,
+    life_when_hit: f64,
+    mana_when_hit: f64,
+    es_when_hit: f64,
+    ward_when_hit: f64,
+    limit_speedup: bool,
+}
+
+/// Apply one batched hit against Ward, ES (with 2x Chaos & bypass), MoM Mana, and Life
+/// (with `LifeLossPrevented` / `LifeLossBelowHalfPrevented`) matching `CalcDefence.lua:512-690`.
+fn reduce_pools_pob(
+    life: &mut f64,
+    mana: &mut f64,
+    es: &mut f64,
+    ward: &mut f64,
+    aegis: &mut f64,
+    ele_aegis: &mut f64,
+    damage: &[f64; 5],
+    p: &EhpSimParams,
+    apply_ward: bool,
 ) -> f64 {
-    let total_in: f64 = damage_in.iter().sum();
-    if total_in <= 0.0 {
-        return f64::INFINITY;
+    let mut rem_dmg = *damage;
+    // Shared Elemental Aegis & Shared Aegis absorb before ES/Life (`CalcDefence.lua:595-615`).
+    if *ele_aegis > 0.0 {
+        for i in 1..=3 {
+            if rem_dmg[i] > 0.0 && *ele_aegis > 0.0 {
+                let take = f64_min(rem_dmg[i], *ele_aegis);
+                *ele_aegis -= take;
+                rem_dmg[i] -= take;
+            }
+        }
     }
-    // Single-hit effective consumption without ward for exact large-hit-count fast path:
-    // Simulate up to 64 hits directly, otherwise compute exact fractional residual.
-    let mut pools = [life, mana, es, ward];
-    let mut hits = 0.0;
-    // Fast-forward ES & MoM depletion when hit count is huge (e.g. high armour / tiny incoming dmg)
-    let min_pool_est = life + es * 0.5 + mana * mom_frac;
-    if total_in > 0.0 && min_pool_est / total_in > 100.0 && ward == 0.0 {
-        // Compute exact continuous drain rate per hit for ES, then Mana+Life
-        let mut es_cost_per_hit = 0.0;
-        let mut bypass_per_hit = 0.0;
+    if *aegis > 0.0 {
         for i in 0..5 {
-            let bp = f64_clamp(es_bypass[i] * 0.01, 0.0, 1.0);
-            let cm = if i == DamageType::Chaos as usize && chaos_double_es {
-                2.0
-            } else {
-                1.0
-            };
-            es_cost_per_hit += damage_in[i] * (1.0 - bp) * cm;
-            bypass_per_hit += damage_in[i] * bp;
-        }
-        if es > 0.0 && es_cost_per_hit > 0.0 {
-            let es_hits = es / es_cost_per_hit;
-            // Bypass damage suffered during ES phase drains Mana/Life first
-            let bp_total = bypass_per_hit * es_hits;
-            if bp_total > 0.0 {
-                let to_mana = f64_min(pools[1], bp_total * mom_frac);
-                pools[1] -= to_mana;
-                pools[0] -= bp_total - to_mana;
-                if pools[0] <= 0.0 {
-                    // Died purely to bypass before ES ran out
-                    let eff_life_rate = if mom_frac > 0.0 && mana > 0.0 {
-                        let m_drain = bypass_per_hit * mom_frac;
-                        if mana / m_drain >= life / (bypass_per_hit * (1.0 - mom_frac)) {
-                            bypass_per_hit * (1.0 - mom_frac)
-                        } else {
-                            bypass_per_hit
-                        }
-                    } else {
-                        bypass_per_hit
-                    };
-                    return f64_max(0.0, life / f64_max(eff_life_rate, 1e-9));
-                }
+            if rem_dmg[i] > 0.0 && *aegis > 0.0 {
+                let take = f64_min(rem_dmg[i], *aegis);
+                *aegis -= take;
+                rem_dmg[i] -= take;
             }
-            pools[2] = 0.0;
-            hits += es_hits;
         }
-        let rem_life_rate = if mom_frac > 0.0 && pools[1] > 0.0 {
-            let m_drain = total_in * mom_frac;
-            let l_drain = total_in * (1.0 - mom_frac);
-            let h_m = pools[1] / m_drain;
-            let h_l = pools[0] / l_drain;
-            if h_m >= h_l {
-                hits += h_l;
-                return hits;
+    }
+    if apply_ward && *ward > 0.0 {
+        let total_hit: f64 = rem_dmg.iter().sum();
+        if total_hit > 0.0 {
+            let absorbed = f64_min(*ward, total_hit);
+            *ward -= absorbed;
+            let keep = (total_hit - absorbed) / total_hit;
+            for d in &mut rem_dmg {
+                *d *= keep;
             }
-            pools[0] -= l_drain * h_m;
-            hits += h_m;
-            total_in
-        } else {
-            total_in
-        };
-        let _ = rem_life_rate;
-        hits += pools[0] / total_in;
-        return hits;
+        }
     }
 
-    for _ in 0..256 {
-        let prev = pools;
-        let (overkill, _rem) =
-            reduce_pools_once(&mut pools, damage_in, es_bypass, mom_frac, chaos_double_es);
-        if overkill > 0.0 || pools[0] <= 0.0 {
-            let prev_total = prev[0] + prev[1] + prev[2] + prev[3];
-            let cur_total = pools[0] + pools[1] + pools[2] + pools[3];
-            let taken = prev_total - cur_total;
-            let frac = if taken + overkill > 0.0 {
-                prev[0].max(0.0) / (prev[0].max(0.0) + overkill)
-            } else {
-                1.0
-            };
-            // Match CalcDefence.lua continuous fractional final hit
-            return hits + f64_clamp(frac, 0.0, 1.0);
+    let prevent_pct = f64_clamp(p.life_loss_prevented_pct * 0.01, 0.0, 0.99);
+    let below_half_pct = f64_clamp(p.life_loss_below_half_pct * 0.01, 0.0, 0.99);
+    let total_prev = prevent_pct + below_half_pct;
+    let half_life = p.life_max * 0.5;
+    let mut overkill = 0.0;
+
+    for i in (0..5).rev() {
+        let mut d = rem_dmg[i];
+        if d <= 0.0 {
+            continue;
         }
-        hits += 1.0;
+        let es_mult = if i == DamageType::Chaos as usize && p.chaos_double_es {
+            2.0
+        } else {
+            1.0
+        };
+        let bypass = f64_clamp(p.es_bypass[i] * 0.01, 0.0, 1.0);
+        let life_hit_pool = if total_prev > 0.0 {
+            let over_half = f64_max(*life - half_life, 0.0) / (1.0 - prevent_pct);
+            let under_half =
+                f64_max(f64_min(*life, half_life), 0.0) / (1.0 - below_half_pct) / (1.0 - prevent_pct);
+            over_half + under_half
+        } else {
+            *life
+        };
+        let mom_eff = if p.mana_first_hit && *mana > *life {
+            1.0
+        } else {
+            f64_clamp(p.mom_frac, 0.0, 1.0)
+        };
+        let mom_pool = if mom_eff < 1.0 {
+            f64_min(life_hit_pool / (1.0 - mom_eff) - life_hit_pool, *mana)
+        } else {
+            *mana
+        };
+        if *es > 0.0 && p.eternal_life {
+            let temp = f64_min(d, *es / f64_max(1.0 - bypass, 1e-6) / es_mult);
+            *es -= temp * (1.0 - bypass) * es_mult;
+            d -= temp;
+        } else if *es > 0.0 && bypass < 1.0 {
+            let mom_eb_pool = if bypass > 0.0 {
+                f64_min((mom_pool + life_hit_pool) / bypass * es_mult - (mom_pool + life_hit_pool), *es)
+            } else {
+                *es
+            };
+            let temp = f64_min(d * (1.0 - bypass), mom_eb_pool / es_mult);
+            *es -= temp * es_mult;
+            d -= temp;
+        }
+        if mom_eff > 0.0 && *mana > 0.0 {
+            let temp = f64_min(d * mom_eff, mom_pool);
+            *mana -= temp;
+            d -= temp;
+        }
+        if total_prev > 0.0 {
+            let over_half_life = f64_max(*life - half_life, 0.0);
+            let pool_above = over_half_life / (1.0 - prevent_pct);
+            let can_take =
+                pool_above + f64_max(f64_min(*life, half_life), 0.0) / (1.0 - below_half_pct) / (1.0 - prevent_pct);
+            if can_take < d {
+                overkill += d - can_take;
+                d = can_take;
+            }
+            let split = f64_min(d, pool_above);
+            let lost_above = split * (1.0 - prevent_pct);
+            d -= split;
+            *life -= lost_above;
+            if *life <= half_life && d > 0.0 {
+                let d_after_gen = d * (1.0 - prevent_pct);
+                let lost_below = d_after_gen * (1.0 - below_half_pct);
+                *life -= lost_below;
+                if *life < 0.0 {
+                    *life = 0.0;
+                }
+            }
+        } else if *life >= d {
+            *life -= d;
+        } else {
+            overkill += d - *life;
+            *life = 0.0;
+        }
     }
-    hits
+    overkill
+}
+
+/// Exact recursive accelerated PoB2 Preview `numberOfHitsToDie` (`CalcDefence.lua:2116-2295`).
+fn number_of_hits_to_die_pob(
+    p: &EhpSimParams,
+    damage_in: &[f64; 5],
+    cycles: f64,
+    iterations: &mut u32,
+) -> f64 {
+    let dmg_sum: f64 = damage_in.iter().sum();
+    if dmg_sum <= 0.0 {
+        return f64::INFINITY;
+    }
+    let mut ward = if cycles > 1.0 { 0.0 } else { p.ward_max };
+    let mut aegis = p.aegis_max;
+    let mut ele_aegis = p.ele_aegis_max;
+    let mut es = p.es_cap;
+    let mut mana = p.mana_unreserved;
+    let mut life = p.life_recoverable;
+    let mut num_hits = 0.0;
+    let mut cycles_ran = false;
+    let mut overkill = 0.0;
+    let mut iteration_mult = 1.0;
+
+    while life > 0.0 && *iterations < EHP_MAX_ITERATIONS {
+        *iterations += 1;
+        let mut dmg = [0.0f64; 5];
+        for i in 0..5 {
+            dmg[i] = damage_in[i] * iteration_mult;
+        }
+        if p.gain_when_hit && (iteration_mult > 1.0 || cycles > 1.0) {
+            let gm = iteration_mult * cycles;
+            life = f64_min(life + p.life_when_hit * (gm - 1.0), gm * p.life_recoverable);
+            mana = f64_min(mana + p.mana_when_hit * (gm - 1.0), gm * p.mana_unreserved);
+            es = f64_min(es + p.es_when_hit * (gm - 1.0), gm * p.es_cap);
+            ward = f64_min(ward + p.ward_when_hit * (gm - 1.0), gm * p.ward_max);
+        }
+        overkill = reduce_pools_pob(
+            &mut life,
+            &mut mana,
+            &mut es,
+            &mut ward,
+            &mut aegis,
+            &mut ele_aegis,
+            &dmg,
+            p,
+            cycles == 1.0,
+        );
+        if life > 0.0 && dmg_sum >= EHP_MAX_DAMAGE {
+            return f64::INFINITY;
+        }
+        if p.gain_when_hit && life > 0.0 {
+            life = f64_min(life + p.life_when_hit, p.life_recoverable);
+            mana = f64_min(mana + p.mana_when_hit, p.mana_unreserved);
+            es = f64_min(es + p.es_when_hit, p.es_cap);
+            ward = f64_min(ward + p.ward_when_hit, p.ward_max);
+        }
+        iteration_mult = 1.0;
+        let speed_up = if p.limit_speedup { 4.0 } else { EHP_SPEEDUP };
+        if !cycles_ran && life > 0.0 && *iterations < EHP_MAX_ITERATIONS {
+            let mut next_dmg = [0.0f64; 5];
+            for i in 0..5 {
+                next_dmg[i] = damage_in[i] * speed_up;
+            }
+            let sub = number_of_hits_to_die_pob(p, &next_dmg, cycles * speed_up, iterations);
+            if !sub.is_finite() {
+                return f64::INFINITY;
+            }
+            iteration_mult = f64_max((sub - 1.0) * speed_up - 1.0, 1.0);
+            cycles_ran = true;
+        }
+        num_hits += iteration_mult;
+    }
+    if life == 0.0 && cycles == 1.0 && dmg_sum > 0.0 {
+        num_hits -= overkill / dmg_sum;
+    }
+    if life >= 0.0 && dmg_sum * num_hits >= EHP_MAX_DAMAGE {
+        return f64::INFINITY;
+    }
+    if !num_hits.is_finite() {
+        return f64::INFINITY;
+    }
+    f64_max(num_hits, 0.0)
 }
 
 /// Full from-scratch `CalcDefence` pipeline (`calcs.defence` + `calcs.buildDefenceEstimations`).
@@ -773,19 +1076,22 @@ pub fn compute_defence(env: &mut CalcEnv, str_val: f64, int_val: f64) -> Defence
     };
     let (blk_inc, blk_more) = calc_mods(&pv, &[s.block_chance]);
     let blk_mult = f64_max(0.0, blk_inc) * blk_more;
-    let total_blk = pob_round((raw.shield_block_chance + pv.sum(ModType::Base, s.block_chance)) * blk_mult);
+    let total_blk =
+        pob_round((pools.shield_block_chance + pv.sum(ModType::Base, s.block_chance)) * blk_mult);
     let mut block_chance = f64_clamp(total_blk, 0.0, blk_max);
 
     let sblk_max = f64_min(
         pv.override_val(s.spell_block_chance_max).unwrap_or(blk_max),
         BLOCK_CHANCE_CAP,
     );
-    let mut spell_block_chance = if s.spell_block_is_block != STAT_UNSET && pv.flag(s.spell_block_is_block) {
-        block_chance
-    } else {
-        let total_sblk = pob_round(block_chance + pv.sum(ModType::Base, s.spell_block_chance) * blk_mult);
-        f64_clamp(total_sblk, 0.0, sblk_max)
-    };
+    let mut spell_block_chance =
+        if s.spell_block_is_block != STAT_UNSET && pv.flag(s.spell_block_is_block) {
+            block_chance
+        } else {
+            let total_sblk =
+                pob_round(block_chance + pv.sum(ModType::Base, s.spell_block_chance) * blk_mult);
+            f64_clamp(total_sblk, 0.0, sblk_max)
+        };
     let cannot_blk_any = ex.cannot_be_blocked != STAT_UNSET && ev.flag(ex.cannot_be_blocked);
     if cannot_blk_any || (ex.cannot_block_attacks != STAT_UNSET && pv.flag(ex.cannot_block_attacks)) {
         block_chance = 0.0;
@@ -798,15 +1104,45 @@ pub fn compute_defence(env: &mut CalcEnv, str_val: f64, int_val: f64) -> Defence
     } else {
         0.0
     };
-    let eff_block_chance = f64_max(block_chance - reduce_enemy_blk, 0.0);
-    let eff_spell_block_chance = f64_max(spell_block_chance - reduce_enemy_blk, 0.0);
+    let eff_block_chance = apply_luck_view(
+        &pv,
+        f64_max(block_chance - reduce_enemy_blk, 0.0),
+        ex.block_is_lucky,
+        ex.block_is_unlucky,
+        raw.ehp_unlucky_worst_of,
+    );
+    let eff_spell_block_chance = apply_luck_view(
+        &pv,
+        f64_max(spell_block_chance - reduce_enemy_blk, 0.0),
+        ex.spell_block_is_lucky,
+        ex.spell_block_is_unlucky,
+        raw.ehp_unlucky_worst_of,
+    );
+    // Exact PoB2 Preview `CalcDefence.lua:1144`: `output.BlockEffect = 100 - modDB:Sum("BASE", nil, "BlockEffect")`
+    let block_effect_pct = if ex.block_effect != STAT_UNSET {
+        100.0 - pv.sum(ModType::Base, ex.block_effect)
+    } else {
+        raw.block_effect_pct
+    };
 
     // 3. Evade / Deflect (CalcDefence.lua:1530-1635)
-    let enemy_acc = if raw.enemy_accuracy > 0.0 {
+    let mut enemy_acc = if raw.enemy_accuracy > 0.0 {
         raw.enemy_accuracy
     } else {
         pob_round(ev.sum(ModType::Base, s.accuracy) * calc_mod(&ev, &[s.accuracy]))
     };
+    if ex.enemy_accuracy_distance_penalty != STAT_UNSET
+        && pv.flag(ex.enemy_accuracy_distance_penalty)
+    {
+        let raw_dist = if ex.mult_enemy_distance != STAT_UNSET {
+            pv.sum(ModType::Base, ex.mult_enemy_distance)
+        } else {
+            20.0
+        };
+        let enemy_dist = f64_clamp(raw_dist, 20.0, 120.0);
+        let penalty = 1.0 - ((enemy_dist - 20.0) / 100.0) * (1.0 - 0.1);
+        enemy_acc = f64_floor(enemy_acc * penalty);
+    }
     let cannot_evade = (s.cannot_evade != STAT_UNSET && pv.flag(s.cannot_evade))
         || (ex.enemy_cannot_be_evaded != STAT_UNSET && ev.flag(ex.enemy_cannot_be_evaded));
     let always_evade = s.always_evade != STAT_UNSET && pv.flag(s.always_evade);
@@ -911,22 +1247,53 @@ pub fn compute_defence(env: &mut CalcEnv, str_val: f64, int_val: f64) -> Defence
         }
     }
 
-    // 5. Effective applied armour & taken multipliers
+    // 5. Effective applied armour & taken multipliers (exact PoB2 Preview `CalcDefence.lua:2624-2645`)
     let mut effective_applied_armour = [0.0f64; 5];
     if let Some(ov) = raw.armour_applies_to_type_override {
         for i in 0..5 {
             effective_applied_armour[i] = pools.armour * (1.0 + pools.armour_defense) * ov[i];
         }
     } else {
-        effective_applied_armour[0] = pools.armour * (1.0 + pools.armour_defense);
-        for i in 1..5 {
-            let pct = if ex.armour_applies_to_ele[i] != STAT_UNSET {
-                pv.sum(ModType::Base, ex.armour_applies_to_ele[i])
-            } else {
-                0.0
-            };
-            effective_applied_armour[i] =
-                pools.armour * (1.0 + pools.armour_defense) * f64_max(0.0, pct * 0.01);
+        let ele_blocked = ex.armour_does_not_apply_to_ele != STAT_UNSET
+            && pv.flag(ex.armour_does_not_apply_to_ele);
+        let ele_pct = if !ele_blocked && ex.armour_applies_to_ele_all != STAT_UNSET {
+            pv.sum(ModType::Base, ex.armour_applies_to_ele_all)
+        } else {
+            0.0
+        };
+        for i in 0..5 {
+            let is_ele = i == 1 || i == 2 || i == 3;
+            let blocked = ex.armour_does_not_apply_to[i] != STAT_UNSET
+                && pv.flag(ex.armour_does_not_apply_to[i]);
+            let mut pct = 0.0;
+            if !blocked {
+                if ex.armour_applies_to[i] != STAT_UNSET {
+                    pct = pv.sum(ModType::Base, ex.armour_applies_to[i]);
+                } else if i == 0 {
+                    pct = 100.0;
+                }
+            }
+            if is_ele {
+                pct += ele_pct;
+            }
+            let mut eff = (pools.armour * pct * 0.01) * (1.0 + pools.armour_defense);
+            let eva_blk = ex.evasion_does_not_apply_to[i] != STAT_UNSET
+                && pv.flag(ex.evasion_does_not_apply_to[i]);
+            if !eva_blk && ex.evasion_applies_to[i] != STAT_UNSET {
+                let ep = pv.sum(ModType::Base, ex.evasion_applies_to[i]);
+                if ep > 0.0 {
+                    eff += f64_max(pools.evasion * ep * 0.01, 0.0);
+                }
+            }
+            let es_blk = ex.es_does_not_apply_to[i] != STAT_UNSET
+                && pv.flag(ex.es_does_not_apply_to[i]);
+            if !es_blk && ex.es_applies_to[i] != STAT_UNSET {
+                let sp = pv.sum(ModType::Base, ex.es_applies_to[i]);
+                if sp > 0.0 {
+                    eff += f64_max(pools.energy_shield * sp * 0.01, 0.0);
+                }
+            }
+            effective_applied_armour[i] = f64_max(0.0, eff);
         }
     }
 
@@ -949,11 +1316,111 @@ pub fn compute_defence(env: &mut CalcEnv, str_val: f64, int_val: f64) -> Defence
     let mut taken_hit = [0.0f64; 5];
     let mut total_enemy_damage_in = 0.0;
 
+    // Pre-compute category not-hit chance & enemy crit effect (CalcDefence.lua:2300-2355)
+    let cat = raw.damage_category;
+    let attack_dodge = if ex.attack_dodge != STAT_UNSET {
+        f64_clamp(pv.sum(ModType::Base, ex.attack_dodge), 0.0, 75.0)
+    } else {
+        0.0
+    };
+    let spell_dodge = if ex.spell_dodge != STAT_UNSET {
+        f64_clamp(pv.sum(ModType::Base, ex.spell_dodge), 0.0, 75.0)
+    } else {
+        0.0
+    };
+    let avoid_all = if ex.avoid_all_from_hits != STAT_UNSET {
+        f64_clamp(pv.sum(ModType::Base, ex.avoid_all_from_hits), 0.0, AVOID_CHANCE_CAP)
+    } else {
+        0.0
+    };
+    let avoid_proj = if ex.avoid_projectiles != STAT_UNSET {
+        f64_clamp(pv.sum(ModType::Base, ex.avoid_projectiles), 0.0, AVOID_CHANCE_CAP)
+    } else {
+        0.0
+    };
+    let mut avoid_type = [0.0f64; 5];
+    let mut specific_type_avoidance = false;
+    for i in 0..5 {
+        if ex.avoid_type_dmg[i] != STAT_UNSET {
+            avoid_type[i] = f64_max(0.0, pv.sum(ModType::Base, ex.avoid_type_dmg[i]));
+            if avoid_type[i] > 0.0 {
+                specific_type_avoidance = true;
+            }
+        }
+    }
+    let proj_avoid_for_nothit = if specific_type_avoidance { 0.0 } else { avoid_proj };
+    let melee_nh = 100.0 - (1.0 - melee_evade * 0.01) * (1.0 - attack_dodge * 0.01) * (1.0 - avoid_all * 0.01) * 100.0;
+    let proj_nh = 100.0 - (1.0 - proj_evade * 0.01) * (1.0 - attack_dodge * 0.01) * (1.0 - avoid_all * 0.01) * (1.0 - proj_avoid_for_nothit * 0.01) * 100.0;
+    let spell_nh = 100.0 - (1.0 - spell_evade * 0.01) * (1.0 - spell_dodge * 0.01) * (1.0 - avoid_all * 0.01) * 100.0;
+    let spell_proj_nh = 100.0 - (1.0 - spell_proj_evade * 0.01) * (1.0 - spell_dodge * 0.01) * (1.0 - avoid_all * 0.01) * (1.0 - proj_avoid_for_nothit * 0.01) * 100.0;
+    let mut cfg_not_hit = match cat {
+        DamageCategory::Melee => melee_nh,
+        DamageCategory::Projectile => proj_nh,
+        DamageCategory::Spell => spell_nh,
+        DamageCategory::SpellProjectile => spell_proj_nh,
+        DamageCategory::Untyped => avoid_all,
+        DamageCategory::Average => (melee_nh + proj_nh + spell_nh + spell_proj_nh) * 0.25,
+        DamageCategory::DamageOverTime => 0.0,
+    };
+    let mut cfg_evade = match cat {
+        DamageCategory::Melee => melee_evade,
+        DamageCategory::Projectile => proj_evade,
+        DamageCategory::Spell => spell_evade,
+        DamageCategory::SpellProjectile => spell_proj_evade,
+        DamageCategory::Average => (melee_evade + proj_evade + spell_nh + spell_proj_nh) * 0.25,
+        DamageCategory::Untyped | DamageCategory::DamageOverTime => 0.0,
+    };
+    if raw.ehp_unlucky_worst_of > 1 {
+        cfg_not_hit = cfg_not_hit * cfg_not_hit * 0.01;
+        cfg_evade = cfg_evade * cfg_evade * 0.01;
+        if raw.ehp_unlucky_worst_of == 4 {
+            cfg_not_hit = cfg_not_hit * cfg_not_hit * 0.01;
+            cfg_evade = cfg_evade * cfg_evade * 0.01;
+        }
+    }
+    let not_hit_pct = f64_clamp(cfg_not_hit, 0.0, 99.9);
+
+    // EnemyCritEffect (CalcDefence.lua:2345-2355) — used to recover pre-crit totalEnemyDamageIn!
+    let mut enemy_cc = if ex.enemy_never_crit != STAT_UNSET && ev.flag(ex.enemy_never_crit) {
+        0.0
+    } else if ex.enemy_always_crit != STAT_UNSET && ev.flag(ex.enemy_always_crit) {
+        100.0
+    } else {
+        let base_cc = if ex.enemy_crit_chance_ov != STAT_UNSET {
+            pv.override_val(ex.enemy_crit_chance_ov).unwrap_or(raw.enemy_crit_chance)
+        } else {
+            raw.enemy_crit_chance
+        };
+        let cc_inc = (if ex.enemy_crit_chance_inc != STAT_UNSET {
+            pv.sum(ModType::Inc, ex.enemy_crit_chance_inc)
+        } else {
+            0.0
+        }) + ev.sum(ModType::Inc, s.crit_chance);
+        f64_clamp(base_cc * (1.0 + cc_inc * 0.01) * (1.0 - cfg_evade * 0.01), 0.0, 100.0)
+    };
+    if ex.enemy_unlucky_crit != STAT_UNSET && pv.flag(ex.enemy_unlucky_crit) {
+        enemy_cc = enemy_cc * enemy_cc * 0.01;
+    }
+    let crit_extra_dr = if ex.crit_extra_dr != STAT_UNSET {
+        pv.sum(ModType::Base, ex.crit_extra_dr)
+    } else {
+        0.0
+    };
+    let enemy_crit_dmg = f64_max(
+        (raw.enemy_crit_damage_pct + ev.sum(ModType::Base, s.crit_multiplier))
+            * calc_mod(&ev, &[s.crit_multiplier]),
+        0.0,
+    );
+    let enemy_crit_effect =
+        1.0 + enemy_cc * 0.01 * (enemy_crit_dmg * 0.01) * (1.0 - crit_extra_dr * 0.01);
+
     // Enemy damage after shift (Chaos Inoculation makes incoming Chaos damage 0!)
     let mut post_shift_dmg = [0.0f64; 5];
     for src in 0..5 {
         let ed = raw.enemy_damage[src];
-        total_enemy_damage_in += ed;
+        let edm = f64_max(raw.enemy_damage_mult[src], 1e-6);
+        // `raw.enemy_damage[i]` is PoB2's post-crit, post-mult `EnemyDamage`; recover raw input sum!
+        total_enemy_damage_in += ed / (edm * f64_max(enemy_crit_effect, 1e-6));
         for dst in 0..5 {
             if dst == DamageType::Chaos as usize && pools.chaos_inoculation {
                 continue;
@@ -1013,12 +1480,72 @@ pub fn compute_defence(env: &mut CalcEnv, str_val: f64, int_val: f64) -> Defence
     let mut total_pool = [0.0f64; 5];
     let mom_f = pools.mom_fraction;
     let life_recoverable = f64_max(1.0, pools.life - raw.life_reserved);
-    let life_loss_prev = if ex.life_loss_prevented != STAT_UNSET {
-        f64_clamp(pv.sum(ModType::Base, ex.life_loss_prevented) * 0.01, 0.0, 0.99)
+    let mana_unreserved = f64_max(0.0, pools.mana - raw.mana_reserved);
+    let es_cap = pools.es_recovery_cap;
+    let life_loss_prev_pct = if ex.life_loss_prevented != STAT_UNSET {
+        f64_clamp(pv.sum(ModType::Base, ex.life_loss_prevented), 0.0, 99.0)
     } else {
         0.0
     };
-    let eff_life_pool = life_recoverable / (1.0 - life_loss_prev);
+    let life_loss_below_half_pct = if ex.life_loss_below_half_prevented != STAT_UNSET {
+        f64_clamp(pv.sum(ModType::Base, ex.life_loss_below_half_prevented), 0.0, 99.0)
+    } else {
+        0.0
+    };
+    let life_loss_prev_total = life_loss_prev_pct + life_loss_below_half_pct;
+    let eff_life_pool = if life_loss_prev_total > 0.0 {
+        let half = pools.life * 0.5;
+        let over = f64_max(life_recoverable - half, 0.0) / (1.0 - life_loss_prev_pct * 0.01);
+        let under = f64_max(f64_min(life_recoverable, half), 0.0)
+            / (1.0 - life_loss_below_half_pct * 0.01)
+            / (1.0 - life_loss_prev_pct * 0.01);
+        over + under
+    } else {
+        life_recoverable
+    };
+    // Update player_stats with freshly computed Armour/Evasion/ES/Ward before querying AegisValue/ElementalAegisValue!
+    let life_id = env.stats.life;
+    let mana_id = env.stats.mana;
+    let es_id = env.stats.energy_shield;
+    let ward_id = env.stats.ward;
+    let spirit_id = env.stats.spirit;
+    let armour_id = env.stats.armour;
+    let evasion_id = env.stats.evasion;
+    let block_id = env.extra.block_chance_stat;
+    let spell_block_id = env.extra.spell_block_chance_stat;
+    env.set_player_stat(life_id, pools.life);
+    env.set_player_stat(mana_id, pools.mana);
+    env.set_player_stat(es_id, pools.energy_shield);
+    env.set_player_stat(ward_id, pools.ward);
+    env.set_player_stat(spirit_id, pools.spirit);
+    env.set_player_stat(armour_id, pools.armour);
+    env.set_player_stat(evasion_id, pools.evasion);
+    env.set_player_stat(block_id, block_chance);
+    env.set_player_stat(spell_block_id, spell_block_chance);
+    let pv = env.player_view();
+    let ev = env.enemy_view();
+    let _s = &env.stats;
+    let ex = &env.extra;
+    let raw = &env.raw;
+    let eternal_life = ex.eternal_life != STAT_UNSET && pv.flag(ex.eternal_life);
+    let mana_first_hit = ex.mana_first_hit != STAT_UNSET && pv.flag(ex.mana_first_hit);
+    let harmony_within = mana_first_hit && mana_unreserved > life_recoverable;
+    let shared_aegis = if ex.aegis_value != STAT_UNSET {
+        f64_max(
+            pv.sum(ModType::Base, ex.aegis_value),
+            pv.max_val(ex.aegis_value).unwrap_or(0.0),
+        )
+    } else {
+        0.0
+    };
+    let shared_ele_aegis = if ex.ele_aegis_value != STAT_UNSET {
+        f64_max(
+            pv.sum(ModType::Base, ex.ele_aegis_value),
+            pv.max_val(ex.ele_aegis_value).unwrap_or(0.0),
+        )
+    } else {
+        0.0
+    };
     for i in 0..5 {
         let es_bp = f64_clamp(raw.es_bypass[i] * 0.01, 0.0, 1.0);
         let chaos_es_mult = if i == DamageType::Chaos as usize && !pools.chaos_not_double_es {
@@ -1026,23 +1553,29 @@ pub fn compute_defence(env: &mut CalcEnv, str_val: f64, int_val: f64) -> Defence
         } else {
             1.0
         };
-        let mom_eff_life = if mom_f > 0.0 && pools.mana > 0.0 {
+        let mom_eff_life = if harmony_within {
+            eff_life_pool + mana_unreserved
+        } else if mom_f > 0.0 && mana_unreserved > 0.0 {
             let max_mana_used = eff_life_pool * mom_f / f64_max(1.0 - mom_f, 1e-6);
-            eff_life_pool + f64_min(pools.mana, max_mana_used)
+            eff_life_pool + f64_min(mana_unreserved, max_mana_used)
         } else {
             eff_life_pool
         };
         let mut hp = mom_eff_life;
-        if es_bp < 1.0 {
+        if eternal_life {
+            hp += es_cap / f64_max(1.0 - es_bp, 1e-6) / chaos_es_mult;
+        } else if es_bp < 1.0 {
             if es_bp > 0.0 {
-                let pool_prot = pools.energy_shield / (1.0 - es_bp) * es_bp / chaos_es_mult;
+                let pool_prot = es_cap / (1.0 - es_bp) * es_bp / chaos_es_mult;
                 hp = f64_max(hp - pool_prot, 0.0) + f64_min(hp, pool_prot) / es_bp;
             } else {
-                hp += pools.energy_shield / chaos_es_mult;
+                hp += es_cap / chaos_es_mult;
             }
         }
-        total_hit_pool[i] = hp;
-        total_pool[i] = hp + pools.ward;
+        let is_ele = i == 1 || i == 2 || i == 3;
+        let aegis_pool = shared_aegis + if is_ele { shared_ele_aegis } else { 0.0 };
+        total_hit_pool[i] = hp + aegis_pool;
+        total_pool[i] = hp + aegis_pool + pools.ward;
     }
 
     // 7. MaximumHitTaken (CalcDefence.lua:3827-3994)
@@ -1161,58 +1694,206 @@ pub fn compute_defence(env: &mut CalcEnv, str_val: f64, int_val: f64) -> Defence
         }
     }
 
-    // 8. TotalEHP (CalcDefence.lua:3365-3545)
-    let blk_for_ehp = if raw.damage_category_average {
-        (eff_block_chance + eff_spell_block_chance) * 0.005
-    } else {
-        eff_block_chance * 0.01
+    // 8. TotalEHP — exact PoB2 Preview `CalcDefence.lua:3365-3545`!
+    let blk_for_ehp = match cat {
+        DamageCategory::Average => (eff_block_chance + eff_spell_block_chance) * 0.005,
+        DamageCategory::Spell | DamageCategory::SpellProjectile => eff_spell_block_chance * 0.01,
+        _ => eff_block_chance * 0.01,
     };
-    let blk_effect = 1.0 - blk_for_ehp * (raw.block_effect_pct * 0.01);
+    let blk_effect = 1.0 - blk_for_ehp * (block_effect_pct * 0.01);
+
+    let suppress_base = if ex.cannot_be_suppressed != STAT_UNSET && ev.flag(ex.cannot_be_suppressed)
+    {
+        0.0
+    } else if ex.spell_suppression_chance != STAT_UNSET {
+        f64_min(
+            pv.override_val(ex.spell_suppression_chance)
+                .unwrap_or_else(|| pv.sum(ModType::Base, ex.spell_suppression_chance)),
+            SUPPRESSION_CHANCE_CAP,
+        )
+    } else {
+        0.0
+    };
+    let eff_suppress_pct = apply_luck_view(
+        &pv,
+        f64_max(suppress_base, 0.0),
+        ex.suppress_is_lucky,
+        ex.suppress_is_unlucky,
+        raw.ehp_unlucky_worst_of,
+    );
+    let suppress_eff_pct = if ex.spell_suppression_effect != STAT_UNSET {
+        f64_max(DEFAULT_SUPPRESSION_EFFECT + pv.sum(ModType::Base, ex.spell_suppression_effect), 0.0)
+    } else {
+        DEFAULT_SUPPRESSION_EFFECT
+    };
+    let mut suppress_ch = match cat {
+        DamageCategory::Spell | DamageCategory::SpellProjectile | DamageCategory::Average => {
+            eff_suppress_pct * 0.01
+        }
+        _ => 0.0,
+    };
+    let suppression_effect = if suppress_ch < 1.0 {
+        if cat == DamageCategory::Average {
+            suppress_ch *= 0.5;
+        }
+        1.0 - suppress_ch * (suppress_eff_pct * 0.01)
+    } else {
+        if cat == DamageCategory::Average {
+            suppress_ch = 0.5;
+        }
+        1.0
+    };
     let eff_defl_multi = if defl_chance < 100.0 {
         1.0 - defl_chance * deflect_effect / 10_000.0
     } else {
         1.0
     };
-    let cfg_dmg_chance = 100.0 * blk_effect * eff_defl_multi;
-    let not_hit_pct = if raw.damage_category_average {
-        // SpellNotHitChance in PoE2 uses SpellEvasion (default 0 unless flag/evasion)
-        (melee_evade + proj_evade + spell_evade + spell_proj_evade) * 0.25
-    } else {
-        evade_chance
+
+    // On-block & on-suppress recovery per hit
+    let mut life_when_hit = 0.0;
+    let mut mana_when_hit = 0.0;
+    let mut es_when_hit = 0.0;
+    let mut ward_when_hit = 0.0;
+    if !raw.disable_ehp_gain_on_block {
+        let can_gain_l = ex.cannot_gain_life == STAT_UNSET || !pv.flag(ex.cannot_gain_life);
+        let lob = if can_gain_l && ex.life_on_block != STAT_UNSET {
+            pv.sum(ModType::Base, ex.life_on_block)
+        } else {
+            0.0
+        };
+        let los = if can_gain_l && ex.life_on_suppress != STAT_UNSET {
+            pv.sum(ModType::Base, ex.life_on_suppress)
+        } else {
+            0.0
+        };
+        let mob = if ex.mana_on_block != STAT_UNSET {
+            pv.sum(ModType::Base, ex.mana_on_block)
+        } else {
+            0.0
+        };
+        let esob = if ex.es_on_block != STAT_UNSET {
+            pv.sum(ModType::Base, ex.es_on_block)
+        } else {
+            0.0
+        };
+        let esosb = if ex.es_on_spell_block != STAT_UNSET {
+            pv.sum(ModType::Base, ex.es_on_spell_block)
+        } else {
+            0.0
+        };
+        let esos = if ex.es_on_suppress != STAT_UNSET {
+            pv.sum(ModType::Base, ex.es_on_suppress)
+        } else {
+            0.0
+        };
+        let wob = if ex.ward_on_block != STAT_UNSET {
+            pv.sum(ModType::Base, ex.ward_on_block)
+        } else {
+            0.0
+        };
+        life_when_hit = lob * blk_for_ehp + los * suppress_ch;
+        mana_when_hit = mob * blk_for_ehp;
+        es_when_hit = esob * blk_for_ehp + esos * suppress_ch;
+        if cat == DamageCategory::Spell || cat == DamageCategory::SpellProjectile {
+            es_when_hit += esosb * blk_for_ehp;
+        } else if cat == DamageCategory::Average {
+            es_when_hit += esosb * 0.5 * blk_for_ehp;
+        }
+        ward_when_hit = wob * blk_for_ehp;
+    }
+    let gain_when_hit =
+        life_when_hit != 0.0 || mana_when_hit != 0.0 || es_when_hit != 0.0 || ward_when_hit != 0.0;
+
+    // Specific type avoidance + projectile avoidance
+    let extra_avoid = match cat {
+        DamageCategory::Projectile | DamageCategory::SpellProjectile => avoid_proj,
+        DamageCategory::Average => avoid_proj * 0.5,
+        _ => 0.0,
     };
-    let not_hit_pct = f64_clamp(not_hit_pct, 0.0, 99.0);
+    let mut mit_taken = [0.0f64; 5];
+    let mut avg_avoid = 0.0;
+    let mut mit_es_bypass = raw.es_bypass;
+    let blocked_no_bypass = ex.blocked_damage_doesnt_bypass_es != STAT_UNSET
+        && pv.flag(ex.blocked_damage_doesnt_bypass_es);
+    for i in 0..5 {
+        if blocked_no_bypass && raw.es_bypass[i] < 100.0 && i != DamageType::Chaos as usize {
+            mit_es_bypass[i] = raw.es_bypass[i] * (1.0 - blk_for_ehp);
+        }
+        let mut av = 0.0;
+        if specific_type_avoidance {
+            av = f64_min(avoid_type[i] + extra_avoid, AVOID_CHANCE_CAP);
+            if raw.ehp_unlucky_worst_of > 1 {
+                av = av * av * 0.01;
+                if raw.ehp_unlucky_worst_of == 4 {
+                    av = av * av * 0.01;
+                }
+            }
+            avg_avoid += av;
+        }
+        mit_taken[i] = taken_hit[i] * blk_effect * suppression_effect * eff_defl_multi * (1.0 - av * 0.01);
+    }
+    avg_avoid *= 0.2;
+    let cfg_dmg_chance = 100.0 * blk_effect * suppression_effect * eff_defl_multi * (1.0 - avg_avoid * 0.01);
+
+    let mut any_recoup = if ex.recoup_all_life != STAT_UNSET {
+        pv.sum(ModType::Base, ex.recoup_all_life)
+    } else {
+        0.0
+    };
+    if ex.recoup_all_mana != STAT_UNSET {
+        any_recoup += pv.sum(ModType::Base, ex.recoup_all_mana);
+    }
+    if ex.recoup_all_es != STAT_UNSET {
+        any_recoup += pv.sum(ModType::Base, ex.recoup_all_es);
+    }
+    for i in 0..5 {
+        if ex.recoup_type_life[i] != STAT_UNSET {
+            any_recoup += pv.sum(ModType::Base, ex.recoup_type_life[i]);
+        }
+    }
 
     let chaos_double = !pools.chaos_not_double_es;
-    let n_dmg_hits = number_of_hits_to_die(
-        eff_life_pool,
-        pools.mana,
-        pools.energy_shield,
-        pools.ward,
-        &taken_hit,
-        &raw.es_bypass,
-        mom_f,
-        chaos_double,
-    );
-    let mut mit_taken = [0.0f64; 5];
-    let dmg_keep = f64_max(1e-6, blk_effect * eff_defl_multi);
-    for i in 0..5 {
-        mit_taken[i] = taken_hit[i] * dmg_keep;
-    }
-    let n_mit_hits = if (dmg_keep - 1.0).abs() > 1e-9 {
-        number_of_hits_to_die(
-            eff_life_pool,
-            pools.mana,
-            pools.energy_shield,
-            pools.ward,
-            &mit_taken,
-            &raw.es_bypass,
-            mom_f,
-            chaos_double,
-        )
+    let base_sim = EhpSimParams {
+        life_max: pools.life,
+        life_recoverable,
+        mana_unreserved,
+        es_cap,
+        ward_max: pools.ward,
+        aegis_max: shared_aegis,
+        ele_aegis_max: shared_ele_aegis,
+        eternal_life,
+        mana_first_hit,
+        es_bypass: raw.es_bypass,
+        mom_frac: mom_f,
+        chaos_double_es: chaos_double,
+        life_loss_prevented_pct: life_loss_prev_pct,
+        life_loss_below_half_pct: life_loss_below_half_pct,
+        gain_when_hit: false,
+        life_when_hit: 0.0,
+        mana_when_hit: 0.0,
+        es_when_hit: 0.0,
+        ward_when_hit: 0.0,
+        limit_speedup: life_loss_prev_total > 0.0,
+    };
+    let mut iters1 = 0u32;
+    let n_dmg_hits = number_of_hits_to_die_pob(&base_sim, &taken_hit, 1.0, &mut iters1);
+    let mit_sim = EhpSimParams {
+        es_bypass: mit_es_bypass,
+        gain_when_hit,
+        life_when_hit,
+        mana_when_hit,
+        es_when_hit,
+        ward_when_hit,
+        limit_speedup: any_recoup > 0.0 || life_loss_prev_total > 0.0 || gain_when_hit,
+        ..base_sim
+    };
+    let mut iters2 = 0u32;
+    let n_mit_hits = if (cfg_dmg_chance - 100.0).abs() > 1e-9 || mit_sim.limit_speedup {
+        number_of_hits_to_die_pob(&mit_sim, &mit_taken, 1.0, &mut iters2)
     } else {
         n_dmg_hits
     };
-    let total_num_hits = n_mit_hits / f64_max(0.01, 1.0 - not_hit_pct * 0.01);
+    let total_num_hits = n_mit_hits / f64_max(0.001, 1.0 - not_hit_pct * 0.01);
     let total_ehp = total_num_hits * total_enemy_damage_in;
 
     // 9. Update scratch player_stats so PercentStat tags (like Base 4% ManaRegen!) see fresh pools!
@@ -1223,6 +1904,8 @@ pub fn compute_defence(env: &mut CalcEnv, str_val: f64, int_val: f64) -> Defence
     let spirit_id = env.stats.spirit;
     let armour_id = env.stats.armour;
     let evasion_id = env.stats.evasion;
+    let block_id = env.extra.block_chance_stat;
+    let spell_block_id = env.extra.spell_block_chance_stat;
     env.set_player_stat(life_id, pools.life);
     env.set_player_stat(mana_id, pools.mana);
     env.set_player_stat(es_id, pools.energy_shield);
@@ -1230,6 +1913,8 @@ pub fn compute_defence(env: &mut CalcEnv, str_val: f64, int_val: f64) -> Defence
     env.set_player_stat(spirit_id, pools.spirit);
     env.set_player_stat(armour_id, pools.armour);
     env.set_player_stat(evasion_id, pools.evasion);
+    env.set_player_stat(block_id, block_chance);
+    env.set_player_stat(spell_block_id, spell_block_chance);
 
     // 10. Regen recovery (CalcDefence.lua:1750-1796)
     let pv2 = env.player_view();

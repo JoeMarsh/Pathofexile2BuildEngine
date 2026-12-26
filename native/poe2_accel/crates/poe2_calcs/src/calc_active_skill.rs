@@ -39,6 +39,18 @@ pub struct SkillFlags {
     pub cannot_be_evaded: bool,
     pub has_triggers_or_minions: bool,
     pub unscalable_damage: bool,
+    pub fake_hit: bool,
+    pub gas_cloud_poison: bool,
+    pub crossbow: bool,
+    pub shield_attack: bool,
+    pub weapon1_attack: bool,
+    pub weapon2_attack: bool,
+    pub channel_release: bool,
+    pub combines_hits_when_dw: bool,
+    pub double_hits_when_dw: bool,
+    pub attack_speed_cannot_be_modified: bool,
+    pub cast_time_overrides_attack_time: bool,
+    pub is_minion: bool,
 }
 
 impl SkillFlags {
@@ -113,6 +125,10 @@ pub struct ActiveSkillConfig {
     /// (as exported in `skillMeta.baseDamages` or supplied directly by caller).
     pub base_min: [f64; 5],
     pub base_max: [f64; 5],
+    /// Off-hand per-type base min/max damage (dual-wield & shield attacks like Shield Wall).
+    pub offhand_base_min: [f64; 5],
+    pub offhand_base_max: [f64; 5],
+    pub has_offhand_base: bool,
     /// Raw weapon or skill source damage (before `baseMultiplier` and added damage).
     pub source_min: [f64; 5],
     pub source_max: [f64; 5],
@@ -120,10 +136,13 @@ pub struct ActiveSkillConfig {
     pub base_multiplier: f64,
     pub damage_effectiveness: f64,
     pub base_crit: f64,
+    pub offhand_base_crit: f64,
     pub crit_chance_cap: f64,
     pub base_time: f64,
     pub action_speed_mod_override: Option<f64>,
     pub cooldown_base: f64,
+    /// Post-CDR skill cooldown when baseCooldown wasn't exported separately (0 = none).
+    pub cooldown_override: f64,
     pub stored_uses: u32,
     pub repeats: f64,
     pub trap_batch_size: f64,
@@ -132,6 +151,27 @@ pub struct ActiveSkillConfig {
     pub quantity_multiplier: f64,
     pub cull_multiplier: f64,
     pub reservation_dps_multiplier: f64,
+    /// Extended PoE2 skill execution metadata (all strictly raw, non-output inputs).
+    pub max_stages: f64,
+    pub channel_time_multiplier: f64,
+    pub hit_time_multiplier: f64,
+    pub min_channel_time: f64,
+    pub hit_time_override: f64,
+    pub time_override: f64,
+    pub reload_time: f64,
+    pub shots_per_reload: f64,
+    pub additional_attack_time: f64,
+    pub attack_speed_multiplier: f64,
+    pub attack_speed_final: f64,
+    pub skill_attack_time_more: f64,
+    pub skill_data_attack_time_ms: f64,
+    pub skill_data_cast_time: f64,
+    pub shield_wall_limit: f64,
+    pub totem_limit: f64,
+    /// Optional pre-interned `EvalContext::player_conditions` indices for PoB2 pass conditions.
+    pub mh_attack_cond: Option<u32>,
+    pub oh_attack_cond: Option<u32>,
+    pub crit_strike_cond: Option<u32>,
     pub pre_built_conversion: Option<ConversionMatrix>,
     pub skill_damage_base_added_min: [f64; 5],
     pub skill_damage_base_added_max: [f64; 5],
@@ -157,16 +197,21 @@ impl Default for ActiveSkillConfig {
             active_skill_count: 1,
             base_min: [0.0; 5],
             base_max: [0.0; 5],
+            offhand_base_min: [0.0; 5],
+            offhand_base_max: [0.0; 5],
+            has_offhand_base: false,
             source_min: [0.0; 5],
             source_max: [0.0; 5],
             has_source_damage: false,
             base_multiplier: 1.0,
             damage_effectiveness: 1.0,
             base_crit: 5.0,
+            offhand_base_crit: 0.0,
             crit_chance_cap: 100.0,
             base_time: 1.0,
             action_speed_mod_override: None,
             cooldown_base: 0.0,
+            cooldown_override: 0.0,
             stored_uses: 1,
             repeats: 1.0,
             trap_batch_size: 1.0,
@@ -175,6 +220,25 @@ impl Default for ActiveSkillConfig {
             quantity_multiplier: 1.0,
             cull_multiplier: 1.0,
             reservation_dps_multiplier: 1.0,
+            max_stages: 0.0,
+            channel_time_multiplier: 0.0,
+            hit_time_multiplier: 0.0,
+            min_channel_time: 0.0,
+            hit_time_override: 0.0,
+            time_override: 0.0,
+            reload_time: 0.0,
+            shots_per_reload: 0.0,
+            additional_attack_time: 0.0,
+            attack_speed_multiplier: 0.0,
+            attack_speed_final: 0.0,
+            skill_attack_time_more: 1.0,
+            skill_data_attack_time_ms: 0.0,
+            skill_data_cast_time: 1.0,
+            shield_wall_limit: 0.0,
+            totem_limit: 0.0,
+            mh_attack_cond: None,
+            oh_attack_cond: None,
+            crit_strike_cond: None,
             pre_built_conversion: None,
             skill_damage_base_added_min: [0.0; 5],
             skill_damage_base_added_max: [0.0; 5],
@@ -211,35 +275,6 @@ pub fn build_conversion_table(
         let mut skill_raw = [0.0f64; 5];
         let mut global_raw = [0.0f64; 5];
         for dst in 0..5 {
-            if dst == src {
-                continue;
-            }
-            let sc = view.sum(ModType::Base, stats.skill_convert_to[src][dst]);
-            if sc > 0.0 {
-                skill_raw[dst] = sc;
-                any_mod_found = true;
-            }
-            let gc = view.sum_multi(
-                ModType::Base,
-                &[
-                    stats.convert_to[src][dst],
-                    if is_ele {
-                        stats.ele_convert_to[dst]
-                    } else {
-                        poe2_moddb::STAT_UNSET
-                    },
-                    if is_non_chaos {
-                        stats.non_chaos_convert_to[dst]
-                    } else {
-                        poe2_moddb::STAT_UNSET
-                    },
-                ],
-            );
-            if gc > 0.0 {
-                global_raw[dst] = gc;
-                any_mod_found = true;
-            }
-
             let gain_pct = view.sum_multi(
                 ModType::Base,
                 &[
@@ -263,6 +298,37 @@ pub fn build_conversion_table(
                 mat.gain[src][dst] = gain_pct * 0.01;
                 any_mod_found = true;
             }
+            if dst != src {
+                let sc = view.sum(ModType::Base, stats.skill_convert_to[src][dst]);
+                if sc > 0.0 {
+                    skill_raw[dst] = sc;
+                    any_mod_found = true;
+                }
+            }
+            let gc = view.sum_multi(
+                ModType::Base,
+                &[
+                    if dst != src {
+                        stats.convert_to[src][dst]
+                    } else {
+                        poe2_moddb::STAT_UNSET
+                    },
+                    if is_ele {
+                        stats.ele_convert_to[dst]
+                    } else {
+                        poe2_moddb::STAT_UNSET
+                    },
+                    if is_non_chaos {
+                        stats.non_chaos_convert_to[dst]
+                    } else {
+                        poe2_moddb::STAT_UNSET
+                    },
+                ],
+            );
+            if gc > 0.0 {
+                global_raw[dst] = gc;
+                any_mod_found = true;
+            }
         }
 
         // PoB2 rule: skill conversion scales first up to 100%, global conversion scales into remaining share.
@@ -270,9 +336,6 @@ pub fn build_conversion_table(
         let (global_frac, global_rem) = validate_convert(&global_raw, src);
         let mut used_total = 0.0;
         for dst in 0..5 {
-            if dst == src {
-                continue;
-            }
             let combined = skill_frac[dst] + global_frac[dst] * skill_rem;
             mat.convert[src][dst] = combined;
             used_total += combined;
@@ -300,11 +363,9 @@ pub fn apply_conversion_and_gain_matrix(
     let mut converted_max = [0.0f64; 5];
 
     // Forward pass in PoE2 order: Phys -> Light -> Cold -> Fire -> Chaos.
+    // Match `CalcOffence.lua:204` (includes self-conversion e.g. Painter's Servant Elemental -> Cold/Fire/Light).
     for dst in 0..5 {
         for src in 0..5 {
-            if src == dst {
-                continue;
-            }
             let mult = conv.convert[src][dst];
             if mult > 0.0 {
                 converted_min[dst] += base_min[src] * mult;

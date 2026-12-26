@@ -277,21 +277,10 @@ pub extern "C" fn poe2_gpu_is_available() -> i32 {
     }
 }
 
-/// Write human-readable JSON device info into caller buffer.
-/// Returns `0` on success, `-1` if unavailable, `-2` if buffer invalid/too small.
-#[no_mangle]
-pub extern "C" fn poe2_gpu_device_info(ordinal: i32, out_buf: *mut c_char, buf_len: usize) -> i32 {
+fn write_device_info_json(info: &GpuDeviceInfo, out_buf: *mut c_char, buf_len: usize) -> i32 {
     if out_buf.is_null() || buf_len == 0 {
         return -2;
     }
-    let api = match cuda_driver::CudaApi::load_and_init() {
-        Ok(a) => a,
-        Err(_) => return -1,
-    };
-    let (_, info) = match api.query_device(ordinal) {
-        Ok(v) => v,
-        Err(_) => return -1,
-    };
     let esc_name = info.name.replace('"', "\\\"");
     let json = format!(
         "{{\"ordinal\":{},\"name\":\"{}\",\"compute_cap\":\"{}.{}\",\"sms\":{},\"vram_mib\":{},\"clock_mhz\":{},\"mem_clock_mhz\":{},\"bus_width_bits\":{},\"l2_mib\":{:.2},\"driver_version\":{}}}\0",
@@ -314,6 +303,195 @@ pub extern "C" fn poe2_gpu_device_info(ordinal: i32, out_buf: *mut c_char, buf_l
         ptr::copy_nonoverlapping(json.as_ptr(), out_buf as *mut u8, json.len());
     }
     0
+}
+
+unsafe fn run_dag_with_session(
+    sess: &GpuSession,
+    snap_ptr: *const DagSnapshotParams,
+    in_soa_ptr: *const f32,
+    out_soa_ptr: *mut f32,
+    count: usize,
+    out_kernel_ms: *mut f32,
+    out_total_ms: *mut f64,
+) -> i32 {
+    if snap_ptr.is_null() || in_soa_ptr.is_null() || out_soa_ptr.is_null() {
+        return -2;
+    }
+    let snap = &*snap_ptr;
+    let in_len = match count.checked_mul(DAG_PARAM_COUNT) {
+        Some(v) => v,
+        None => return -2,
+    };
+    let out_len = match count.checked_mul(DAG_OUT_COUNT) {
+        Some(v) => v,
+        None => return -2,
+    };
+    let in_soa = slice::from_raw_parts(in_soa_ptr, in_len);
+    let out_soa = slice::from_raw_parts_mut(out_soa_ptr, out_len);
+    match sess.dag_megabatch_fp32(snap, in_soa, out_soa, count) {
+        Ok(t) => {
+            if !out_kernel_ms.is_null() {
+                *out_kernel_ms = t.kernel_ms;
+            }
+            if !out_total_ms.is_null() {
+                *out_total_ms = t.total_ms;
+            }
+            0
+        }
+        Err(_) => -3,
+    }
+}
+
+unsafe fn run_mc_with_session(
+    sess: &GpuSession,
+    builds_ptr: *const GpuCombatBuildParams,
+    out_ptr: *mut GpuCombatBuildSummary,
+    n_builds: usize,
+    n_trials: u32,
+    seed_lo: u32,
+    seed_hi: u32,
+    out_kernel_ms: *mut f32,
+    out_total_ms: *mut f64,
+) -> i32 {
+    if builds_ptr.is_null() || out_ptr.is_null() {
+        return -2;
+    }
+    let builds = slice::from_raw_parts(builds_ptr, n_builds);
+    let out = slice::from_raw_parts_mut(out_ptr, n_builds);
+    match sess.mc_combat_megabatch_fp32(builds, out, n_trials, seed_lo, seed_hi) {
+        Ok(t) => {
+            if !out_kernel_ms.is_null() {
+                *out_kernel_ms = t.kernel_ms;
+            }
+            if !out_total_ms.is_null() {
+                *out_total_ms = t.total_ms;
+            }
+            0
+        }
+        Err(_) => -3,
+    }
+}
+
+/// Create a reusable CUDA session handle on device 0, JIT-compiling the PTX module once.
+/// Returns null on error or when no CUDA device is available.
+///
+/// NOTE: CUDA driver contexts created by `cuCtxCreate_v2` are bound to the creating thread.
+/// Use and free the returned handle on the same thread.
+#[no_mangle]
+pub extern "C" fn poe2_gpu_session_create() -> *mut GpuSession {
+    match GpuSession::open(0) {
+        Ok(sess) => Box::into_raw(Box::new(sess)),
+        Err(_) => ptr::null_mut(),
+    }
+}
+
+/// Destroy a session handle created by `poe2_gpu_session_create`. Null is a safe no-op.
+///
+/// # Safety
+/// `ptr` must be null or a live pointer returned by `poe2_gpu_session_create` on the current
+/// thread, and must not be freed more than once.
+#[no_mangle]
+pub unsafe extern "C" fn poe2_gpu_session_free(ptr: *mut GpuSession) {
+    if !ptr.is_null() {
+        drop(Box::from_raw(ptr));
+    }
+}
+
+/// Write JSON device info for an open session handle into caller buffer.
+/// Returns `0` on success, `-2` if pointer/buffer is invalid or too small.
+///
+/// # Safety
+/// `ptr` must be null or a live pointer returned by `poe2_gpu_session_create`.
+#[no_mangle]
+pub unsafe extern "C" fn poe2_gpu_session_device_info(
+    ptr: *const GpuSession,
+    out_buf: *mut c_char,
+    buf_len: usize,
+) -> i32 {
+    if ptr.is_null() {
+        return -2;
+    }
+    write_device_info_json((*ptr).device_info(), out_buf, buf_len)
+}
+
+/// Evaluate `count` DAG variants reusing an open session handle (no per-call PTX JIT).
+/// Returns `0` on success, `-2` on invalid args, `-3` on CUDA launch/copy error.
+///
+/// # Safety
+/// `ptr` must be null or a live pointer returned by `poe2_gpu_session_create` on the current thread.
+#[no_mangle]
+pub unsafe extern "C" fn poe2_gpu_session_dag_megabatch_fp32(
+    ptr: *const GpuSession,
+    snap_ptr: *const DagSnapshotParams,
+    in_soa_ptr: *const f32,
+    out_soa_ptr: *mut f32,
+    count: usize,
+    out_kernel_ms: *mut f32,
+    out_total_ms: *mut f64,
+) -> i32 {
+    if ptr.is_null() {
+        return -2;
+    }
+    run_dag_with_session(
+        &*ptr,
+        snap_ptr,
+        in_soa_ptr,
+        out_soa_ptr,
+        count,
+        out_kernel_ms,
+        out_total_ms,
+    )
+}
+
+/// Evaluate `n_builds` x `n_trials` Monte Carlo combat encounters reusing an open session handle.
+/// Returns `0` on success, `-2` on invalid args, `-3` on CUDA launch/copy error.
+///
+/// # Safety
+/// `ptr` must be null or a live pointer returned by `poe2_gpu_session_create` on the current thread.
+#[no_mangle]
+pub unsafe extern "C" fn poe2_gpu_session_mc_combat_megabatch_fp32(
+    ptr: *const GpuSession,
+    builds_ptr: *const GpuCombatBuildParams,
+    out_ptr: *mut GpuCombatBuildSummary,
+    n_builds: usize,
+    n_trials: u32,
+    seed_lo: u32,
+    seed_hi: u32,
+    out_kernel_ms: *mut f32,
+    out_total_ms: *mut f64,
+) -> i32 {
+    if ptr.is_null() {
+        return -2;
+    }
+    run_mc_with_session(
+        &*ptr,
+        builds_ptr,
+        out_ptr,
+        n_builds,
+        n_trials,
+        seed_lo,
+        seed_hi,
+        out_kernel_ms,
+        out_total_ms,
+    )
+}
+
+/// Write human-readable JSON device info into caller buffer.
+/// Returns `0` on success, `-1` if unavailable, `-2` if buffer invalid/too small.
+#[no_mangle]
+pub extern "C" fn poe2_gpu_device_info(ordinal: i32, out_buf: *mut c_char, buf_len: usize) -> i32 {
+    if out_buf.is_null() || buf_len == 0 {
+        return -2;
+    }
+    let api = match cuda_driver::CudaApi::load_and_init() {
+        Ok(a) => a,
+        Err(_) => return -1,
+    };
+    let (_, info) = match api.query_device(ordinal) {
+        Ok(v) => v,
+        Err(_) => return -1,
+    };
+    write_device_info_json(&info, out_buf, buf_len)
 }
 
 /// Verify Philox4x32-10 golden vectors on live GPU hardware.
@@ -356,30 +534,16 @@ pub extern "C" fn poe2_gpu_dag_megabatch_fp32(
         Ok(s) => s,
         Err(_) => return -1,
     };
-    let snap = unsafe { &*snap_ptr };
-    let in_len = match count.checked_mul(DAG_PARAM_COUNT) {
-        Some(v) => v,
-        None => return -2,
-    };
-    let out_len = match count.checked_mul(DAG_OUT_COUNT) {
-        Some(v) => v,
-        None => return -2,
-    };
-    let in_soa = unsafe { slice::from_raw_parts(in_soa_ptr, in_len) };
-    let out_soa = unsafe { slice::from_raw_parts_mut(out_soa_ptr, out_len) };
-    match sess.dag_megabatch_fp32(snap, in_soa, out_soa, count) {
-        Ok(t) => {
-            unsafe {
-                if !out_kernel_ms.is_null() {
-                    *out_kernel_ms = t.kernel_ms;
-                }
-                if !out_total_ms.is_null() {
-                    *out_total_ms = t.total_ms;
-                }
-            }
-            0
-        }
-        Err(_) => -3,
+    unsafe {
+        run_dag_with_session(
+            &sess,
+            snap_ptr,
+            in_soa_ptr,
+            out_soa_ptr,
+            count,
+            out_kernel_ms,
+            out_total_ms,
+        )
     }
 }
 
@@ -404,21 +568,18 @@ pub extern "C" fn poe2_gpu_mc_combat_megabatch_fp32(
         Ok(s) => s,
         Err(_) => return -1,
     };
-    let builds = unsafe { slice::from_raw_parts(builds_ptr, n_builds) };
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, n_builds) };
-    match sess.mc_combat_megabatch_fp32(builds, out, n_trials, seed_lo, seed_hi) {
-        Ok(t) => {
-            unsafe {
-                if !out_kernel_ms.is_null() {
-                    *out_kernel_ms = t.kernel_ms;
-                }
-                if !out_total_ms.is_null() {
-                    *out_total_ms = t.total_ms;
-                }
-            }
-            0
-        }
-        Err(_) => -3,
+    unsafe {
+        run_mc_with_session(
+            &sess,
+            builds_ptr,
+            out_ptr,
+            n_builds,
+            n_trials,
+            seed_lo,
+            seed_hi,
+            out_kernel_ms,
+            out_total_ms,
+        )
     }
 }
 
@@ -549,5 +710,176 @@ mod tests {
         assert_eq!(out[0].kills, cpu.kills);
         assert_eq!(out[0].deaths, cpu.deaths);
         assert_eq!(out[0].one_shots, cpu.one_shots);
+    }
+
+    #[test]
+    fn session_c_abi_reuse_and_null_guards() {
+        unsafe {
+            poe2_gpu_session_free(ptr::null_mut());
+            let mut buf = [0i8; 64];
+            assert_eq!(
+                poe2_gpu_session_device_info(ptr::null(), buf.as_mut_ptr(), buf.len()),
+                -2
+            );
+            assert_eq!(
+                poe2_gpu_session_dag_megabatch_fp32(
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null_mut(),
+                    0,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                ),
+                -2
+            );
+            assert_eq!(
+                poe2_gpu_session_mc_combat_megabatch_fp32(
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                ),
+                -2
+            );
+        }
+
+        if poe2_gpu_is_available() == 0 {
+            return;
+        }
+
+        let sess = poe2_gpu_session_create();
+        assert!(!sess.is_null());
+
+        let mut buf = [0i8; 512];
+        let rc = unsafe { poe2_gpu_session_device_info(sess, buf.as_mut_ptr(), buf.len()) };
+        assert_eq!(rc, 0);
+        let cstr = unsafe { std::ffi::CStr::from_ptr(buf.as_ptr()) };
+        let json = cstr.to_str().expect("valid utf8 device json");
+        assert!(json.contains("\"compute_cap\":\""));
+
+        let snap = DagSnapshotParams::from_raw(
+            35.0, 2.5, 10.0, 95.0, 3500.0, 1200.0, 0.0, false, false, 8000.0, 1500.0, 5.0,
+            [75.0, 75.0, 75.0], [75.0, 75.0, 75.0], 6000.0, 900.0, 120.0,
+        );
+        let mut in_soa = [0.0f32; DAG_PARAM_COUNT];
+        in_soa[9] = 1.25;
+        let mut out_soa = [0.0f32; DAG_OUT_COUNT];
+        let mut kms = 0.0f32;
+        let mut tms = 0.0f64;
+        assert_eq!(
+            unsafe {
+                poe2_gpu_session_dag_megabatch_fp32(
+                    sess,
+                    &snap,
+                    in_soa.as_ptr(),
+                    out_soa.as_mut_ptr(),
+                    1,
+                    &mut kms,
+                    &mut tms,
+                )
+            },
+            0
+        );
+        let ref64 = dag_eval_cpu_f64(&snap, in_soa);
+        assert!((out_soa[0] as f64 - ref64[0]).abs() < 1e-4);
+
+        let base = GpuCombatBuildParams {
+            boss_hp: 900_000.0,
+            timeout_s: 35.0,
+            dt: 0.05,
+            boss_hit_interval: 1.15,
+            boss_slam_interval: 4.5,
+            hit_phys: 1150.0,
+            hit_ele: 950.0,
+            hit_chaos: 450.0,
+            slam_phys: 3200.0,
+            slam_ele: 2800.0,
+            slam_chaos: 900.0,
+            hit_dmg_base: 25_000.0,
+            crit_chance: 0.35,
+            crit_mult: 2.5,
+            attack_rate: 2.2,
+            hit_chance: 0.95,
+            max_life: 3500.0,
+            max_es: 1200.0,
+            max_mana: 1000.0,
+            mom_frac: 0.0,
+            armour: 8000.0,
+            evade_p: 0.3,
+            block_p: 0.25,
+            block_taken_mult: 0.0,
+            deflect_p: 0.2,
+            deflect_mult: 0.6,
+            ele_taken_mult: 0.25,
+            chaos_taken_mult: 0.5,
+            phys_pdr_flat: 0.05,
+            life_regen_ps: 120.0,
+            es_regen_ps: 80.0,
+            es_recharge_ps: 250.0,
+            es_recharge_delay: 2.0,
+            mana_regen_ps: 120.0,
+            mana_cost_per_use: 35.0,
+            life_flask_heal: 900.0,
+            life_flask_charges: 60.0,
+            life_flask_cost: 20.0,
+            life_flask_regen_ps: 1.0,
+            slam_dodge_p: 0.6,
+        };
+        let builds = vec![base; 512];
+        let mut out1 = vec![GpuCombatBuildSummary::default(); 512];
+        let mut out2 = vec![GpuCombatBuildSummary::default(); 512];
+        let mut t1 = 0.0f64;
+        let mut t2 = 0.0f64;
+        assert_eq!(
+            unsafe {
+                poe2_gpu_session_mc_combat_megabatch_fp32(
+                    sess,
+                    builds.as_ptr(),
+                    out1.as_mut_ptr(),
+                    builds.len(),
+                    2040,
+                    42,
+                    0,
+                    &mut kms,
+                    &mut t1,
+                )
+            },
+            0
+        );
+        let t_wall = Instant::now();
+        assert_eq!(
+            unsafe {
+                poe2_gpu_session_mc_combat_megabatch_fp32(
+                    sess,
+                    builds.as_ptr(),
+                    out2.as_mut_ptr(),
+                    builds.len(),
+                    2040,
+                    42,
+                    0,
+                    &mut kms,
+                    &mut t2,
+                )
+            },
+            0
+        );
+        let wall_ms = t_wall.elapsed().as_secs_f64() * 1000.0;
+        assert_eq!(out1[0].kills, out2[0].kills);
+        assert_eq!(out1[0].deaths, out2[0].deaths);
+        assert_eq!(out1[0].one_shots, out2[0].one_shots);
+        assert_eq!(out1[511].kills + out1[511].deaths + out1[511].timeouts, 2040);
+        assert!(
+            wall_ms < 50.0,
+            "expected fast session reuse without JIT, got wall_ms={wall_ms:.2} (t1={t1:.2}, t2={t2:.2}, kernel={kms:.2})"
+        );
+        unsafe {
+            poe2_gpu_session_free(sess);
+        }
     }
 }

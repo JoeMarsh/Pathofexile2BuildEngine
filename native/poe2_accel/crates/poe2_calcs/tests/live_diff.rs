@@ -1,6 +1,6 @@
 //! Live differential verification of `poe2_calcs` (FULL from-scratch pipeline,
-//! ZERO `snap.baseline` reads!) against 10 real archived PoE2 builds exported from
-//! live PoB2 Preview (`build/preview101/preview`).
+//! ZERO `snap.baseline` derived-output reads!) against ALL 25 diverse real PoE2 builds
+//! exported from live PoB2 Preview (`build/preview101/preview`, v2 snapshots).
 
 use std::collections::HashMap;
 use std::fs;
@@ -8,17 +8,18 @@ use std::path::Path;
 use std::time::Instant;
 
 use poe2_calcs::{
-    rel_err, run_full_calc, ActiveSkillConfig, CalcEnv, FullCalcOutput, RawEnvInputs, SkillFlags,
+    rel_err, run_full_calc, ActiveSkillConfig, CalcEnv, DamageCategory, FullCalcOutput,
+    RawEnvInputs, SkillFlags, SlotDefence, SlotDefenceMod,
 };
-use poe2_moddb::{
-    ActorKind, ConversionMatrix, EvalContext, Mod, ModDB, ModTag, ModType,
-};
+use poe2_moddb::{ActorKind, ConversionMatrix, EvalContext, Mod, ModDB, ModTag, ModType, STAT_UNSET};
 
 const FIXTURE_DIR: &str =
-    r"C:\Users\trypo\.gemini\antigravity\brain\fdd048d0-5c1d-4cde-aa21-e40b1c5a80eb\scratch\stage3_fixtures";
+    r"C:\Users\trypo\.gemini\antigravity\brain\fdd048d0-5c1d-4cde-aa21-e40b1c5a80eb\scratch\stage3_v2_tsv";
 
 struct Fixture {
     label: String,
+    is_minion: bool,
+    is_pure_dot: bool,
     lua_eval_ms: f64,
     stat_names: Vec<String>,
     source_names: Vec<String>,
@@ -137,7 +138,9 @@ fn decode_tag(cols: &[&str]) -> ModTag {
             len: aux_u16,
             neg,
         },
-        _ => ModTag::Unsupported { raw_tag: kind as u32 },
+        _ => ModTag::Unsupported {
+            raw_tag: kind as u32,
+        },
     }
 }
 
@@ -189,10 +192,15 @@ fn load_fixture(path: &Path) -> Fixture {
         shift[i][i] = 100.0;
     }
     let mut raw = RawEnvInputs::default();
+    let mut slot_defs: Vec<SlotDefence> = Vec::new();
+    let mut raw_slot_mods: Vec<(String, String, u8, f64, bool)> = Vec::new();
+    let mut sfb: HashMap<String, bool> = HashMap::new();
     let mut keystones = Vec::new();
     let mut expected = HashMap::new();
     let mut raw_kv: HashMap<String, f64> = HashMap::new();
     let mut base_kv: HashMap<String, f64> = HashMap::new();
+    let mut oracle_kv: HashMap<String, f64> = HashMap::new();
+    let mut ehp_cfg: HashMap<String, String> = HashMap::new();
 
     for line in txt.lines() {
         if line.is_empty() {
@@ -247,6 +255,26 @@ fn load_fixture(path: &Path) -> Fixture {
                 stypes[st] = true;
             }
             "PSTAT" => pstats.push(p_f64(cols[1])),
+            "SLOTDEF" => {
+                slot_defs.push(SlotDefence {
+                    slot: cols[1].to_string(),
+                    armour: p_f64(cols[2]),
+                    evasion: p_f64(cols[3]),
+                    energy_shield: p_f64(cols[4]),
+                    ward: p_f64(cols[5]),
+                    block_chance: p_f64(cols[6]),
+                });
+            }
+            "SLOTMOD" => {
+                let cond_active = cols.get(6).map(|&c| c != "0").unwrap_or(true);
+                raw_slot_mods.push((
+                    cols[1].to_string(),
+                    cols[2].to_string(),
+                    p_u8(cols[3]),
+                    p_f64(cols[4]),
+                    cond_active,
+                ));
+            }
             "SM" => {
                 skill.main_socket_group = p_u32(cols[1]);
                 skill.skill_name = cols[2].to_string();
@@ -286,7 +314,64 @@ fn load_fixture(path: &Path) -> Fixture {
                 raw.enemy_accuracy = p_f64(cols[25]);
                 raw.enemy_block_chance = p_f64(cols[26]);
                 raw.enemy_level = p_f64(cols[27]);
-                raw.damage_category_average = cols[28].eq_ignore_ascii_case("Average");
+                raw.damage_category = DamageCategory::from_name(cols[28]);
+                raw.damage_category_average = raw.damage_category == DamageCategory::Average;
+            }
+            "SMX" => {
+                skill.flags.channel = cols[1] == "1";
+                skill.flags.crossbow = cols[2] == "1";
+                skill.flags.totem = cols[3] == "1";
+                skill.flags.shield_attack = cols[4] == "1";
+                skill.max_stages = p_f64(cols[5]);
+                skill.channel_time_multiplier = p_f64(cols[6]);
+                skill.hit_time_multiplier = p_f64(cols[7]);
+                skill.min_channel_time = p_f64(cols[8]);
+                skill.reload_time = p_f64(cols[9]);
+                skill.shots_per_reload = p_f64(cols[10]);
+                skill.additional_attack_time = p_f64(cols[11]);
+                skill.attack_speed_multiplier = p_f64(cols[12]);
+                skill.attack_speed_final = p_f64(cols[13]);
+                skill.flags.attack_speed_cannot_be_modified = cols[14] == "1";
+                skill.flags.cast_time_overrides_attack_time = cols[15] == "1";
+                skill.skill_attack_time_more = p_f64(cols[16]);
+                skill.skill_data_attack_time_ms = p_f64(cols[17]);
+                skill.skill_data_cast_time = p_f64(cols[18]);
+                skill.flags.combines_hits_when_dw = cols[19] == "1";
+                skill.flags.double_hits_when_dw = cols[20] == "1";
+                skill.flags.both_weapon_attack = cols[21] == "1";
+                skill.flags.weapon1_attack = cols[22] == "1";
+                skill.flags.weapon2_attack = cols[23] == "1";
+                skill.shield_wall_limit = p_f64(cols[24]);
+                skill.totem_limit = p_f64(cols[25]);
+                let cd = p_f64(cols[26]);
+                if cd > 0.0 {
+                    skill.cooldown_override = cd;
+                }
+                let rep = p_f64(cols[27]);
+                if rep > 1.0 {
+                    skill.repeats = rep;
+                }
+                if let Some(&s) = cols.get(29) {
+                    skill.hit_time_override = p_f64(s);
+                }
+                if let Some(&s) = cols.get(30) {
+                    skill.offhand_base_crit = p_f64(s);
+                }
+                if let Some(&s) = cols.get(31) {
+                    skill.mh_attack_cond = s.parse::<u32>().ok();
+                }
+                if let Some(&s) = cols.get(32) {
+                    skill.oh_attack_cond = s.parse::<u32>().ok();
+                }
+                if let Some(&s) = cols.get(33) {
+                    skill.crit_strike_cond = s.parse::<u32>().ok();
+                }
+                if let Some(&s) = cols.get(34) {
+                    raw.enemy_ailment_threshold = p_f64(s);
+                }
+            }
+            "SFB" => {
+                sfb.insert(cols[1].to_string(), cols[2] == "1");
             }
             "BD" => {
                 let i = dt_idx(cols[1]);
@@ -294,6 +379,16 @@ fn load_fixture(path: &Path) -> Fixture {
                 skill.base_max[i] = p_f64(cols[3]);
                 skill.source_min[i] = p_f64(cols[7]);
                 skill.source_max[i] = p_f64(cols[8]);
+            }
+            "OHBD" => {
+                let i = dt_idx(cols[1]);
+                let mn = p_f64(cols[2]);
+                let mx = p_f64(cols[3]);
+                skill.offhand_base_min[i] = mn;
+                skill.offhand_base_max[i] = mx;
+                if mn > 0.0 || mx > 0.0 {
+                    skill.has_offhand_base = true;
+                }
             }
             "CONV" => {
                 let r = dt_idx(cols[1]);
@@ -315,8 +410,14 @@ fn load_fixture(path: &Path) -> Fixture {
                 }
             }
             "KS" => keystones.push(cols[1].to_string()),
+            "EHPCFG" => {
+                ehp_cfg.insert(cols[1].to_string(), cols[2].to_string());
+            }
             "BASE" => {
                 base_kv.insert(cols[1].to_string(), p_f64(cols[2]));
+            }
+            "ORACLE" => {
+                oracle_kv.insert(cols[1].to_string(), p_f64(cols[2]));
             }
             "RAW" => {
                 raw_kv.insert(cols[1].to_string(), p_f64(cols[2]));
@@ -326,20 +427,75 @@ fn load_fixture(path: &Path) -> Fixture {
         }
     }
 
+    // Apply raw skill flags from `SFB`
+    skill.flags.fake_hit = sfb.get("fakeHit").copied().unwrap_or(false);
+    skill.flags.gas_cloud_poison = sfb.get("gasCloudPoison").copied().unwrap_or(false);
+    skill.flags.channel_release = sfb.get("channelRelease").copied().unwrap_or(false);
+    if let Some(&w1) = sfb.get("weapon1Attack") {
+        skill.flags.weapon1_attack = w1;
+    }
+    if let Some(&w2) = sfb.get("weapon2Attack") {
+        skill.flags.weapon2_attack = w2;
+    }
+    if sfb.get("totem").copied().unwrap_or(false) {
+        skill.flags.totem = true;
+    }
+    let is_minion = sfb.get("minion").copied().unwrap_or(false);
+    skill.flags.is_minion = is_minion;
+    if !is_minion && !sfb.get("haveMinion").copied().unwrap_or(false) {
+        skill.flags.self_cast = true;
+    }
+
+    // Resolve slot-local defence mods into stat IDs
+    let mut slot_mods = Vec::with_capacity(raw_slot_mods.len());
+    for (sname, stat_name, t_code, value, cond_active) in raw_slot_mods {
+        let stat_id = stat_names
+            .iter()
+            .position(|s| s == &stat_name)
+            .map(|i| i as u16)
+            .unwrap_or(STAT_UNSET);
+        if stat_id != STAT_UNSET {
+            slot_mods.push(SlotDefenceMod {
+                slot: sname,
+                stat_id,
+                mod_type: ModType::from_u8(t_code),
+                value,
+                cond_active,
+            });
+        }
+    }
+
     // Wire strictly RAW non-derived inputs (NEVER Str/Dex/Int/Life/Mana/ES/Armour/Evasion/Resist/MaxHit/EHP/DPS/Speed/Crit/Hit!)
     let g_raw = |k: &str| raw_kv.get(k).copied().or_else(|| base_kv.get(k).copied()).unwrap_or(0.0);
+    raw.slot_defences = slot_defs;
+    raw.slot_defence_mods = slot_mods;
+    // Fallback gear totals used ONLY if slot_defences is empty
     raw.gear_armour = g_raw("Gear:Armour");
     raw.gear_evasion = g_raw("Gear:Evasion");
     raw.gear_es = g_raw("Gear:EnergyShield");
     raw.gear_ward = g_raw("Gear:Ward");
-    raw.shield_block_chance = g_raw("ShieldBlockChance");
     raw.req_str = g_raw("ReqStr");
     raw.req_dex = g_raw("ReqDex");
     raw.req_int = g_raw("ReqInt");
-    raw.life_reserved = g_raw("LifeReserved");
-    raw.block_effect_pct = raw_kv.get("BlockEffect").copied().unwrap_or(100.0);
+    raw.life_reserved = ehp_cfg
+        .get("lifeReserved")
+        .map(|s| p_f64(s))
+        .unwrap_or_else(|| g_raw("LifeReserved"));
+    raw.mana_reserved = ehp_cfg.get("manaReserved").map(|s| p_f64(s)).unwrap_or(0.0);
+    raw.spirit_reserved = ehp_cfg.get("spiritReserved").map(|s| p_f64(s)).unwrap_or(0.0);
+    raw.disable_ehp_gain_on_block = ehp_cfg
+        .get("DisableEHPGainOnBlock")
+        .map(|s| s == "1")
+        .unwrap_or(false);
+    raw.ehp_unlucky_worst_of = ehp_cfg
+        .get("EHPUnluckyWorstOf")
+        .map(|s| p_u32(s).max(1))
+        .unwrap_or(1);
+    if let Some(cat) = ehp_cfg.get("damageCategoryConfig") {
+        raw.damage_category = DamageCategory::from_name(cat);
+        raw.damage_category_average = raw.damage_category == DamageCategory::Average;
+    }
     raw.vaal_arctic_armour_mitigation = g_raw("VaalArcticArmourMitigation");
-    raw.armour_defense_override = g_raw("ArmourDefense");
     let pdr_max = g_raw("PhysicalDamageReductionMax");
     raw.phys_damage_reduction_max = if pdr_max > 0.0 { pdr_max } else { 90.0 };
     raw.mana_cost_base = 0.0;
@@ -359,11 +515,6 @@ fn load_fixture(path: &Path) -> Fixture {
     }
     raw.damage_shift_override = Some(shift);
 
-    // Optional raw skill execution params from PoB2 skillMeta (NOT output DPS/Speed/Crit!)
-    if let Some(&cd) = raw_kv.get("Cooldown") {
-        skill.cooldown_base = 0.0; // Cooldown in rawOutputs is already post-CDR; don't leak it as base!
-        let _ = cd;
-    }
     if let Some(&rep) = raw_kv.get("Repeats") {
         if rep > 1.0 {
             skill.repeats = rep;
@@ -414,13 +565,33 @@ fn load_fixture(path: &Path) -> Fixture {
     ] {
         expected.insert(k.to_string(), g_raw(k));
     }
+    expected.insert(
+        "HitSpeed".to_string(),
+        oracle_kv.get("HitSpeed").copied().unwrap_or_else(|| g_raw("HitSpeed")),
+    );
+    expected.insert(
+        "TotalDotDPS".to_string(),
+        oracle_kv.get("TotalDotDPS").copied().unwrap_or_else(|| g_raw("TotalDotDPS")),
+    );
+    expected.insert(
+        "CombinedDPS".to_string(),
+        oracle_kv.get("CombinedDPS").copied().unwrap_or_else(|| g_raw("CombinedDPS")),
+    );
+    expected.insert(
+        "effectiveDPS".to_string(),
+        oracle_kv
+            .get("effectiveDPS")
+            .copied()
+            .unwrap_or_else(|| expected["CombinedDPS"]),
+    );
 
-    // Note: `cleanNum(math.huge)` in Lua JSON serializer emits 0.0 for CI chaos immunity.
     if base_kv.get("ChaosInoculation").copied().unwrap_or(0.0) > 0.5
         && expected.get("ChaosMaximumHitTaken").copied().unwrap_or(0.0) == 0.0
     {
         expected.insert("ChaosMaximumHitTaken".to_string(), f64::INFINITY);
     }
+
+    let is_pure_dot = skill.flags.fake_hit && !is_minion;
 
     let player_db = ModDB::from_mods(stat_names.len(), pmods, ptags, pvl, pramp);
     let skill_db = ModDB::from_mods(stat_names.len(), smods, stags, svl, sramp);
@@ -442,6 +613,8 @@ fn load_fixture(path: &Path) -> Fixture {
 
     Fixture {
         label,
+        is_minion,
+        is_pure_dot,
         lua_eval_ms,
         stat_names,
         source_names,
@@ -478,18 +651,45 @@ fn extract_field(out: &FullCalcOutput, name: &str) -> f64 {
         "ChaosMaximumHitTaken" => out.chaos_max_hit(),
         "TotalEHP" => out.total_ehp,
         "Speed" => out.speed,
+        "HitSpeed" => out.hit_speed,
         "CritChance" => out.crit_chance,
         "CritMultiplier" => out.crit_multiplier,
         "HitChance" => out.hit_chance,
         "AverageDamage" => out.average_damage,
         "TotalDPS" => out.total_dps,
+        "TotalDotDPS" => out.total_dot_dps,
+        "CombinedDPS" => out.combined_dps,
+        "effectiveDPS" => out.effective_dps,
         "ManaRegenRecovery" => out.mana_regen_recovery,
         _ => panic!("unknown field {name}"),
     }
 }
 
+fn print_summary(title: &str, fields: &[&str], field_errs: &HashMap<&str, Vec<f64>>) {
+    println!("\n=== {title} ===");
+    println!(
+        "{:<28} {:>10} {:>10} {:>10} {:>9} {:>9}",
+        "Field", "Median%", "p95%", "Max%", "<=1%", "<=2%"
+    );
+    println!("{}", "-".repeat(82));
+    for &f in fields {
+        let mut errs = field_errs[f].clone();
+        errs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let n = errs.len();
+        if n == 0 {
+            continue;
+        }
+        let med = errs[n / 2] * 100.0;
+        let p95 = errs[((n as f64 * 0.95) as usize).min(n - 1)] * 100.0;
+        let mx = errs[n - 1] * 100.0;
+        let ok1 = errs.iter().filter(|&&e| e <= 0.01).count();
+        let ok2 = errs.iter().filter(|&&e| e <= 0.02).count();
+        println!("{f:<28} {med:>9.3}% {p95:>9.3}% {mx:>9.3}% {ok1:>6}/{n} {ok2:>6}/{n}");
+    }
+}
+
 #[test]
-fn live_diff_against_10_pob2_preview_builds() {
+fn live_diff_against_25_pob2_preview_builds() {
     let dir = Path::new(FIXTURE_DIR);
     if !dir.exists() {
         eprintln!("Fixture dir missing: {FIXTURE_DIR} — skipping");
@@ -517,17 +717,23 @@ fn live_diff_against_10_pob2_preview_builds() {
         "ChaosMaximumHitTaken",
         "TotalEHP",
         "Speed",
+        "HitSpeed",
         "CritChance",
         "CritMultiplier",
         "HitChance",
         "AverageDamage",
         "TotalDPS",
+        "TotalDotDPS",
+        "CombinedDPS",
+        "effectiveDPS",
         "ManaRegenRecovery",
     ];
 
     let mut field_errs: HashMap<&str, Vec<f64>> = HashMap::new();
+    let mut non_minion_errs: HashMap<&str, Vec<f64>> = HashMap::new();
     for &f in &fields {
         field_errs.insert(f, Vec::new());
+        non_minion_errs.insert(f, Vec::new());
     }
 
     let mut total_evals = 0u64;
@@ -535,13 +741,15 @@ fn live_diff_against_10_pob2_preview_builds() {
     let mut lua_ms_sum = 0.0;
     let mut build_count = 0usize;
 
-    for slot in 0..10 {
+    for slot in 0..25 {
         let fpath = dir.join(format!("build_{slot:02}.tsv"));
         if !fpath.exists() {
             continue;
         }
         let fx = load_fixture(&fpath);
         let _ = &fx.source_names;
+        let is_minion = fx.is_minion;
+        let is_pure_dot = fx.is_pure_dot;
         let mut env = CalcEnv::new(
             &fx.stat_names,
             fx.player_db,
@@ -552,10 +760,8 @@ fn live_diff_against_10_pob2_preview_builds() {
             fx.raw,
             fx.keystones,
         );
-        // Warmup + single output
         let out = run_full_calc(&mut env);
-        // Benchmark 2000 full from-scratch evaluations per build!
-        let iters = 2000u64;
+        let iters = 1000u64;
         let t0 = Instant::now();
         let mut sink = 0.0f64;
         for _ in 0..iters {
@@ -570,12 +776,19 @@ fn live_diff_against_10_pob2_preview_builds() {
         build_count += 1;
 
         let us_per_eval = (dt.as_nanos() as f64) / (iters as f64) / 1000.0;
+        let tag = if is_minion {
+            " [MINION]"
+        } else if is_pure_dot {
+            " [PURE-DOT]"
+        } else {
+            ""
+        };
         println!(
-            "\n[{slot:02}] {} | lua={:.1}ms rust={:.2}us ({:.0}x) | Life={:.0}/{:.0} ES={:.0}/{:.0} Ar={:.0}/{:.0} Ev={:.0}/{:.0} DPS={:.0}/{:.0} EHP={:.0}/{:.0}",
+            "\n[{slot:02}] {}{} | lua={:.1}ms rust={:.2}us | Life={:.0}/{:.0} ES={:.0}/{:.0} Ar={:.0}/{:.0} Ev={:.0}/{:.0} Spd={:.3}/{:.3} DPS={:.0}/{:.0} Comb={:.0}/{:.0} EHP={:.0}/{:.0}",
             fx.label,
+            tag,
             fx.lua_eval_ms,
             us_per_eval,
-            (fx.lua_eval_ms * 1000.0) / us_per_eval.max(0.01),
             out.life,
             fx.expected["Life"],
             out.energy_shield,
@@ -584,8 +797,12 @@ fn live_diff_against_10_pob2_preview_builds() {
             fx.expected["Armour"],
             out.evasion,
             fx.expected["Evasion"],
+            out.speed,
+            fx.expected["Speed"],
             out.total_dps,
             fx.expected["TotalDPS"],
+            out.combined_dps,
+            fx.expected["CombinedDPS"],
             out.total_ehp,
             fx.expected["TotalEHP"],
         );
@@ -596,6 +813,9 @@ fn live_diff_against_10_pob2_preview_builds() {
             let exp = fx.expected[f];
             let re = rel_err(got, exp);
             field_errs.get_mut(f).unwrap().push(re);
+            if !is_minion {
+                non_minion_errs.get_mut(f).unwrap().push(re);
+            }
             if re > 0.01 {
                 notable_diffs.push(format!("{f}: got={got:.2} exp={exp:.2} ({:.1}%)", re * 100.0));
             }
@@ -605,25 +825,16 @@ fn live_diff_against_10_pob2_preview_builds() {
         }
     }
 
-    println!("\n=== STAGE 3 LIVE DIFFERENTIAL SUMMARY ({build_count} real PoE2 builds) ===");
-    println!(
-        "{:<28} {:>10} {:>10} {:>10} {:>10}",
-        "Field", "Median%", "p95%", "Max%", "<=1%"
+    print_summary(
+        &format!("STAGE 3 LIVE DIFFERENTIAL SUMMARY (ALL {build_count} real PoE2 builds)"),
+        &fields,
+        &field_errs,
     );
-    println!("{}", "-".repeat(72));
-    for &f in &fields {
-        let mut errs = field_errs[f].clone();
-        errs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let n = errs.len();
-        if n == 0 {
-            continue;
-        }
-        let med = errs[n / 2] * 100.0;
-        let p95 = errs[((n as f64 * 0.95) as usize).min(n - 1)] * 100.0;
-        let mx = errs[n - 1] * 100.0;
-        let ok = errs.iter().filter(|&&e| e <= 0.01).count();
-        println!("{f:<28} {med:>9.3}% {p95:>9.3}% {mx:>9.3}% {ok:>7}/{n}");
-    }
+    print_summary(
+        "NON-MINION SUBSET (23/25 builds — excludes Wolf Pack & Skeletal Frost Mages)",
+        &fields,
+        &non_minion_errs,
+    );
 
     let avg_us = (total_ns as f64) / (total_evals as f64) / 1000.0;
     let avg_lua_ms = lua_ms_sum / (build_count.max(1) as f64);
