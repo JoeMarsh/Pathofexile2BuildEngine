@@ -39,7 +39,7 @@ except Exception:  # pragma: no cover - Pyodide / restricted runtimes
     ctypes = None  # type: ignore[assignment]
     _HAS_CTYPES = False
 
-EXPECTED_ABI_VERSION = 1
+EXPECTED_ABI_VERSION = 2
 MT_N = 624
 MAX_SCRIPT_ACTIONS = 16
 MAX_ACTION_HITS = 10
@@ -47,6 +47,16 @@ MAX_SCRIPT_GROUPS = 16
 MAX_PHASE_BREAKS = 16
 MAX_CLIP_PARTS = 16
 MAX_FRESH_BURNS = 64
+MAX_GL_PAIRS = 64
+
+PRESET_CODES: dict[str | None, int] = {
+    "basic": 0,
+    "standard": 1,
+    "juiced": 2,
+    "heavy": 3,
+    "stress": 4,
+    None: 5,
+}
 
 MAP_FAILURE_CAUSES: dict[int, str] = {
     1: "pack",
@@ -57,8 +67,10 @@ MAP_FAILURE_CAUSES: dict[int, str] = {
 
 
 def _env_disabled() -> bool:
-    val = os.environ.get("POE2_DISABLE_NATIVE_SIM", "").strip().lower()
-    return val in ("1", "true", "yes", "on")
+    val = os.environ.get("POE2_DISABLE_NATIVE_SIM")
+    if not val:
+        return False
+    return val.strip().lower() in ("1", "true", "yes", "on")
 
 
 def _library_candidates() -> tuple[Path, ...]:
@@ -602,6 +614,236 @@ if _HAS_CTYPES:
             ("first_failure_code", c_int32),
         ]
 
+    class SuitePackC(Structure):
+        _fields_ = [
+            ("count", c_int32),
+            ("magic", c_int32),
+            ("has_next", c_int32),
+            ("next_magic", c_int32),
+            ("next_count", c_int32),
+            ("next_gl_idx", c_int32),
+            ("gap", c_double),
+            ("next_gap", c_double),
+        ]
+
+    class StaticMapJobC(Structure):
+        _fields_ = [
+            ("seed_idx", c_int32),
+            ("runs", c_int32),
+            ("has_map_plan", c_int32),
+            ("has_device", c_int32),
+            ("eff_num_packs", c_int32),
+            ("mobs_per_pack", c_int32),
+            ("num_rares", c_int32),
+            ("softcore_portals", c_int32),
+            ("pack_offset", c_int32),
+            ("n_packs", c_int32),
+            ("preset_code", c_int32),
+            ("_pad", c_int32),
+
+            ("mob_hp", c_double),
+            ("rare_hp", c_double),
+            ("pack_hit", c_double),
+            ("rare_burst_hit", c_double),
+            ("distance_between_packs", c_double),
+            ("boss_timeout_seconds", c_double),
+            ("boss_base_hp", c_double),
+            ("bp_base_phys_hit", c_double),
+            ("bp_base_ele_hit", c_double),
+            ("bp_base_chaos_hit", c_double),
+            ("bp_slam_phys", c_double),
+            ("bp_slam_ele", c_double),
+            ("bp_slam_chaos", c_double),
+
+            ("sc_range_comp", c_double),
+            ("sc_mspd", c_double),
+            ("sc_mdmg", c_double),
+            ("sc_rare_hp", c_double),
+            ("sc_rec", c_double),
+            ("sc_extra_res", c_double),
+            ("sc_shock_p", c_double),
+            ("sc_ambush_p", c_double),
+            ("sc_ground_p", c_double),
+
+            ("dev_armour", c_double),
+            ("dev_shield", c_double),
+            ("dev_evasion", c_double),
+            ("dev_accuracy", c_double),
+            ("dev_cooldown", c_double),
+            ("dev_crit_chance", c_double),
+            ("dev_crit_bonus", c_double),
+            ("dev_crit_defence", c_double),
+            ("dev_enfeeble", c_double),
+            ("dev_slow", c_double),
+            ("dev_weakness", c_double),
+            ("dev_chill", c_double),
+            ("dev_flask", c_double),
+            ("dev_curse_loss", c_double),
+            ("dev_threshold", c_double),
+            ("dev_stun_threshold", c_double),
+            ("dev_stun", c_double),
+            ("dev_ailments", c_double),
+            ("dev_armour_break", c_double),
+            ("dev_bleed", c_double),
+            ("dev_poison", c_double),
+            ("dev_penetration", c_double),
+            ("dev_max_loss", c_double),
+            ("dev_add_ele", c_double),
+            ("dev_add_chaos", c_double),
+        ]
+
+    class ResInputsC(Structure):
+        _fields_ = [
+            ("ele", c_double),
+            ("raw_total", c_double),
+            ("total_1", c_double),
+            ("phys_25", c_double),
+            ("non_chaos", c_double),
+            ("cd_den", c_double),
+            ("bonus", c_double),
+            ("one_plus_bonus", c_double),
+            ("is_attack", c_int32),
+            ("has_cd", c_int32),
+        ]
+
+    class RareBundleTemplateC(Structure):
+        _fields_ = [
+            ("valid", c_int32),
+            ("rare_pays_es", c_int32),
+            ("rare_crit_rolls", c_int32),
+            ("has_rare_fresh", c_int32),
+            ("n_rare_fresh_burns", c_int32),
+            ("has_rare_burn", c_int32),
+            ("rare_leech_runs", c_int32),
+            ("rare_ll_overflow", c_int32),
+            ("rare_has_paid_ov", c_int32),
+            ("_pad", c_int32),
+
+            ("rare_drain", c_double),
+            ("rare_income", c_double),
+            ("rare_range_buffer_base", c_double),
+            ("rare_first_hit", c_double),
+            ("cc_rare_frac", c_double),
+            ("rare_dodge", c_double),
+            ("rare_pause", c_double),
+            ("rare_upfront", c_double),
+            ("rare_life_drain", c_double),
+            ("rare_es_drain", c_double),
+            ("rare_clip_bonus", c_double),
+            ("rare_use_s", c_double),
+            ("rare_ailment_seconds", c_double),
+            ("rare_crit_chance", c_double),
+            ("rare_crit_bonus", c_double),
+            ("rare_fresh_hit_share", c_double),
+            ("rare_fresh_shares", c_double * MAX_FRESH_BURNS),
+            ("rare_burn_mean", c_double),
+            ("rare_burn_channel", c_double),
+            ("rare_life_income", c_double),
+            ("rare_es_leech", c_double),
+            ("rare_mana_regen", c_double),
+            ("rare_life_leech_rate", c_double),
+            ("rare_life_on_kill", c_double),
+            ("rare_es_on_kill", c_double),
+            ("rare_mana_on_kill", c_double),
+            ("rare_leech_rate_life", c_double),
+            ("rare_leech_left_life", c_double),
+            ("rare_leech_rate_es", c_double),
+            ("rare_leech_left_es", c_double),
+            ("rare_leech_rate_mana", c_double),
+            ("rare_leech_left_mana", c_double),
+            ("rare_paid_ov", c_double),
+            ("rare_ll_full_factor", c_double),
+        ]
+
+    class MapOptionTemplateC(Structure):
+        _fields_ = [
+            ("base_params", MapRunParams),
+
+            ("engage_dist_mult", c_double),
+            ("base_move_mps", c_double),
+            ("base_evade_p", c_double),
+            ("deflect_p", c_double),
+            ("evade_cap", c_double),
+            ("evasion_after_share", c_double),
+            ("deflect_after_val", c_double),
+            ("dmg_taken_after_hit", c_double),
+            ("min_ele_res", c_double),
+            ("base_eff_dps", c_double),
+            ("base_pack_curse_factor", c_double),
+            ("base_map_curse_up", c_double),
+            ("base_pack_min_clear_s", c_double),
+            ("cooldown_interval", c_double),
+            ("cooldown_floor_mult", c_double),
+            ("base_cc_pack_frac", c_double),
+            ("range_buffer_base", c_double),
+            ("sk_up_times_rot", c_double),
+            ("pack_fresh_shares", c_double * MAX_FRESH_BURNS),
+
+            ("rare_eff_dps", c_double),
+            ("single_rare_eff_dps", c_double),
+
+            ("next_contact_base", c_double * MAX_GL_PAIRS),
+
+            ("res_in_stats", ResInputsC),
+            ("res_in_boss", ResInputsC),
+            ("res_in_rare", ResInputsC),
+            ("res_in_single", ResInputsC),
+
+            ("rare_bundles", RareBundleTemplateC * 2),
+
+            ("tc_active", c_int32),
+            ("has_enfeeble_buff", c_int32),
+            ("has_off_curse_map", c_int32),
+            ("needs_cooldown_check", c_int32),
+            ("has_rare_stats", c_int32),
+            ("has_single_rare_fallback", c_int32),
+            ("boss_tpl_idx", c_int32),
+            ("_pad", c_int32),
+        ]
+
+    class BossSuiteTemplateC(Structure):
+        _fields_ = [
+            ("base_params", BossTrialParams),
+
+            ("max_life_overleech", c_double),
+            ("base_boss_interval_mult", c_double),
+            ("base_enfeeble_dmg_mult", c_double),
+            ("bp_hit_interval", c_double),
+            ("bp_slam_interval", c_double),
+            ("bp_arena_dot_dps", c_double),
+            ("arena_dot_res_mult", c_double),
+            ("es_recharge_base", c_double),
+            ("life_recharge_base", c_double),
+            ("life_flask_base", c_double),
+            ("life_regen_pos", c_double),
+            ("es_regen_val", c_double),
+            ("es_leech_val", c_double),
+            ("life_gain_base", c_double),
+            ("life_leech_val", c_double),
+            ("phase_fracs", c_double * MAX_PHASE_BREAKS),
+            ("phases", c_int32),
+            ("has_phase_thresholds", c_int32),
+        ]
+
+    class MapJobOutC(Structure):
+        _fields_ = [
+            ("completed_runs", c_int32),
+            ("completions", c_int32),
+            ("survivals", c_int32),
+            ("mana_starved", c_int32),
+            ("fail_pack", c_int32),
+            ("fail_ground", c_int32),
+            ("fail_rare", c_int32),
+            ("fail_boss_death", c_int32),
+            ("fail_boss_timeout", c_int32),
+            ("_pad", c_int32),
+            ("total_time", c_double),
+            ("total_pack_time", c_double),
+            ("total_travel_time", c_double),
+            ("total_boss_time", c_double),
+            ("total_raw_elapsed", c_double),
+        ]
+
 
 _LIB: Any = None
 LIB_PATH: Path | None = None
@@ -641,6 +883,22 @@ def _load_library() -> tuple[Any, Path | None, bool, str]:
             if tuple(sizes) != expected or int(lib.sim_kernel_map_result_size()) != sizeof(MapRunResult):
                 return None, cand, False, f"struct size mismatch: C={tuple(sizes)} py={expected}"
 
+            lib.sim_kernel_suite_struct_sizes.argtypes = [POINTER(c_int32)]
+            lib.sim_kernel_suite_struct_sizes.restype = None
+            suite_sizes = (c_int32 * 7)()
+            lib.sim_kernel_suite_struct_sizes(suite_sizes)
+            expected_suite = (
+                sizeof(SuitePackC),
+                sizeof(StaticMapJobC),
+                sizeof(ResInputsC),
+                sizeof(RareBundleTemplateC),
+                sizeof(MapOptionTemplateC),
+                sizeof(BossSuiteTemplateC),
+                sizeof(MapJobOutC),
+            )
+            if tuple(suite_sizes) != expected_suite:
+                return None, cand, False, f"suite struct size mismatch: C={tuple(suite_sizes)} py={expected_suite}"
+
             # Bind MT19937 functions
             lib.mt_init_from_state.argtypes = [POINTER(MTState), POINTER(c_uint32), c_int32]
             lib.mt_init_from_state.restype = None
@@ -648,6 +906,8 @@ def _load_library() -> tuple[Any, Path | None, bool, str]:
             lib.mt_export_state.restype = None
             lib.mt_seed_int64.argtypes = [POINTER(MTState), c_int64]
             lib.mt_seed_int64.restype = None
+            lib.mt_seed_uses_int64.argtypes = [POINTER(MTState), c_int64]
+            lib.mt_seed_uses_int64.restype = None
             lib.mt_init_by_array.argtypes = [POINTER(MTState), POINTER(c_uint32), c_int32]
             lib.mt_init_by_array.restype = None
             lib.mt_genrand_uint32.argtypes = [POINTER(MTState)]
@@ -702,6 +962,25 @@ def _load_library() -> tuple[Any, Path | None, bool, str]:
             ]
             lib.map_run_packs_and_rares_c.restype = c_int32
 
+            # Bind Kernel D (Full-suite batch map+boss kernel)
+            lib.run_map_suite_c.argtypes = [
+                POINTER(MapOptionTemplateC),
+                c_int32,
+                POINTER(BossSuiteTemplateC),
+                c_int32,
+                POINTER(StaticMapJobC),
+                POINTER(SuitePackC),
+                c_int32,
+                POINTER(c_int32),
+                c_int64,
+                c_int32,
+                c_int32,
+                c_uint32,
+                POINTER(MapJobOutC),
+                POINTER(c_int32),
+            ]
+            lib.run_map_suite_c.restype = c_int32
+
             return lib, cand, True, ""
         except Exception as exc:
             return None, cand, False, str(exc)
@@ -728,6 +1007,7 @@ def abi_version() -> int:
 # =========================================================================
 
 _PACK_624I = struct.Struct("<624I")
+_UNPACK_JOB_OUT = struct.Struct("<10i5d")
 
 
 def py_rng_to_mt_state(rng: random.Random) -> MTState:
@@ -753,6 +1033,15 @@ def seed_mt_state(seed: Any) -> MTState:
         _LIB.mt_seed_int64(byref(st), c_int64(seed))
         return st
     return py_rng_to_mt_state(random.Random(seed))
+
+
+def seed_uses_mt_state(seed: Any) -> MTState:
+    """Initialize a C `MTState` matching `random.Random(f'uses-{seed}')` bit-for-bit."""
+    if isinstance(seed, int) and not isinstance(seed, bool) and -0x7FFFFFFFFFFFFFFF <= seed <= 0x7FFFFFFFFFFFFFFF:
+        st = MTState()
+        _LIB.mt_seed_uses_int64(byref(st), c_int64(seed))
+        return st
+    return py_rng_to_mt_state(random.Random(f"uses-{seed}"))
 
 
 class MT19937Native:
@@ -860,8 +1149,8 @@ if _HAS_CTYPES:
     _ARRAY_TYPE_CACHE: dict[int, Any] = {}
 
 
-def uses_to_kill_c(life: float, crit: float, bonus: float, rolls: int = 1) -> float | None:
-    if not (DLL_LOADED and not _env_disabled()):
+def uses_to_kill_c(life: float, crit: float, bonus: float, rolls: int = 1, *, _checked: bool = False) -> float | None:
+    if not (DLL_LOADED and (_checked or not _env_disabled())):
         return None
     val = _LIB.uses_to_kill_c(life, crit, bonus, rolls)
     return None if math.isnan(val) else val
@@ -875,8 +1164,10 @@ def whole_uses_c(
     reaches: float,
     runs: bool = False,
     crit: tuple[float, float, int] = (0.0, 0.0, 1),
+    *,
+    _checked: bool = False,
 ) -> float | None:
-    if not (DLL_LOADED and not _env_disabled()):
+    if not (DLL_LOADED and (_checked or not _env_disabled())):
         return None
     val = _LIB.whole_uses_c(
         first, use, life, hit, reaches,
@@ -895,9 +1186,11 @@ def hit_and_burn_c(
     reaches: float,
     least: float = 0.0,
     crit: tuple[float, float, int] = (0.0, 0.0, 1),
+    *,
+    _checked: bool = False,
 ) -> tuple[float, float] | None:
     """Native C equivalent of `sim._hit_and_burn`. Returns `None` on fallback."""
-    if not (DLL_LOADED and not _env_disabled()):
+    if not (DLL_LOADED and (_checked or not _env_disabled())):
         return None
     n_burns = len(burns)
     if n_burns <= 0:
@@ -1007,9 +1300,10 @@ def can_use_native_boss(
     clips: Any = None,
     script: Any = None,
     n_phase_breaks: int = 0,
+    _checked: bool = False,
 ) -> bool:
     """Return True if the boss trial loop can execute in the native C kernel."""
-    if not is_available():
+    if not (DLL_LOADED and (_checked or not _env_disabled())):
         return False
     if burn is not None or bool(remnant_rule):
         return False
@@ -1356,7 +1650,7 @@ def boss_trial_loop_c(
         if use_rng is not None:
             use_rng_c = py_rng_to_mt_state(use_rng)
         else:
-            use_rng_c = seed_mt_state(f"uses-{seed}")
+            use_rng_c = seed_uses_mt_state(seed)
 
     out = BossTrialResult()
     rc = int(_LIB.boss_trial_loop_c(
@@ -1394,8 +1688,13 @@ def boss_trial_loop_c(
 class PreparedBossNative:
     """Reusable packed C `BossTrialParams` + `BossScriptC` for zero-overhead repeated boss calls."""
 
-    __slots__ = ("params", "script_c", "has_uses", "max_life", "max_life_overleech", "max_es", "max_mana",
-                 "lf_capacity", "mf_capacity", "no_life_flask_recovery", "has_conv", "opening_shrouds_default")
+    __slots__ = (
+        "params", "script_c", "has_uses", "max_life", "max_life_overleech", "max_es", "max_mana",
+        "lf_capacity", "mf_capacity", "no_life_flask_recovery", "has_conv", "opening_shrouds_default",
+        "base_boss_interval_mult", "base_enfeeble_dmg_mult", "arena_dot_res_mult",
+        "es_recharge_base", "life_recharge_base", "life_flask_base",
+        "life_regen_pos", "es_regen_val", "es_leech_val", "life_gain_base", "life_leech_val",
+    )
 
     def __init__(
         self,
@@ -1411,6 +1710,17 @@ class PreparedBossNative:
         no_life_flask_recovery: bool,
         has_conv: bool,
         opening_shrouds_default: int,
+        base_boss_interval_mult: float = 1.0,
+        base_enfeeble_dmg_mult: float = 1.0,
+        arena_dot_res_mult: float = 0.0,
+        es_recharge_base: float = 0.0,
+        life_recharge_base: float = 0.0,
+        life_flask_base: float = 0.0,
+        life_regen_pos: float = 0.0,
+        es_regen_val: float = 0.0,
+        es_leech_val: float = 0.0,
+        life_gain_base: float = 0.0,
+        life_leech_val: float = 0.0,
     ) -> None:
         self.params = params
         self.script_c = script_c
@@ -1424,6 +1734,67 @@ class PreparedBossNative:
         self.no_life_flask_recovery = no_life_flask_recovery
         self.has_conv = has_conv
         self.opening_shrouds_default = opening_shrouds_default
+        self.base_boss_interval_mult = base_boss_interval_mult
+        self.base_enfeeble_dmg_mult = base_enfeeble_dmg_mult
+        self.arena_dot_res_mult = arena_dot_res_mult
+        self.es_recharge_base = es_recharge_base
+        self.life_recharge_base = life_recharge_base
+        self.life_flask_base = life_flask_base
+        self.life_regen_pos = life_regen_pos
+        self.es_regen_val = es_regen_val
+        self.es_leech_val = es_leech_val
+        self.life_gain_base = life_gain_base
+        self.life_leech_val = life_leech_val
+
+    def update_dynamic(
+        self,
+        boss: Any,
+        damage_required: float,
+        rec_m: float,
+        dmg_m: float,
+        mspd_m: float,
+    ) -> None:
+        """Update per-encounter varying scalars in-place without rebuilding MitigationCurves."""
+        p = self.params
+        dt = p.dt
+        boss_hp = float(boss.hp)
+        p.boss_hp = boss_hp
+        p.damage_required = float(damage_required)
+        if boss.phase_thresholds:
+            p.n_phase_breaks = len(boss.phase_thresholds)
+            for i, frac in enumerate(boss.phase_thresholds):
+                p.phase_breaks[i] = boss_hp * frac
+        else:
+            n_pb = boss.phases - 1
+            p.n_phase_breaks = n_pb if n_pb > 0 else 0
+            for i in range(p.n_phase_breaks):
+                p.phase_breaks[i] = boss_hp * (1.0 - (i + 1) / boss.phases)
+        boss_interval_mult = self.base_boss_interval_mult / mspd_m
+        p.boss_interval_mult = boss_interval_mult
+        p.eff_boss_hit_interval = float(boss.hit_interval * boss_interval_mult)
+        p.eff_boss_slam_interval = float(boss.slam_interval * boss_interval_mult)
+        p.enfeeble_boss_dmg_mult = self.base_enfeeble_dmg_mult * dmg_m
+        p.base_ele_hit = float(boss.base_ele_hit)
+        p.base_chaos_hit = float(boss.base_chaos_hit)
+        p.slam_ele = float(boss.slam_ele)
+        p.slam_chaos = float(boss.slam_chaos)
+        arena_dot_eff_ps = (boss.arena_dot_dps * dmg_m) * self.arena_dot_res_mult
+        p.arena_dot_eff_ps = arena_dot_eff_ps
+        p.arena_tick = arena_dot_eff_ps * dt
+
+        p.rec_m = rec_m
+        p.es_recharge_ps = self.es_recharge_base * rec_m
+        p.life_recharge_ps = self.life_recharge_base * rec_m
+        life_flask_total = self.life_flask_base * rec_m
+        p.life_flask_total = life_flask_total
+        p.life_flask_rate = life_flask_total * (1.0 - p.lf_instant) / p.lf_duration
+        p.life_regen_tick = 0.0 if self.no_life_flask_recovery else self.life_regen_pos * rec_m * dt
+        p.es_regen_tick = self.es_regen_val * rec_m * dt
+        p.es_leech_tick = self.es_leech_val * rec_m * dt
+        p.life_gain_tick = self.life_gain_base * rec_m * dt
+        leech_tick = self.life_leech_val * rec_m * dt
+        p.leech_tick = leech_tick
+        p.can_overleech = 1 if (p.life_leech_overflow and leech_tick > 0.0) else 0
 
 
 def prepare_boss_from_prepared(
@@ -1439,6 +1810,7 @@ def prepare_boss_from_prepared(
     gc: dict[str, Any],
     opening_shrouds_default: int,
     clips: Any = None,
+    _checked: bool = False,
 ) -> PreparedBossNative | None:
     """Build a reusable `PreparedBossNative` directly from `sim._PreparedBossSetup`."""
     if boss.phase_thresholds:
@@ -1452,6 +1824,7 @@ def prepare_boss_from_prepared(
         clips=clips,
         script=script,
         n_phase_breaks=len(phase_breaks),
+        _checked=_checked,
     ):
         return None
 
@@ -1487,7 +1860,8 @@ def prepare_boss_from_prepared(
     _ele_res_c = 90.0 if min_ele_res > 90.0 else min_ele_res
     _aem = 1.0 - _ele_res_c / 100.0
     arena_ele_mult = _aem if _aem > 0.10 else 0.10
-    arena_dot_eff_ps = boss.arena_dot_dps * dmg_m * (0.70 * arena_ele_mult + 0.30 * prep.arena_chaos_mult)
+    arena_dot_res_mult = 0.70 * arena_ele_mult + 0.30 * prep.arena_chaos_mult
+    arena_dot_eff_ps = (boss.arena_dot_dps * dmg_m) * arena_dot_res_mult
     leech_tick = prep.life_leech_val * rec_m * dt
 
     p = BossTrialParams()
@@ -1671,6 +2045,17 @@ def prepare_boss_from_prepared(
         no_life_flask_recovery=bool(prep.no_life_flask_recovery),
         has_conv=conv is not None,
         opening_shrouds_default=int(opening_shrouds_default),
+        base_boss_interval_mult=prep.base_boss_interval_mult,
+        base_enfeeble_dmg_mult=prep.base_enfeeble_dmg_mult,
+        arena_dot_res_mult=arena_dot_res_mult,
+        es_recharge_base=prep.es_recharge_base,
+        life_recharge_base=prep.life_recharge_base,
+        life_flask_base=prep.life_flask_base,
+        life_regen_pos=prep.life_regen_pos,
+        es_regen_val=prep.es_regen_val,
+        es_leech_val=prep.es_leech_val,
+        life_gain_base=prep.life_gain_base,
+        life_leech_val=prep.life_leech_val,
     )
 
 
@@ -1682,9 +2067,10 @@ def run_prepared_boss_c(
     extra_portals: int,
     stop_on_death: bool = False,
     initial_state: dict[str, float] | None = None,
+    _checked: bool = False,
 ) -> tuple[int, int, int, int, int, float, float, float, float, float, float, int] | None:
     """Execute a pre-packed `PreparedBossNative` with minimal per-call marshalling."""
-    if not (DLL_LOADED and not _env_disabled()):
+    if not (DLL_LOADED and (_checked or not _env_disabled())):
         return None
     p = prepared.params
     p.runs = int(runs)
@@ -1730,7 +2116,7 @@ def run_prepared_boss_c(
         p.init_ton_timer = 0.0
 
     rng_c = seed_mt_state(seed)
-    use_rng_c = seed_mt_state(f"uses-{seed}") if prepared.has_uses else None
+    use_rng_c = seed_uses_mt_state(seed) if prepared.has_uses else None
     out = BossTrialResult()
     rc = _LIB.boss_trial_loop_c(
         byref(p),
@@ -1766,9 +2152,10 @@ def can_use_native_map(
     p_name_low: str = "",
     pack_fresh_len: int = 0,
     rare_fresh_len: int = 0,
+    _checked: bool = False,
 ) -> bool:
     """Return True if the map packs + rares loop can execute in the native C kernel."""
-    if not is_available():
+    if not (DLL_LOADED and (_checked or not _env_disabled())):
         return False
     if p_name_low == "ravenous swarm":
         return False
@@ -1916,11 +2303,12 @@ def prepare_map_run_native(
     eternal_life: bool,
     has_ghost_dance: bool,
     has_time_of_need: bool,
+    _checked: bool = False,
 ) -> PreparedMapRunNative | None:
     """Pack invariant map run parameters once before iterating `for run_idx in range(runs):`."""
     pf_len = len(fresh_burns) if (pack_fresh and fresh_burns) else 0
     rf_len = len(rare_fresh[1]) if rare_fresh else 0
-    if not can_use_native_map(p_name_low=p_name_low, pack_fresh_len=pf_len, rare_fresh_len=rf_len):
+    if not can_use_native_map(p_name_low=p_name_low, pack_fresh_len=pf_len, rare_fresh_len=rf_len, _checked=_checked):
         return None
 
     g = gc or {}
@@ -2193,9 +2581,11 @@ def prepare_map_run_native(
 def run_map_packs_and_rares_c(
     prepared: PreparedMapRunNative,
     rng_state: MTState,
+    *,
+    _checked: bool = False,
 ) -> MapRunResult | None:
     """Execute one run's pack clearing (Section 2) + rares (Section 3) in C."""
-    if not is_available():
+    if not (DLL_LOADED and (_checked or not _env_disabled())):
         return None
     out = MapRunResult()
     rc = int(_LIB.map_run_packs_and_rares_c(
@@ -2208,3 +2598,735 @@ def run_map_packs_and_rares_c(
     if rc != 0:
         return None
     return out
+
+
+# =========================================================================
+# Kernel D: Full-Suite Batch Map+Boss Native Execution (`run_map_suite_c`)
+# =========================================================================
+
+class StaticMapSuiteWorkload:
+    """Immutable pre-packed C workload arrays for a full `simulate_map_suite` run."""
+
+    __slots__ = (
+        "n_jobs",
+        "static_jobs",
+        "static_packs",
+        "unique_gl_pairs",
+        "job_meta",
+        "select_inputs",
+        "generated",
+        "device_dicts",
+        "extra_res_list",
+    )
+
+    def __init__(
+        self,
+        n_jobs: int,
+        static_jobs: Any,
+        static_packs: Any,
+        unique_gl_pairs: tuple[tuple[float, float], ...],
+        job_meta: tuple[tuple[Any, ...], ...],
+        select_inputs: tuple[tuple[float, int, float, float, float], ...],
+        generated: bool,
+        device_dicts: tuple[dict[str, Any] | None, ...],
+        extra_res_list: tuple[float, ...],
+    ) -> None:
+        self.n_jobs = n_jobs
+        self.static_jobs = static_jobs
+        self.static_packs = static_packs
+        self.unique_gl_pairs = unique_gl_pairs
+        self.job_meta = job_meta
+        self.select_inputs = select_inputs
+        self.generated = generated
+        self.device_dicts = device_dicts
+        self.extra_res_list = extra_res_list
+
+
+_STATIC_WORKLOAD_CACHE: dict[tuple[Any, ...], StaticMapSuiteWorkload] = {}
+
+
+def get_static_waystone_workload(
+    runs: int,
+    alloc: list[tuple[Any, int]],
+    base_mp: Any,
+    workload_fn: Any,
+    irradiated_life: float,
+    scenarios_id: int,
+) -> StaticMapSuiteWorkload | None:
+    """Build or retrieve cached static C arrays for `waystone_t15_juiced` with `runs` maps."""
+    if not _HAS_CTYPES:
+        return None
+    cache_key = (int(runs), scenarios_id, id(base_mp), id(workload_fn))
+    cached = _STATIC_WORKLOAD_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    bp = base_mp.boss_profile
+    jobs_raw: list[tuple[Any, Any, float]] = []
+    gl_map: dict[tuple[float, float], int] = {}
+    gl_pairs: list[tuple[float, float]] = []
+    total_packs = 0
+
+    for idx, (sc, count) in enumerate(alloc):
+        w_each = sc.weight / count
+        for repeat in range(count):
+            plan = workload_fn(idx, repeat)
+            packs = plan["packs"]
+            total_packs += len(packs)
+            for q in packs[1:]:
+                key = (q["gap"], q["lateral"])
+                if key not in gl_map:
+                    gl_map[key] = len(gl_pairs)
+                    gl_pairs.append(key)
+            jobs_raw.append((sc, plan, w_each))
+
+    if len(gl_pairs) > MAX_GL_PAIRS:
+        return None
+
+    n_jobs = len(jobs_raw)
+    static_jobs = (StaticMapJobC * n_jobs)()
+    static_packs = (SuitePackC * total_packs)() if total_packs > 0 else None
+    job_meta: list[tuple[Any, ...]] = []
+    select_inputs: list[tuple[float, int, float, float, float]] = []
+    device_dicts: list[dict[str, Any] | None] = []
+    extra_res_list: list[float] = []
+
+    pack_cursor = 0
+    for j, (sc, plan, w_each) in enumerate(jobs_raw):
+        e = plan["effects"]
+        preset = plan["preset"]
+        pcode = PRESET_CODES.get(preset, 5)
+        hp = e["life"] * e["potency"] * (irradiated_life if plan["irradiated"] else 1)
+        boss_base_hp = bp.hp * hp * (1 + 0.12 * plan["overseers"] + 0.08 * e["bossMods"])
+        packs = plan["packs"]
+        n_p = len(packs)
+        mobs_per_pack = round(base_mp.mobs_per_pack * e["pack"])
+        mob_hp = base_mp.mob_hp * hp
+        rare_hp = base_mp.rare_hp * hp
+        eff_num_packs = n_p if n_p >= 10 else 10
+        sc_mspd = float(e["speed"])
+        sc_mdmg = float(e["damage"])
+        sc_rare_hp = float(1 + 0.12 * e["rarity"])
+        sc_rec = float(e["recovery"])
+        sc_extra_res = float(e["resistance"])
+        sc_shock_p = 0.24 if e["shock"] else 0.0
+        sc_ambush_p = float(sc.ambush_p)
+        sc_ground_p = 0.22 if e["burn"] else 0.04
+        sc_range_comp = float(sc.range_compression)
+        extra = e["extra"]
+
+        sj = static_jobs[j]
+        sj.seed_idx = int(plan["seed"])
+        sj.runs = 1
+        sj.has_map_plan = 1
+        sj.has_device = 1
+        sj.eff_num_packs = int(eff_num_packs)
+        sj.mobs_per_pack = int(mobs_per_pack)
+        sj.num_rares = int(plan["rares"])
+        sj.softcore_portals = int(plan["revives"])
+        sj.pack_offset = pack_cursor
+        sj.n_packs = n_p
+        sj.preset_code = pcode
+
+        sj.mob_hp = float(mob_hp)
+        sj.rare_hp = float(rare_hp)
+        sj.pack_hit = float(base_mp.pack_hit)
+        sj.rare_burst_hit = float(base_mp.rare_burst_hit)
+        sj.distance_between_packs = float(base_mp.distance_between_packs)
+        sj.boss_timeout_seconds = float(bp.timeout_seconds)
+        sj.boss_base_hp = float(boss_base_hp)
+        sj.bp_base_phys_hit = float(bp.base_phys_hit)
+        sj.bp_base_ele_hit = float(bp.base_ele_hit)
+        sj.bp_base_chaos_hit = float(bp.base_chaos_hit)
+        sj.bp_slam_phys = float(bp.slam_phys)
+        sj.bp_slam_ele = float(bp.slam_ele)
+        sj.bp_slam_chaos = float(bp.slam_chaos)
+
+        sj.sc_range_comp = sc_range_comp
+        sj.sc_mspd = sc_mspd
+        sj.sc_mdmg = sc_mdmg
+        sj.sc_rare_hp = sc_rare_hp
+        sj.sc_rec = sc_rec
+        sj.sc_extra_res = sc_extra_res
+        sj.sc_shock_p = sc_shock_p
+        sj.sc_ambush_p = sc_ambush_p
+        sj.sc_ground_p = sc_ground_p
+
+        sj.dev_armour = float(e["armour"])
+        sj.dev_shield = float(e["shield"])
+        sj.dev_evasion = float(e["evasion"])
+        sj.dev_accuracy = float(e["accuracy"])
+        sj.dev_cooldown = float(e["cooldown"])
+        sj.dev_crit_chance = float(e["critChance"])
+        sj.dev_crit_bonus = float(e["critBonus"])
+        sj.dev_crit_defence = float(e["critDefence"])
+        sj.dev_enfeeble = 1.0 if e["enfeeble"] else 0.0
+        sj.dev_slow = 1.0 if e["slow"] else 0.0
+        sj.dev_weakness = 1.0 if e["weakness"] else 0.0
+        sj.dev_chill = float(e["chill"])
+        sj.dev_flask = float(e["flask"])
+        sj.dev_curse_loss = float(e["curseLoss"])
+        sj.dev_threshold = float(e["threshold"])
+        sj.dev_stun_threshold = float(e["stunThreshold"])
+        sj.dev_stun = float(e["stun"])
+        sj.dev_ailments = float(e["ailments"])
+        sj.dev_armour_break = float(e["armourBreak"])
+        sj.dev_bleed = float(e["bleed"])
+        sj.dev_poison = float(e["poison"])
+        sj.dev_penetration = float(e["penetration"])
+        sj.dev_max_loss = float(e["maxLoss"])
+        sj.dev_add_ele = float(extra["Fire"] + extra["Cold"] + extra["Lightning"])
+        sj.dev_add_chaos = float(extra["Chaos"])
+
+        for pi, q in enumerate(packs):
+            sp = static_packs[pack_cursor + pi]
+            sp.count = int(q["count"])
+            sp.magic = 1 if q["magic"] else 0
+            sp.gap = float(q["gap"])
+            if pi + 1 < n_p:
+                nxt = packs[pi + 1]
+                sp.has_next = 1
+                sp.next_magic = 1 if nxt["magic"] else 0
+                sp.next_count = int(nxt["count"])
+                sp.next_gl_idx = gl_map[(nxt["gap"], nxt["lateral"])]
+                sp.next_gap = float(nxt["gap"])
+            else:
+                sp.has_next = 0
+        pack_cursor += n_p
+
+        sc_id = f"{preset}-{plan['seed']}"
+        sc_label = f"T15 {preset} · {sc.route_area}"
+        tablets_tuple = tuple(t["kind"] for t in plan["tablets"])
+        affixes_tuple = tuple(r["id"] for r in plan["mods"] + plan["bonus"])
+        job_meta.append((
+            sc_id,
+            sc_label,
+            w_each,
+            preset,
+            plan["labels"],
+            tablets_tuple,
+            affixes_tuple,
+            plan["atlas"],
+            n_p,
+            int(plan["rares"]),
+            pcode,
+        ))
+        select_inputs.append((mob_hp, int(mobs_per_pack), sc_extra_res, sc_range_comp, sc_mspd))
+        device_dicts.append(e)
+        extra_res_list.append(sc_extra_res)
+
+    wl = StaticMapSuiteWorkload(
+        n_jobs=n_jobs,
+        static_jobs=static_jobs,
+        static_packs=static_packs,
+        unique_gl_pairs=tuple(gl_pairs),
+        job_meta=tuple(job_meta),
+        select_inputs=tuple(select_inputs),
+        generated=True,
+        device_dicts=tuple(device_dicts),
+        extra_res_list=tuple(extra_res_list),
+    )
+    if len(_STATIC_WORKLOAD_CACHE) >= 32:
+        _STATIC_WORKLOAD_CACHE.clear()
+    _STATIC_WORKLOAD_CACHE[cache_key] = wl
+    return wl
+
+
+def build_explicit_suite_workload(
+    alloc: list[tuple[Any, int]],
+    mp: Any,
+) -> StaticMapSuiteWorkload | None:
+    """Build C workload arrays for a non-generated explicit `MapProfile` suite (<=7 scenarios)."""
+    if not _HAS_CTYPES:
+        return None
+    bp = mp.boss_profile
+    n_jobs = len(alloc)
+    static_jobs = (StaticMapJobC * n_jobs)()
+    job_meta: list[tuple[Any, ...]] = []
+    select_inputs: list[tuple[float, int, float, float, float]] = []
+    device_dicts: list[dict[str, Any] | None] = []
+    extra_res_list: list[float] = []
+
+    for idx, (sc, count) in enumerate(alloc):
+        eff_num_packs = int(round(mp.num_packs * float(sc.pack_density_mult)))
+        if eff_num_packs < 10:
+            eff_num_packs = 10
+        sj = static_jobs[idx]
+        sj.seed_idx = idx
+        sj.runs = int(count)
+        sj.has_map_plan = 0
+        sj.has_device = 0
+        sj.eff_num_packs = eff_num_packs
+        sj.mobs_per_pack = int(mp.mobs_per_pack)
+        sj.num_rares = int(mp.num_rares)
+        sj.softcore_portals = 1
+        sj.pack_offset = 0
+        sj.n_packs = 0
+        sj.preset_code = 5
+
+        sj.mob_hp = float(mp.mob_hp)
+        sj.rare_hp = float(mp.rare_hp)
+        sj.pack_hit = float(mp.pack_hit)
+        sj.rare_burst_hit = float(mp.rare_burst_hit)
+        sj.distance_between_packs = float(mp.distance_between_packs)
+        sj.boss_timeout_seconds = float(bp.timeout_seconds)
+        sj.boss_base_hp = float(bp.hp)
+        sj.bp_base_phys_hit = float(bp.base_phys_hit)
+        sj.bp_base_ele_hit = float(bp.base_ele_hit)
+        sj.bp_base_chaos_hit = float(bp.base_chaos_hit)
+        sj.bp_slam_phys = float(bp.slam_phys)
+        sj.bp_slam_ele = float(bp.slam_ele)
+        sj.bp_slam_chaos = float(bp.slam_chaos)
+
+        sj.sc_range_comp = float(sc.range_compression)
+        sj.sc_mspd = float(sc.monster_speed_mult)
+        sj.sc_mdmg = float(sc.monster_dmg_mult)
+        sj.sc_rare_hp = float(sc.rare_hp_mult)
+        sj.sc_rec = float(sc.recovery_mult)
+        sj.sc_extra_res = float(sc.extra_ele_res)
+        sj.sc_shock_p = float(sc.shock_ground_p)
+        sj.sc_ambush_p = float(sc.ambush_p)
+        sj.sc_ground_p = float(sc.ground_hazard_p)
+
+        job_meta.append((
+            sc.id,
+            sc.label,
+            float(sc.weight),
+            None,
+            None,
+            None,
+            None,
+            None,
+            0,
+            int(mp.num_rares),
+            bool(sc.dangerous_for_hc),
+        ))
+        select_inputs.append((float(mp.mob_hp), int(mp.mobs_per_pack), float(sc.extra_ele_res), float(sc.range_compression), float(sc.monster_speed_mult)))
+        device_dicts.append(None)
+        extra_res_list.append(float(sc.extra_ele_res))
+
+    return StaticMapSuiteWorkload(
+        n_jobs=n_jobs,
+        static_jobs=static_jobs,
+        static_packs=None,
+        unique_gl_pairs=(),
+        job_meta=tuple(job_meta),
+        select_inputs=tuple(select_inputs),
+        generated=False,
+        device_dicts=tuple(device_dicts),
+        extra_res_list=tuple(extra_res_list),
+    )
+
+
+def _pack_res_inputs(rin: tuple[Any, ...] | None) -> ResInputsC:
+    r = ResInputsC()
+    if rin is None:
+        return r
+    ele, raw_total, total_1, phys_25, non_chaos, is_attack, has_cd, cd_den, bonus, one_plus_bonus = rin
+    r.ele = float(ele)
+    r.raw_total = float(raw_total)
+    r.total_1 = float(total_1)
+    r.phys_25 = float(phys_25)
+    r.non_chaos = float(non_chaos)
+    r.cd_den = float(cd_den)
+    r.bonus = float(bonus)
+    r.one_plus_bonus = float(one_plus_bonus)
+    r.is_attack = 1 if is_attack else 0
+    r.has_cd = 1 if has_cd else 0
+    return r
+
+
+def _pack_rare_bundle_template(rb: Any) -> RareBundleTemplateC | None:
+    out = RareBundleTemplateC()
+    if rb is None:
+        out.valid = 0
+        return out
+    if rb.rare_fresh and len(rb.rare_fresh[1]) > MAX_FRESH_BURNS:
+        return None
+    out.valid = 1
+    out.rare_pays_es = 1 if rb.rare_pays_es else 0
+    out.rare_crit_rolls = int(rb.rare_crits[2])
+    out.rare_crit_chance = float(rb.rare_crits[0])
+    out.rare_crit_bonus = float(rb.rare_crits[1])
+    if rb.rare_fresh:
+        out.has_rare_fresh = 1
+        out.n_rare_fresh_burns = len(rb.rare_fresh[1])
+        out.rare_fresh_hit_share = float(rb.rare_fresh[0])
+        for i, share in enumerate(rb.rare_fresh[1]):
+            out.rare_fresh_shares[i] = float(share)
+    if rb.rare_burn is not None:
+        out.has_rare_burn = 1
+        out.rare_burn_mean = float(rb.rare_burn.mean)
+        out.rare_burn_channel = float(rb.rare_burn.channel)
+
+    out.rare_drain = float(rb.rare_drain)
+    out.rare_income = float(rb.rare_income)
+    out.rare_range_buffer_base = float(rb.rare_range_buffer_base)
+    out.rare_first_hit = float(rb.rare_first_hit)
+    out.cc_rare_frac = float(rb.cc_rare_frac)
+    out.rare_dodge = float(rb.rare_dodge)
+    out.rare_pause = float(rb.rare_pause)
+    out.rare_upfront = float(rb.rare_upfront)
+    out.rare_life_drain = float(rb.rare_life_drain)
+    out.rare_es_drain = float(rb.rare_es_drain)
+    out.rare_clip_bonus = float(rb.rare_clip_bonus)
+    out.rare_use_s = float(rb.rare_use_s)
+    out.rare_ailment_seconds = float(rb.rare_ailment_seconds)
+    out.rare_life_income = float(rb.rare_life_income)
+    out.rare_es_leech = float(rb.rare_es_leech)
+    out.rare_mana_regen = float(rb.rare_mana_regen)
+    out.rare_life_leech_rate = float(rb.rare_life_leech_rate)
+    out.rare_life_on_kill = float(rb.rare_life_on_kill)
+    out.rare_es_on_kill = float(rb.rare_es_on_kill)
+    out.rare_mana_on_kill = float(rb.rare_mana_on_kill)
+
+    rl = rb.rare_leech
+    out.rare_leech_runs = 1 if rl.runs else 0
+    out.rare_leech_rate_life = float(rl.rates.get("life", 0.0))
+    out.rare_leech_left_life = float(rl.left.get("life", 0.0))
+    out.rare_leech_rate_es = float(rl.rates.get("es", 0.0))
+    out.rare_leech_left_es = float(rl.left.get("es", 0.0))
+    out.rare_leech_rate_mana = float(rl.rates.get("mana", 0.0))
+    out.rare_leech_left_mana = float(rl.left.get("mana", 0.0))
+
+    rs = rb.rare_source
+    out.rare_ll_overflow = 1 if rs.life_leech_overflow else 0
+    out.rare_has_paid_ov = 1 if rs.paid_overflow_fraction is not None else 0
+    out.rare_paid_ov = float(rs.paid_overflow_fraction or 0.0)
+    out.rare_ll_full_factor = float(rs.life_leech_full_factor)
+    return out
+
+
+def pack_map_option_template(
+    mprep: Any,
+    rbundles_by_flag: dict[bool, Any],
+    next_contact_base: list[float] | tuple[float, ...],
+    *,
+    rare_stats: Any,
+    tc_active: bool,
+    init_shrouds: int,
+    gc: dict[str, Any],
+    boss_tpl_idx: int,
+) -> MapOptionTemplateC | None:
+    """Pack a suite-invariant `sim._PreparedMapOption` into a C `MapOptionTemplateC`."""
+    pf_len = len(mprep.pack_fresh[1]) if mprep.pack_fresh else 0
+    if not can_use_native_map(p_name_low=mprep.p_name_low, pack_fresh_len=pf_len, rare_fresh_len=0, _checked=True):
+        return None
+    if len(next_contact_base) > MAX_GL_PAIRS:
+        return None
+
+    rb0 = _pack_rare_bundle_template(rbundles_by_flag.get(False))
+    rb1 = _pack_rare_bundle_template(rbundles_by_flag.get(True))
+    if rb0 is None or rb1 is None:
+        return None
+
+    eff_armour_ratio = max(1.0, float(gc.get("armourRatio", 10.0)))
+    eff_max_pdr = min(1.0, max(0.0, float(gc.get("maxPlayerPDR", 90.0)) / 100.0))
+
+    tpl = MapOptionTemplateC()
+    p = tpl.base_params
+    stats = mprep.stats
+    conv = mprep.conv
+    lf = mprep.lf
+    mf = mprep.mf
+
+    p.init_ghost_shrouds = int(init_shrouds)
+    p.has_conv = 1 if conv is not None else 0
+    p.coverage = float(mprep.coverage)
+
+    p.max_life = float(mprep.max_life)
+    p.max_es = float(mprep.max_es)
+    p.es_cap = float(mprep.es_cap)
+    p.max_mana = float(mprep.max_mana)
+    p.mom_frac = float(mprep.mom_frac)
+    p.chaos_es_mult = float(mprep.chaos_es_mult)
+    p.stats_evasion = float(stats.evasion)
+    p.stats_armour = float(stats.armour)
+    p.stats_speed = float(stats.speed)
+    p.stats_hits_per_use = float(mprep.stats_hits_per_use)
+    p.stats_mana_cost = float(stats.mana_cost)
+    p.stats_clip_bonus = float(stats.clip_bonus)
+    p.stats_ailment_seconds = float(stats.ailment_seconds)
+    p.stats_es_sacrifice_pct_on_cast = float(stats.es_sacrifice_pct_on_cast)
+    p.stats_es_sacrifice_more = float(stats.es_sacrifice_more)
+    p.stats_life_leech_rate = float(mprep.stats_life_leech_pos)
+    p.stats_life_on_hit_rate = float(mprep.stats_life_on_hit_pos)
+    p.stats_mana_leech_rate = float(mprep.stats_mana_leech_pos)
+
+    p.phys_damage = make_mitigation_curve(
+        mprep.phys_mh, mprep.pool, stats.armour, is_phys=True, armour_ratio=eff_armour_ratio, max_pdr=eff_max_pdr,
+    )
+    p.ele_damage = make_mitigation_curve(
+        mprep.ele_mh, mprep.pool, stats.armour, is_ele=True,
+        armour_applies_to_ele_pct=mprep.armour_ele_pct, ele_res=mprep.min_ele_res,
+        armour_ratio=eff_armour_ratio, max_pdr=eff_max_pdr,
+    )
+    p.chaos_damage = make_mitigation_curve(
+        mprep.chaos_mh, mprep.chaos_pool, 0.0, armour_ratio=eff_armour_ratio, max_pdr=eff_max_pdr,
+    )
+
+    p.calm_evade, p.calm_deflect, p.calm_taken = mprep.base_rh_calm
+    p.hit_evade, p.hit_deflect, p.hit_taken = mprep.base_rh_hit
+    p.block_p = float(mprep.block_p)
+    p.spell_block_p = float(mprep.spell_block_p)
+    p.dmg_taken_on_block = float(mprep.dmg_taken_on_block)
+    p.deflect_mult = float(mprep.deflect_mult)
+    p.ele_res_mult = float(mprep.ele_res_mult)
+    p.chaos_res_mult = float(mprep.chaos_res_mult)
+
+    p.first_hit_s = float(mprep.first_hit_s)
+    p.neutralize_rate = float(mprep.neutralize_rate)
+    p.use_setup_s = float(mprep.use_setup_s)
+    p.pack_use_s = float(mprep.pack_use_s)
+    p.pack_runs = 1 if mprep.pack_runs else 0
+    p.pack_crit_chance = float(mprep.pack_crits[0])
+    p.pack_crit_bonus = float(mprep.pack_crits[1])
+    p.pack_crit_rolls = int(mprep.pack_crits[2])
+
+    if mprep.pack_fresh:
+        p.has_pack_fresh = 1
+        p.n_pack_fresh_burns = len(mprep.pack_fresh[1])
+        p.pack_fresh_hit_share = float(mprep.pack_fresh[0])
+        for i, share in enumerate(mprep.pack_fresh[1]):
+            tpl.pack_fresh_shares[i] = float(share)
+
+    if mprep.pack_burn is not None:
+        p.has_pack_burn = 1
+        p.pack_burn_mean = float(mprep.pack_burn.mean)
+        p.pack_burn_channel = float(mprep.pack_burn.channel)
+
+    p.mana_drain_ps_map = float(mprep.mana_drain_ps_map)
+    p.pack_upfront = float(mprep.pack_upfront)
+    p.pack_life_drain = float(mprep.pack_life_drain)
+    p.pack_sacrifice = float(mprep.pack_sacrifice)
+    p.pack_es_drain = float(mprep.pack_es_drain)
+    p.pack_pays_es = 1 if mprep.pack_pays_es else 0
+    p.uses_mana = 1 if mprep.uses_mana else 0
+
+    p.mana_regen = float(mprep.mana_regen)
+    p.mana_kill = float(mprep.mana_kill)
+    p.pack_mana_income = float(mprep.pack_mana_income)
+    p.passive_life_regen = float(mprep.passive_life_regen)
+    p.life_kill = float(mprep.life_kill)
+    p.es_regen = float(mprep.es_regen)
+    p.es_leech = float(mprep.es_leech)
+    p.es_kill = float(mprep.es_kill)
+    p.es_delay_cfg = float(mprep.es_delay_cfg)
+    p.es_recharge_map_ps = float(mprep.es_recharge_map_ps)
+    p.life_recharge_map_ps = float(mprep.life_recharge_map_ps)
+    p.remnants_ps = float(mprep.remnants_ps)
+
+    pl = mprep.pack_leech
+    p.pack_leech_runs = 1 if pl.runs else 0
+    p.pack_leech_hit = float(pl.hit)
+    p.pack_leech_rate_life = float(pl.rates.get("life", 0.0))
+    p.pack_leech_left_life = float(pl.left.get("life", 0.0))
+    p.pack_leech_rate_es = float(pl.rates.get("es", 0.0))
+    p.pack_leech_left_es = float(pl.left.get("es", 0.0))
+    p.pack_leech_rate_mana = float(pl.rates.get("mana", 0.0))
+    p.pack_leech_left_mana = float(pl.left.get("mana", 0.0))
+
+    p.lf_capacity = float(lf.capacity)
+    p.lf_cost = float(lf.cost)
+    p.lf_duration = float(lf.duration)
+    p.lf_gain = float(lf.gain)
+    p.lf_instant = float(lf.instant)
+    p.lf_regen = float(lf.regen)
+    p.lf_lasts = 1 if lf.lasts else 0
+    p.life_flask_total = float(mprep.life_flask_total)
+
+    p.mf_capacity = float(mf.capacity)
+    p.mf_cost = float(mf.cost)
+    p.mf_duration = float(mf.duration)
+    p.mf_gain = float(mf.gain)
+    p.mf_instant = float(mf.instant)
+    p.mf_regen = float(mf.regen)
+    p.mf_lasts = 1 if mf.lasts else 0
+    p.mana_flask_total = float(mprep.mana_flask_total)
+
+    p.pack_ll_overflow = 1 if stats.life_leech_overflow else 0
+    p.pack_has_paid_ov = 1 if stats.paid_overflow_fraction is not None else 0
+    p.pack_paid_ov = float(stats.paid_overflow_fraction or 0.0)
+    p.pack_ll_full_factor = float(stats.life_leech_full_factor)
+
+    if conv is not None:
+        p.conv_mana_cost = float(conv.mana_cost)
+        p.conv_cast_rate = float(conv.cast_rate)
+        p.conv_duration = float(conv.duration)
+        p.conv_cooldown = float(conv.cooldown)
+
+    if mprep.has_stagger:
+        p.has_stagger = 1
+        p.stagger_is_dot = 1 if mprep.stagger_is_dot else 0
+        p.prevented_ratio = float(mprep.prevented_ratio)
+        p.stagger_seconds = float(mprep.stagger_seconds)
+
+    p.life_only = 1 if mprep.life_only else 0
+    p.chaos_immune = 1 if mprep.chaos_immune else 0
+    p.normal_chaos_es = 1 if mprep.normal_chaos_es else 0
+    p.eternal_life = 1 if mprep.eternal_life else 0
+    p.no_life_flask_recovery = 1 if mprep.stats_no_life_flask else 0
+    p.has_ghost_dance = 1 if mprep.has_ghost_dance else 0
+    p.has_time_of_need = 1 if mprep.has_time_of_need else 0
+
+    tpl.engage_dist_mult = float(mprep.engage_dist_mult)
+    tpl.base_move_mps = float(mprep.base_move_mps)
+    tpl.base_evade_p = float(mprep.base_evade_p)
+    tpl.deflect_p = float(mprep.deflect_p)
+    tpl.evade_cap = float(mprep.evade_cap)
+    tpl.evasion_after_share = float(mprep.evasion_after_share)
+    tpl.deflect_after_val = float(mprep.deflect_after_val)
+    tpl.dmg_taken_after_hit = float(mprep.dmg_taken_after_hit)
+    tpl.min_ele_res = float(mprep.min_ele_res)
+    tpl.base_eff_dps = float(mprep.base_eff_dps)
+    tpl.base_pack_curse_factor = float(mprep.base_pack_curse_factor)
+    tpl.base_map_curse_up = float(mprep.base_map_curse_up)
+    tpl.base_pack_min_clear_s = float(mprep.base_pack_min_clear_s)
+    if mprep.needs_cooldown_check:
+        spd = float(stats.speed)
+        tpl.cooldown_interval = 1.0 / (spd if spd > 0.08 else 0.08)
+        tpl.cooldown_floor_mult = 0.72 if spd < 0.35 else 0.50
+    tpl.base_cc_pack_frac = float(mprep.base_cc_pack_frac)
+    tpl.range_buffer_base = float(mprep.range_buffer_base)
+    tpl.sk_up_times_rot = float(mprep.sk_up_times_rot)
+
+    if rare_stats is not None:
+        tpl.has_rare_stats = 1
+        tpl.rare_eff_dps = float(rare_stats.effective_dps)
+        if mprep.single_rare_fallback is not None:
+            tpl.has_single_rare_fallback = 1
+            tpl.single_rare_eff_dps = float(mprep.single_rare_fallback.effective_dps)
+
+    for i, val in enumerate(next_contact_base):
+        tpl.next_contact_base[i] = float(val)
+
+    tpl.res_in_stats = _pack_res_inputs(mprep.res_in_stats)
+    tpl.res_in_boss = _pack_res_inputs(mprep.res_in_boss)
+    tpl.res_in_rare = _pack_res_inputs(mprep.res_in_rare)
+    tpl.res_in_single = _pack_res_inputs(mprep.res_in_single)
+    tpl.rare_bundles[0] = rb0
+    tpl.rare_bundles[1] = rb1
+
+    tpl.tc_active = 1 if tc_active else 0
+    tpl.has_enfeeble_buff = 1 if mprep.has_enfeeble_buff else 0
+    tpl.has_off_curse_map = 1 if mprep.has_off_curse_map else 0
+    tpl.needs_cooldown_check = 1 if mprep.needs_cooldown_check else 0
+    tpl.boss_tpl_idx = int(boss_tpl_idx)
+    return tpl
+
+
+def pack_boss_suite_template(
+    bprep: Any,
+    bp_base: Any,
+    *,
+    boss_acc: float,
+    gc: dict[str, Any],
+    opening_shrouds_default: int,
+    clips: Any = None,
+) -> BossSuiteTemplateC | None:
+    """Pack a suite-invariant map boss `_PreparedBossSetup` into a C `BossSuiteTemplateC`."""
+    if bp_base.script:
+        return None
+    nat = prepare_boss_from_prepared(
+        bprep,
+        bp_base,
+        None,
+        float(bp_base.hp),
+        rec_m=1.0,
+        dmg_m=1.0,
+        mspd_m=1.0,
+        boss_acc=boss_acc,
+        gc=gc,
+        opening_shrouds_default=opening_shrouds_default,
+        clips=clips,
+        _checked=True,
+    )
+    if nat is None:
+        return None
+    tpl = BossSuiteTemplateC()
+    tpl.base_params = nat.params
+    tpl.max_life_overleech = float(nat.max_life_overleech)
+    tpl.base_boss_interval_mult = float(nat.base_boss_interval_mult)
+    tpl.base_enfeeble_dmg_mult = float(nat.base_enfeeble_dmg_mult)
+    tpl.bp_hit_interval = float(bp_base.hit_interval)
+    tpl.bp_slam_interval = float(bp_base.slam_interval)
+    tpl.bp_arena_dot_dps = float(bp_base.arena_dot_dps)
+    tpl.arena_dot_res_mult = float(nat.arena_dot_res_mult)
+    tpl.es_recharge_base = float(nat.es_recharge_base)
+    tpl.life_recharge_base = float(nat.life_recharge_base)
+    tpl.life_flask_base = float(nat.life_flask_base)
+    tpl.life_regen_pos = float(nat.life_regen_pos)
+    tpl.es_regen_val = float(nat.es_regen_val)
+    tpl.es_leech_val = float(nat.es_leech_val)
+    tpl.life_gain_base = float(nat.life_gain_base)
+    tpl.life_leech_val = float(nat.life_leech_val)
+    if bp_base.phase_thresholds:
+        tpl.has_phase_thresholds = 1
+        tpl.phases = len(bp_base.phase_thresholds)
+        for i, frac in enumerate(bp_base.phase_thresholds):
+            tpl.phase_fracs[i] = float(frac)
+    else:
+        tpl.has_phase_thresholds = 0
+        tpl.phases = int(bp_base.phases)
+    return tpl
+
+
+def run_map_suite_c(
+    options: list[MapOptionTemplateC],
+    boss_templates: list[BossSuiteTemplateC],
+    workload: StaticMapSuiteWorkload,
+    opt_indices: list[int] | None,
+    *,
+    base_seed: int,
+    is_softcore: bool,
+    stop_on_death: bool,
+    required_preset_mask: int,
+    _checked: bool = False,
+) -> tuple[Any, int] | None:
+    """Execute an entire `simulate_map_suite` (all packs, rares, AND map bosses) in a single C call."""
+    if not (DLL_LOADED and (_checked or not _env_disabled())):
+        return None
+    n_options = len(options)
+    n_boss = len(boss_templates)
+    n_jobs = workload.n_jobs
+    if n_options <= 0 or n_boss <= 0 or n_jobs <= 0:
+        return None
+
+    opts_arr = (MapOptionTemplateC * n_options)(*options)
+    boss_arr = (BossSuiteTemplateC * n_boss)(*boss_templates)
+    opt_idx_arr = (c_int32 * n_jobs)(*opt_indices) if opt_indices is not None else None
+    out_jobs = (MapJobOutC * n_jobs)()
+    n_completed = c_int32(0)
+
+    rc = int(_LIB.run_map_suite_c(
+        opts_arr,
+        c_int32(n_options),
+        boss_arr,
+        c_int32(n_boss),
+        workload.static_jobs,
+        workload.static_packs,
+        c_int32(n_jobs),
+        opt_idx_arr,
+        c_int64(base_seed),
+        c_int32(1 if is_softcore else 0),
+        c_int32(1 if stop_on_death else 0),
+        c_uint32(required_preset_mask),
+        out_jobs,
+        byref(n_completed),
+    ))
+    if rc != 0:
+        return None
+    n_done = int(n_completed.value)
+    if _UNPACK_JOB_OUT.size == sizeof(MapJobOutC):
+        buf = memoryview(out_jobs).cast("B")[: n_done * _UNPACK_JOB_OUT.size]
+        return tuple(_UNPACK_JOB_OUT.iter_unpack(buf)), n_done
+    return tuple(
+        (
+            jo.completed_runs, jo.completions, jo.survivals, jo.mana_starved,
+            jo.fail_pack, jo.fail_ground, jo.fail_rare, jo.fail_boss_death,
+            jo.fail_boss_timeout, 0,
+            jo.total_time, jo.total_pack_time, jo.total_travel_time,
+            jo.total_boss_time, jo.total_raw_elapsed,
+        )
+        for jo in (out_jobs[i] for i in range(n_done))
+    ), n_done

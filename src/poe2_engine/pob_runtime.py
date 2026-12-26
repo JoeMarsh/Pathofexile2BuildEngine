@@ -1062,26 +1062,37 @@ class EvaluationResult:
         )
 
 
+_LUAJIT_LIB_CACHE: dict[tuple[str, str], Path] = {}
+
+
 def find_luajit_library(pob_runtime: Path = POB_RUNTIME) -> Path:
     """Locate the LuaJIT 2.1 shared library for the current platform.
 
     Windows uses PoB2's bundled ``lua51.dll``. Elsewhere that DLL can't be loaded, so the
     system LuaJIT (``libluajit-5.1.so`` / ``.dylib``) is used; override with ``POE2_LUAJIT``.
     """
-    override = os.environ.get("POE2_LUAJIT")
+    override = os.environ.get("POE2_LUAJIT") or ""
+    cache_key = (override, str(pob_runtime))
+    cached = _LUAJIT_LIB_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     if override:
-        path = Path(override)
+        path = Path(override).resolve()
         if not path.exists():
             raise PoBRuntimeError(f"POE2_LUAJIT points to a missing file: {path}")
+        _LUAJIT_LIB_CACHE[cache_key] = path
         return path
     if sys.platform == "win32":
-        path = pob_runtime / "lua51.dll"
+        path = (pob_runtime / "lua51.dll").resolve()
         if not path.exists():
             raise PoBRuntimeError(f"PoB2 runtime lua51.dll not found: {path}")
+        _LUAJIT_LIB_CACHE[cache_key] = path
         return path
     found = ctypes.util.find_library("luajit-5.1")
     if found:
-        return Path(found)
+        res = Path(found)
+        _LUAJIT_LIB_CACHE[cache_key] = res
+        return res
     for cand in (
         "/usr/lib/libluajit-5.1.so.2",
         "/usr/lib/x86_64-linux-gnu/libluajit-5.1.so.2",
@@ -1091,13 +1102,31 @@ def find_luajit_library(pob_runtime: Path = POB_RUNTIME) -> Path:
         "/opt/homebrew/lib/libluajit-5.1.dylib",
         "/usr/local/lib/libluajit-5.1.dylib",
     ):
-        if Path(cand).exists():
-            return Path(cand)
+        cand_path = Path(cand)
+        if cand_path.exists():
+            _LUAJIT_LIB_CACHE[cache_key] = cand_path
+            return cand_path
     raise PoBRuntimeError(
         "LuaJIT 2.1 shared library not found. Install it "
         "(Arch: pacman -S luajit, Debian/Ubuntu: apt install libluajit-5.1-2, macOS: brew install luajit) "
         "or set POE2_LUAJIT to the library path."
     )
+
+
+def _normalize_witness_indices(
+    witness_group_indices: list[int] | tuple[int, ...] | None,
+) -> list[int]:
+    """Normalize 1-based socket group indices into a deduplicated ordered list of positive ints."""
+    if not witness_group_indices:
+        return []
+    out: list[int] = []
+    seen: set[int] = set()
+    for raw_idx in witness_group_indices:
+        idx = int(raw_idx)
+        if idx >= 1 and idx not in seen:
+            seen.add(idx)
+            out.append(idx)
+    return out
 
 
 LUA_GLOBALSINDEX = -10002
@@ -1135,14 +1164,15 @@ class PoBWorker:
         pob_runtime: Path = POB_RUNTIME,
         bridge_path: Path = LUA_BRIDGE_PATH,
     ) -> None:
-        self.pob_src = pob_src
-        self.pob_runtime = pob_runtime
-        self.bridge_path = bridge_path
+        self.pob_src = Path(pob_src).resolve()
+        self.pob_runtime = Path(pob_runtime).resolve()
+        self.bridge_path = Path(bridge_path).resolve()
         self._dll: ctypes.CDLL | None = None
         self._L: int | None = None
         self._use_wasm: bool = _WASM_BRIDGE is not None
         self._strikes_open = ""
         self._curse_share = 1.0
+        self._has_export_xml_fast: bool | None = None
         self._boot()
 
     def _boot(self) -> None:
@@ -1278,8 +1308,19 @@ class PoBWorker:
             raise PoBRuntimeError(f"Data extraction failed: {res.get('error')}")
         return res
 
-    def evaluate_spec(self, spec: dict[str, Any]) -> EvaluationResult:
-        raw = self._call_json("ENGINE_EVAL_SPEC", json.dumps(spec))
+    def evaluate_spec(
+        self,
+        spec: dict[str, Any],
+        *,
+        witness_group_indices: list[int] | tuple[int, ...] | None = None,
+    ) -> EvaluationResult:
+        witness_indices = _normalize_witness_indices(witness_group_indices)
+        payload = spec
+        if witness_indices:
+            payload = dict(spec)
+            payload["includeGroupWitness"] = True
+            payload["witnessGroupIndices"] = witness_indices
+        raw = self._call_json("ENGINE_EVAL_SPEC", json.dumps(payload))
         return EvaluationResult.from_raw(raw)
 
     def evaluate_tree_fast(
@@ -1293,6 +1334,7 @@ class PoBWorker:
         include_exports: bool = False,
         export_name: str | None = None,
         include_group_witness: bool = False,
+        witness_group_indices: list[int] | tuple[int, ...] | None = None,
     ) -> EvaluationResult:
         payload: dict[str, Any] = {
             "classId": class_id,
@@ -1304,8 +1346,11 @@ class PoBWorker:
             payload["weaponSets"] = weapon_sets
         if active_weapon_set is not None:
             payload["activeWeaponSet"] = active_weapon_set
-        if include_group_witness:
+        witness_indices = _normalize_witness_indices(witness_group_indices)
+        if include_group_witness or witness_indices:
             payload["includeGroupWitness"] = True
+            if witness_indices:
+                payload["witnessGroupIndices"] = witness_indices
         if include_exports:
             payload["includeExports"] = True
             if export_name:
@@ -1320,6 +1365,7 @@ class PoBWorker:
         config: dict[str, Any] | None = None,
         include_group_witness: bool = False,
         include_exports: bool = False,
+        witness_group_indices: list[int] | tuple[int, ...] | None = None,
     ) -> EvaluationResult:
         """Fast skill/support/spirit swap on the already-loaded PoB2 build (skips item & tree re-parsing!)."""
         payload: dict[str, Any] = {
@@ -1328,12 +1374,48 @@ class PoBWorker:
         }
         if config is not None:
             payload["config"] = config
-        if include_group_witness:
+        witness_indices = _normalize_witness_indices(witness_group_indices)
+        if include_group_witness or witness_indices:
             payload["includeGroupWitness"] = True
+            if witness_indices:
+                payload["witnessGroupIndices"] = witness_indices
         if include_exports:
             payload["includeExports"] = True
         raw = self._call_json("ENGINE_EVAL_SKILLS_FAST", json.dumps(payload))
         return EvaluationResult.from_raw(raw)
+
+    def export_xml_fast(
+        self,
+        *,
+        export_name: str | None = None,
+        include_poe2_json: bool = False,
+    ) -> tuple[str, str]:
+        """Serialize XML (and optionally PoE2 JSON) directly from the loaded build without re-running BuildOutput.
+
+        Returns ``(pob_xml, poe2_build_json)`` or ``("", "")`` when the bridge does not expose
+        ``ENGINE_EXPORT_XML`` so callers can fall back seamlessly.
+        """
+        if self._has_export_xml_fast is False:
+            return "", ""
+        payload: dict[str, Any] = {
+            "includePoe2BuildJson": bool(include_poe2_json),
+            "includePoe2Json": bool(include_poe2_json),
+        }
+        if export_name:
+            payload["exportName"] = str(export_name)
+        try:
+            res = self._call_json("ENGINE_EXPORT_XML", json.dumps(payload))
+        except PoBRuntimeError as exc:
+            msg = str(exc).lower()
+            if "nil" in msg or "not a function" in msg or "undefined" in msg:
+                self._has_export_xml_fast = False
+            return "", ""
+        if not isinstance(res, dict) or not res.get("ok"):
+            return "", ""
+        self._has_export_xml_fast = True
+        pob_xml = str(res.get("pobXml") or res.get("xml") or "")
+        poe2_json = str(res.get("poe2BuildJson") or "")
+        return pob_xml, poe2_json
 
     def evaluate_group_gems_fast(
         self,

@@ -8,6 +8,7 @@ from typing import Any
 
 from . import mark_search, trainer
 from .config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+from .pob_runtime import EvaluationResult
 from .rotation_payments import scored_evaluation
 from .scoring import joint_fitness, score_evaluation
 from .rare_affix_optimizer import repair_saved_rares
@@ -116,12 +117,14 @@ def _set_two_clear(worker, spec):
                     or not other["gems"][0].get("enabled", True)
                     or other.get("set2") is False or other.get("weaponSet") == 1):
                 continue
-            swap = worker.evaluate_spec(dict(spec, activeWeaponSet=2, mainSocketGroup=idx + 1))
+            swap = worker.evaluate_spec(
+                dict(spec, activeWeaponSet=2, mainSocketGroup=idx + 1, includeGroupWitness=False, includeExports=False)
+            )
             if swap.ok and swap.active_weapon_set == 2:
                 _check_eval(swap)
                 return None
     else:
-        swap = worker.evaluate_spec(dict(spec, activeWeaponSet=2))
+        swap = worker.evaluate_spec(dict(spec, activeWeaponSet=2, includeExports=False))
         _check_eval(swap)
         if swap.active_weapon_set == 2:
             return swap
@@ -297,6 +300,13 @@ def restore_priced_build(worker, gd, economy, a, keep_jewel=False):
         spec = trial
         if _matches_witness(trial_witness, spec):
             ev = trial_witness["evaluation"]
+        elif (
+            int(spec.get("mainSocketGroup") or 1) == 1
+            and isinstance(measured[0], EvaluationResult)
+            and measured[0].ok
+            and measured[0].group_witnesses
+        ):
+            ev = measured[0]
         else:
             ev = worker.evaluate_spec(spec)
         _check_eval(ev)
@@ -315,8 +325,8 @@ def _priced_encounter(worker, gd, a, b):
     ws2 = None
     if (a.one_button or "minion" in b.gem.tags) and a.weapon_set2_nodes:
         ws2 = _set_two_clear(worker, spec)
-        ev = worker.evaluate_spec(spec)
-        _check_eval(ev)
+        reloaded = worker.evaluate_spec(dict(spec, includeGroupWitness=False, includeExports=False))
+        _check_eval(reloaded)
     scored, share = scored_evaluation(ev, b.report, mult)
     b.score = score_evaluation(scored, b.tier, b.gem, a.estimated_divines, combo_rotation_mult=share, playstyle=a.playstyle)
     tree = TreeSolution(a.main_nodes, a.ascendancy_nodes, a.attribute_choices, ev, b.score,
@@ -401,7 +411,9 @@ def reprice_entry(worker, gd, economy, raw, *, seed, boss_runs, map_runs, paired
     result.qualification = None
     if qualify:
         from .finalist_qualification import assess
-        with_file = worker.evaluate_spec({**encounter.published(spec), "includeExports": True})  # the assessed build's file
+        with_file = worker.evaluate_spec(
+            {**encounter.published(spec), "includeExports": True, "includeGroupWitness": False}
+        )  # the assessed build's file
         _check_eval(with_file)
         result.qualification = assess(encounter, with_file, role=a.playstyle, stage=qualification_stage, inputs=inputs,
                                       cache=qualification_cache, selection_seeds={"replay": seed}, worker=worker)

@@ -1011,6 +1011,7 @@ def verify_build_spec(
             hard_violations=[f"pob_witness_eval_failed:{ev.error or 'unknown'}"],
             witnessed_config=witnessed_cfg,
         )
+    loaded_matches_work_spec = True
 
     # Charges, movement and the selected part can change the action rate
     # relative to the neutral pass. Export a snapshot for the final cadence.
@@ -1035,6 +1036,7 @@ def verify_build_spec(
         ev = _eval_work(work_spec, include_exports=False)
         if not ev.ok:
             return VerificationReport(valid=False, hard_violations=["pob_rage_snapshot_failed"])
+        loaded_matches_work_spec = True
 
     # The neutral pass knows no charges, exposure or other conditions. A build whose own hits Shock for long enough only
     # with those has earned the Shock as well, unless the skill would then deal its damage with another part.
@@ -1046,9 +1048,11 @@ def verify_build_spec(
         shocked = _eval_work(work_spec, include_exports=False)
         if shocked.ok and main_grp["gems"][0].get("statSet") == part:
             ev = shocked
+            loaded_matches_work_spec = True
         else:
             witnessed_cfg.pop("conditionEnemyShocked")
             _sync_conditional_stat_set(main_grp, witnessed_cfg, util_groups)
+            loaded_matches_work_spec = False
 
     # Recompute duty cycle against final witnessed Frozen/Unfrozen DPS
     cycle = paid_detonation(ev.stats, *detonation) if detonation else None
@@ -1063,13 +1067,29 @@ def verify_build_spec(
         paid, note = paid_ground_stats(game_data, main_gem, ev, ev, blast, copies=not one_button)
         if note:
             ev, cycle, cycle_note = blast, paid, note
+            loaded_matches_work_spec = True
         else:
             main_grp["gems"][0]["statSet"] = parts[0]
+            loaded_matches_work_spec = False
     if inspect_roundtrip_xml:
-        ev_xml = _eval_work(work_spec, include_exports=True, include_group_witness=False)
-        if ev_xml.ok and ev_xml.pob_xml:
+        fast_xml = ""
+        fast_json = ""
+        if loaded_matches_work_spec and callable(getattr(worker, "export_xml_fast", None)):
+            try:
+                fast_res = worker.export_xml_fast(include_poe2_json=False)
+                if isinstance(fast_res, tuple) and len(fast_res) == 2 and isinstance(fast_res[0], str):
+                    fast_xml = fast_res[0]
+                    fast_json = fast_res[1] if isinstance(fast_res[1], str) else ""
+            except Exception:
+                fast_xml, fast_json = "", ""
+        if fast_xml:
             from dataclasses import replace as _dc_replace
-            ev = _dc_replace(ev, pob_xml=ev_xml.pob_xml, poe2_build_json=ev_xml.poe2_build_json)
+            ev = _dc_replace(ev, pob_xml=fast_xml, poe2_build_json=(fast_json or ev.poe2_build_json))
+        else:
+            ev_xml = _eval_work(work_spec, include_exports=True, include_group_witness=False)
+            if ev_xml.ok and ev_xml.pob_xml:
+                from dataclasses import replace as _dc_replace
+                ev = _dc_replace(ev, pob_xml=ev_xml.pob_xml, poe2_build_json=ev_xml.poe2_build_json)
     # The cycle already includes one release per cloud. Avoid also charging
     # the generic four-second partner refresh.
     groups = [w for w in ev.group_witnesses if not detonation or w.index != detonation[0].index]

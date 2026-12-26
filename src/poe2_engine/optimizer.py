@@ -3181,6 +3181,57 @@ def has_free_skill_slot(spec: dict[str, Any] | None) -> bool:
     return used < 9 + sum("unset ring" in str(i.get("raw", "")).lower() for i in (spec or {}).get("items") or ())
 
 
+_SPEC_NODE_FLAG_INDEX: dict[int, tuple[int, frozenset[int], frozenset[int], frozenset[int]]] = {}
+
+
+def _spec_node_flags(
+    game_data: GameData | None,
+    nodes: list[int] | tuple[int, ...] | set[int] | None,
+) -> tuple[bool, bool, bool]:
+    """Return `(has_infernal_flame, has_blood_magic, has_chaos_inoculation)` for allocated `nodes`."""
+    if game_data is None or not nodes:
+        return False, False, False
+    nodes_map = getattr(game_data, "nodes", None)
+    if not isinstance(nodes_map, dict) or not nodes_map:
+        return False, False, False
+    if isinstance(game_data, GameData):
+        key = id(nodes_map)
+        entry = _SPEC_NODE_FLAG_INDEX.get(key)
+        if entry is None or entry[0] != len(nodes_map):
+            if len(_SPEC_NODE_FLAG_INDEX) >= 8:
+                _SPEC_NODE_FLAG_INDEX.clear()
+            inf_ids: set[int] = set()
+            bm_ids: set[int] = set()
+            ci_ids: set[int] = set()
+            for raw_nid, nd in nodes_map.items():
+                if not isinstance(nd, dict):
+                    continue
+                nid = int(raw_nid)
+                name_low = str(nd.get("name", "")).strip().lower()
+                if name_low == "blood magic":
+                    bm_ids.add(nid)
+                elif name_low == "chaos inoculation":
+                    ci_ids.add(nid)
+                st_low = " ".join(str(s) for s in (nd.get("stats") or ())).lower()
+                if "infernal flame" in st_low or "replaces maximum mana" in st_low:
+                    inf_ids.add(nid)
+            entry = (len(nodes_map), frozenset(inf_ids), frozenset(bm_ids), frozenset(ci_ids))
+            _SPEC_NODE_FLAG_INDEX[key] = entry
+        _, inf_set, bm_set, ci_set = entry
+        alloc_set = {int(n) for n in nodes}
+        return (
+            not alloc_set.isdisjoint(inf_set),
+            not alloc_set.isdisjoint(bm_set),
+            not alloc_set.isdisjoint(ci_set),
+        )
+    from poe2_engine.data_extractor import has_pyromantic_pact
+
+    has_inf = has_pyromantic_pact(game_data, nodes)
+    has_bm = any(str(nodes_map.get(int(nid), {}).get("name", "")).strip().lower() == "blood magic" for nid in nodes)
+    has_ci = any(str(nodes_map.get(int(nid), {}).get("name", "")).strip().lower() == "chaos inoculation" for nid in nodes)
+    return has_inf, has_bm, has_ci
+
+
 def _build_spec_dict(
     cls: ClassInfo,
     asc: AscendancyInfo,
@@ -3405,26 +3456,16 @@ def _build_spec_dict(
         skills = [main_grp_dict]
     if one_button and skills:
         skills[0]["oneButton"] = True
-    from poe2_engine.data_extractor import has_pyromantic_pact
     from poe2_engine.granted_synergies import granted_support_sockets, is_item_main_skill, item_skill_grant
 
     has_brutality = any("brutality" in s.name.lower() for s in supports)
-    has_infernal_flame_spec = has_pyromantic_pact(game_data, nodes)
+    has_infernal_flame_spec, has_bm_node, has_ci_spec = _spec_node_flags(game_data, nodes)
     has_bm_spec = bool(
-        (
-            game_data is not None
-            and nodes
-            and any(str(game_data.nodes.get(int(nid), {}).get("name", "")).strip().lower() == "blood magic" for nid in nodes)
-        )
+        has_bm_node
         or any(
             ("spend life instead of mana" in str(it.get("raw", "")).lower() or "you have no mana" in str(it.get("raw", "")).lower())
             for it in (getattr(gear, "items", None) or ())
         )
-    )
-    has_ci_spec = bool(
-        game_data is not None
-        and nodes
-        and any(str(game_data.nodes.get(int(nid), {}).get("name", "")).strip().lower() == "chaos inoculation" for nid in nodes)
     )
     if is_item_main_skill(main_gem):
         # The item sets the level and the sockets, and Preview replaces quality with 0. Without the item there is no skill.
@@ -6303,18 +6344,43 @@ def _partner_support_budget(game_data, base_spec, economy, limit, gear_cost):
     return occupied, remaining
 
 
+def _partner_witness_index(skills: list[dict[str, Any]], partner_name_low: str) -> int | None:
+    """Return the 1-based PoB2 socketGroupList index for `partner_name_low` (matching applySkillGroups)."""
+    pos = 0
+    for sgrp in skills:
+        gems = sgrp.get("gems") or ()
+        if not gems:
+            continue
+        pos += 1
+        if str(gems[0].get("name", "") or "").lower() == partner_name_low:
+            return pos
+    return None
+
+
 def _primer_evaluator(worker):
     """Reuse only the immediately preceding load in an uninterrupted primer scan.
 
     No result cache. Equipment, allocation, configuration or group identity
     changes force a full load. The worker must not be shared with other probes.
     """
+    import inspect as _inspect
+
     previous = None
+    fast = getattr(worker, "evaluate_skills_fast", None)
+    fast_accepts_witness_indices = False
+    if callable(fast):
+        try:
+            _sig_params = _inspect.signature(fast).parameters
+            fast_accepts_witness_indices = (
+                "witness_group_indices" in _sig_params
+                or any(p.kind is _inspect.Parameter.VAR_KEYWORD for p in _sig_params.values())
+            )
+        except (TypeError, ValueError):
+            fast_accepts_witness_indices = False
 
     def evaluate(spec):
         nonlocal previous
         groups = spec["skills"]
-        fast = getattr(worker, "evaluate_skills_fast", None)
         if not fast or spec.get("includeExports") or any(
                 g.get("grantNode") or g.get("grantSlot") for g in groups):
             previous = None
@@ -6324,7 +6390,15 @@ def _primer_evaluator(worker):
         key = json.dumps(static)
         if key == previous:
             previous = None
-            ev = fast(groups, spec["mainSocketGroup"], spec["config"], include_group_witness=True)
+            w_indices = spec.get("witnessGroupIndices")
+            if w_indices and fast_accepts_witness_indices:
+                ev = fast(
+                    groups, spec["mainSocketGroup"], spec["config"],
+                    include_group_witness=True,
+                    witness_group_indices=w_indices,
+                )
+            else:
+                ev = fast(groups, spec["mainSocketGroup"], spec["config"], include_group_witness=True)
             if ev.ok and ev.group_witnesses:
                 previous = key
                 return ev
@@ -6664,10 +6738,20 @@ def optimize_partner_supports(
                 utility_groups=u_t, game_data=game_data, main_count=main_count,
             )
             sp_t["includeGroupWitness"] = True
+            partner_w_idx = _partner_witness_index(sp_t["skills"], partner_gem.name.lower())
+            if partner_w_idx is not None:
+                sp_t["witnessGroupIndices"] = [partner_w_idx]
             ev_t = evaluate_primer(sp_t)
             if not ev_t.ok:
                 return ev_t, 0.0, 0.0
             p_gw = next((gw for gw in ev_t.group_witnesses if gw.gem_name.lower() == partner_gem.name.lower()), None)
+            if p_gw is None and sp_t.get("witnessGroupIndices"):
+                sp_full = dict(sp_t)
+                sp_full.pop("witnessGroupIndices", None)
+                ev_t = evaluate_primer(sp_full)
+                if not ev_t.ok:
+                    return ev_t, 0.0, 0.0
+                p_gw = next((gw for gw in ev_t.group_witnesses if gw.gem_name.lower() == partner_gem.name.lower()), None)
             if p_gw is None:
                 return ev_t, float(ev_t.stats.effective_dps or 0.0), 0.0
             spd_p = max(0.25, p_gw.speed)

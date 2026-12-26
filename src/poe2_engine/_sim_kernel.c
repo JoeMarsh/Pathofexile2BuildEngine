@@ -176,6 +176,146 @@ static inline uint32_t mt_randbelow_impl(MTState *s, uint32_t n) {
 
 /* Exported MT19937 API */
 
+/* Exact FIPS 180-4 SHA-512 for short messages (< 112 bytes), matching CPython Random.seed(str) */
+static inline uint64_t rotr64(uint64_t x, unsigned int n) {
+    return (x >> n) | (x << (64U - n));
+}
+
+static void sha512_short(const uint8_t *msg, size_t len, uint8_t out[64]) {
+    static const uint64_t K[80] = {
+        0x428a2f98d728ae22ULL, 0x7137449123ef65cdULL, 0xb5c0fbcfec4d3b2fULL, 0xe9b5dba58189dbbcULL,
+        0x3956c25bf348b538ULL, 0x59f111f1b605d019ULL, 0x923f82a4af194f9bULL, 0xab1c5ed5da6d8118ULL,
+        0xd807aa98a3030242ULL, 0x12835b0145706fbeULL, 0x243185be4ee4b28cULL, 0x550c7dc3d5ffb4e2ULL,
+        0x72be5d74f27b896fULL, 0x80deb1fe3b1696b1ULL, 0x9bdc06a725c71235ULL, 0xc19bf174cf692694ULL,
+        0xe49b69c19ef14ad2ULL, 0xefbe4786384f25e3ULL, 0x0fc19dc68b8cd5b5ULL, 0x240ca1cc77ac9c65ULL,
+        0x2de92c6f592b0275ULL, 0x4a7484aa6ea6e483ULL, 0x5cb0a9dcbd41fbd4ULL, 0x76f988da831153b5ULL,
+        0x983e5152ee66dfabULL, 0xa831c66d2db43210ULL, 0xb00327c898fb213fULL, 0xbf597fc7beef0ee4ULL,
+        0xc6e00bf33da88fc2ULL, 0xd5a79147930aa725ULL, 0x06ca6351e003826fULL, 0x142929670a0e6e70ULL,
+        0x27b70a8546d22ffcULL, 0x2e1b21385c26c926ULL, 0x4d2c6dfc5ac42aedULL, 0x53380d139d95b3dfULL,
+        0x650a73548baf63deULL, 0x766a0abb3c77b2a8ULL, 0x81c2c92e47edaee6ULL, 0x92722c851482353bULL,
+        0xa2bfe8a14cf10364ULL, 0xa81a664bbc423001ULL, 0xc24b8b70d0f89791ULL, 0xc76c51a30654be30ULL,
+        0xd192e819d6ef5218ULL, 0xd69906245565a910ULL, 0xf40e35855771202aULL, 0x106aa07032bbd1b8ULL,
+        0x19a4c116b8d2d0c8ULL, 0x1e376c085141ab53ULL, 0x2748774cdf8eeb99ULL, 0x34b0bcb5e19b48a8ULL,
+        0x391c0cb3c5c95a63ULL, 0x4ed8aa4ae3418acbULL, 0x5b9cca4f7763e373ULL, 0x682e6ff3d6b2b8a3ULL,
+        0x748f82ee5defb2fcULL, 0x78a5636f43172f60ULL, 0x84c87814a1f0ab72ULL, 0x8cc702081a6439ecULL,
+        0x90befffa23631e28ULL, 0xa4506cebde82bde9ULL, 0xbef9a3f7b2c67915ULL, 0xc67178f2e372532bULL,
+        0xca273eceea26619cULL, 0xd186b8c721c0c207ULL, 0xeada7dd6cde0eb1eULL, 0xf57d4f7fee6ed178ULL,
+        0x06f067aa72176fbaULL, 0x0a637dc5a2c898a6ULL, 0x113f9804bef90daeULL, 0x1b710b35131c471bULL,
+        0x28db77f523047d84ULL, 0x32caab7b40c72493ULL, 0x3c9ebe0a15c9bebcULL, 0x431d67c49c100d4cULL,
+        0x4cc5d4becb3e42b6ULL, 0x597f299cfc657e2aULL, 0x5fcb6fab3ad6faecULL, 0x6c44198c4a475817ULL
+    };
+    uint8_t block[128];
+    memset(block, 0, sizeof(block));
+    if (len > 0) {
+        memcpy(block, msg, len);
+    }
+    block[len] = 0x80U;
+    uint64_t bit_len = (uint64_t)len * 8ULL;
+    for (int i = 0; i < 8; i++) {
+        block[120 + i] = (uint8_t)(bit_len >> (56 - i * 8));
+    }
+
+    uint64_t w[80];
+    for (int i = 0; i < 16; i++) {
+        int off = i * 8;
+        w[i] = ((uint64_t)block[off] << 56) | ((uint64_t)block[off + 1] << 48)
+             | ((uint64_t)block[off + 2] << 40) | ((uint64_t)block[off + 3] << 32)
+             | ((uint64_t)block[off + 4] << 24) | ((uint64_t)block[off + 5] << 16)
+             | ((uint64_t)block[off + 6] << 8)  | ((uint64_t)block[off + 7]);
+    }
+    for (int i = 16; i < 80; i++) {
+        uint64_t s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+        uint64_t s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    uint64_t a = 0x6a09e667f3bcc908ULL;
+    uint64_t b = 0xbb67ae8584caa73bULL;
+    uint64_t c = 0x3c6ef372fe94f82bULL;
+    uint64_t d = 0xa54ff53a5f1d36f1ULL;
+    uint64_t e = 0x510e527fade682d1ULL;
+    uint64_t f = 0x9b05688c2b3e6c1fULL;
+    uint64_t g = 0x1f83d9abfb41bd6bULL;
+    uint64_t h = 0x5be0cd19137e2179ULL;
+
+    for (int i = 0; i < 80; i++) {
+        uint64_t S1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41);
+        uint64_t ch = (e & f) ^ ((~e) & g);
+        uint64_t temp1 = h + S1 + ch + K[i] + w[i];
+        uint64_t S0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39);
+        uint64_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint64_t temp2 = S0 + maj;
+        h = g;
+        g = f;
+        f = e;
+        e = d + temp1;
+        d = c;
+        c = b;
+        b = a;
+        a = temp1 + temp2;
+    }
+
+    uint64_t H[8] = {
+        0x6a09e667f3bcc908ULL + a,
+        0xbb67ae8584caa73bULL + b,
+        0x3c6ef372fe94f82bULL + c,
+        0xa54ff53a5f1d36f1ULL + d,
+        0x510e527fade682d1ULL + e,
+        0x9b05688c2b3e6c1fULL + f,
+        0x1f83d9abfb41bd6bULL + g,
+        0x5be0cd19137e2179ULL + h
+    };
+    for (int i = 0; i < 8; i++) {
+        int off = i * 8;
+        for (int j = 0; j < 8; j++) {
+            out[off + j] = (uint8_t)(H[i] >> (56 - j * 8));
+        }
+    }
+}
+
+static void mt_seed_uses_int64_impl(MTState *s, int64_t seed) {
+    uint8_t buf[96];
+    buf[0] = 'u'; buf[1] = 's'; buf[2] = 'e'; buf[3] = 's'; buf[4] = '-';
+    size_t pos = 5;
+    uint64_t mag;
+    if (seed < 0) {
+        buf[pos++] = '-';
+        mag = (uint64_t)(-(seed + 1)) + 1ULL;
+    } else {
+        mag = (uint64_t)seed;
+    }
+    uint8_t rev[24];
+    size_t nd = 0;
+    do {
+        rev[nd++] = (uint8_t)('0' + (mag % 10ULL));
+        mag /= 10ULL;
+    } while (mag > 0ULL);
+    while (nd > 0) {
+        buf[pos++] = rev[--nd];
+    }
+    sha512_short(buf, pos, buf + pos);
+    size_t total = pos + 64;
+    uint32_t key[32];
+    int key_len = 0;
+    size_t rem = total;
+    while (rem > 0) {
+        uint32_t word = 0U;
+        for (int b = 0; b < 4 && rem > 0; b++) {
+            rem--;
+            word |= ((uint32_t)buf[rem]) << (b * 8);
+        }
+        key[key_len++] = word;
+    }
+    while (key_len > 1 && key[key_len - 1] == 0U) {
+        key_len--;
+    }
+    mt_init_by_array_impl(s, key, key_len);
+}
+
+SIM_EXPORT void mt_seed_uses_int64(MTState *s, int64_t seed) {
+    mt_seed_uses_int64_impl(s, seed);
+}
+
 SIM_EXPORT void mt_init_from_state(MTState *s, const uint32_t state[MT_N], int32_t index) {
     memcpy(s->mt, state, MT_N * sizeof(uint32_t));
     s->index = index;
@@ -2190,6 +2330,7 @@ SIM_EXPORT int32_t boss_trial_loop_c(
  * ========================================================================= */
 
 #define MAX_FRESH_BURNS 64
+#define MAX_GL_PAIRS    64
 
 typedef struct {
     int32_t count;
@@ -2202,6 +2343,17 @@ typedef struct {
     double next_gap;
     double next_contact;
 } MapPlanPackC;
+
+typedef struct {
+    int32_t count;
+    int32_t magic;
+    int32_t has_next;
+    int32_t next_magic;
+    int32_t next_count;
+    int32_t next_gl_idx;
+    double gap;
+    double next_gap;
+} SuitePackC;
 
 typedef struct {
     /* Map & scenario geometry */
@@ -2789,10 +2941,13 @@ static void map_advance_rare(
     }
 }
 
-SIM_EXPORT int32_t map_run_packs_and_rares_c(
+static int32_t map_run_packs_and_rares_impl(
     const MapRunParams *p,
     const MapPlanPackC *plan_packs,
+    const SuitePackC *suite_packs,
     int32_t n_plan_packs,
+    const double *next_contact_base,
+    double sc_range_comp,
     MTState *rng,
     MapRunResult *out
 ) {
@@ -2840,21 +2995,45 @@ SIM_EXPORT int32_t map_run_packs_and_rares_c(
     for (int idx = 0; idx < p->eff_num_packs; idx++) {
         double quality = 1.0;
         double contact = 0.0;
-        const MapPlanPackC *q = NULL;
+        int has_next_pack = 0;
+        int next_pack_magic = 0;
+        int next_pack_count = 0;
         if (p->has_map_plan) {
             if (idx >= n_plan_packs) return -1;
-            q = &plan_packs[idx];
-            mobs = q->count;
-            step_travel = p->eff_pack_dist * q->gap / p->travel_scale;
-            quality = q->magic ? MAGIC_LIFE : 1.0;
-            flask_gain = p->flask_mult * (q->magic ? FLASK_MAGIC : FLASK_NORMAL);
-            pressure = q->magic ? 1.25 : 1.0;
-            pressure *= p->pressure_mult;
-            if (q->has_next) {
-                contact = q->next_contact;
-                double proximity = (7.0 - q->next_gap) / 7.0;
-                double mval = (contact > proximity) ? contact : proximity;
-                pressure += 0.5 * mval * (double)q->next_count / 8.0;
+            if (suite_packs != NULL) {
+                const SuitePackC *sq = &suite_packs[idx];
+                mobs = sq->count;
+                step_travel = p->eff_pack_dist * sq->gap / p->travel_scale;
+                quality = sq->magic ? MAGIC_LIFE : 1.0;
+                flask_gain = p->flask_mult * (sq->magic ? FLASK_MAGIC : FLASK_NORMAL);
+                pressure = sq->magic ? 1.25 : 1.0;
+                pressure *= p->pressure_mult;
+                if (sq->has_next) {
+                    has_next_pack = 1;
+                    next_pack_magic = sq->next_magic;
+                    next_pack_count = sq->next_count;
+                    contact = next_contact_base[sq->next_gl_idx] * sc_range_comp;
+                    double proximity = (7.0 - sq->next_gap) / 7.0;
+                    double mval = (contact > proximity) ? contact : proximity;
+                    pressure += 0.5 * mval * (double)sq->next_count / 8.0;
+                }
+            } else {
+                const MapPlanPackC *q = &plan_packs[idx];
+                mobs = q->count;
+                step_travel = p->eff_pack_dist * q->gap / p->travel_scale;
+                quality = q->magic ? MAGIC_LIFE : 1.0;
+                flask_gain = p->flask_mult * (q->magic ? FLASK_MAGIC : FLASK_NORMAL);
+                pressure = q->magic ? 1.25 : 1.0;
+                pressure *= p->pressure_mult;
+                if (q->has_next) {
+                    has_next_pack = 1;
+                    next_pack_magic = q->next_magic;
+                    next_pack_count = q->next_count;
+                    contact = q->next_contact;
+                    double proximity = (7.0 - q->next_gap) / 7.0;
+                    double mval = (contact > proximity) ? contact : proximity;
+                    pressure += 0.5 * mval * (double)q->next_count / 8.0;
+                }
             }
         }
         travel_t += step_travel;
@@ -2941,11 +3120,11 @@ SIM_EXPORT int32_t map_run_packs_and_rares_c(
             break;
         }
 
-        if (contact != 0.0 && q != NULL && q->has_next) {
-            double nxt_hp_cap = p->mob_hp * (q->next_magic ? (MAGIC_LIFE * 0.85) : 0.85);
+        if (contact != 0.0 && has_next_pack) {
+            double nxt_hp_cap = p->mob_hp * (next_pack_magic ? (MAGIC_LIFE * 0.85) : 0.85);
             double dealt_cap = attack_s * p->eff_dps * p->pack_curse_factor;
             double mn = (nxt_hp_cap < dealt_cap) ? nxt_hp_cap : dealt_cap;
-            carry = contact * (double)q->next_count * mn;
+            carry = contact * (double)next_pack_count * mn;
         }
 
         if (p->pack_upfront != 0.0 || st.life < 1.0) {
@@ -3390,8 +3569,706 @@ SIM_EXPORT int32_t map_run_packs_and_rares_c(
     return 0;
 }
 
+SIM_EXPORT int32_t map_run_packs_and_rares_c(
+    const MapRunParams *p,
+    const MapPlanPackC *plan_packs,
+    int32_t n_plan_packs,
+    MTState *rng,
+    MapRunResult *out
+) {
+    return map_run_packs_and_rares_impl(p, plan_packs, NULL, n_plan_packs, NULL, 1.0, rng, out);
+}
+
+/* =========================================================================
+ * 5. Kernel D: Full-Suite Batch Map+Boss Monte Carlo (`run_map_suite_c`)
+ * ========================================================================= */
+
+typedef struct {
+    int32_t seed_idx;
+    int32_t runs;
+    int32_t has_map_plan;
+    int32_t has_device;
+    int32_t eff_num_packs;
+    int32_t mobs_per_pack;
+    int32_t num_rares;
+    int32_t softcore_portals;
+    int32_t pack_offset;
+    int32_t n_packs;
+    int32_t preset_code; /* 0=basic, 1=standard, 2=juiced, 3=heavy, 4=stress, 5=non-plan */
+    int32_t _pad;
+
+    double mob_hp;
+    double rare_hp;
+    double pack_hit;
+    double rare_burst_hit;
+    double distance_between_packs;
+    double boss_timeout_seconds;
+    double boss_base_hp;
+    double bp_base_phys_hit;
+    double bp_base_ele_hit;
+    double bp_base_chaos_hit;
+    double bp_slam_phys;
+    double bp_slam_ele;
+    double bp_slam_chaos;
+
+    double sc_range_comp;
+    double sc_mspd;
+    double sc_mdmg;
+    double sc_rare_hp;
+    double sc_rec;
+    double sc_extra_res;
+    double sc_shock_p;
+    double sc_ambush_p;
+    double sc_ground_p;
+
+    double dev_armour;
+    double dev_shield;
+    double dev_evasion;
+    double dev_accuracy;
+    double dev_cooldown;
+    double dev_crit_chance;
+    double dev_crit_bonus;
+    double dev_crit_defence;
+    double dev_enfeeble;
+    double dev_slow;
+    double dev_weakness;
+    double dev_chill;
+    double dev_flask;
+    double dev_curse_loss;
+    double dev_threshold;
+    double dev_stun_threshold;
+    double dev_stun;
+    double dev_ailments;
+    double dev_armour_break;
+    double dev_bleed;
+    double dev_poison;
+    double dev_penetration;
+    double dev_max_loss;
+    double dev_add_ele;
+    double dev_add_chaos;
+} StaticMapJobC;
+
+typedef struct {
+    double ele;
+    double raw_total;
+    double total_1;
+    double phys_25;
+    double non_chaos;
+    double cd_den;
+    double bonus;
+    double one_plus_bonus;
+    int32_t is_attack;
+    int32_t has_cd;
+} ResInputsC;
+
+typedef struct {
+    int32_t valid;
+    int32_t rare_pays_es;
+    int32_t rare_crit_rolls;
+    int32_t has_rare_fresh;
+    int32_t n_rare_fresh_burns;
+    int32_t has_rare_burn;
+    int32_t rare_leech_runs;
+    int32_t rare_ll_overflow;
+    int32_t rare_has_paid_ov;
+    int32_t _pad;
+
+    double rare_drain;
+    double rare_income;
+    double rare_range_buffer_base;
+    double rare_first_hit;
+    double cc_rare_frac;
+    double rare_dodge;
+    double rare_pause;
+    double rare_upfront;
+    double rare_life_drain;
+    double rare_es_drain;
+    double rare_clip_bonus;
+    double rare_use_s;
+    double rare_ailment_seconds;
+    double rare_crit_chance;
+    double rare_crit_bonus;
+    double rare_fresh_hit_share;
+    double rare_fresh_shares[MAX_FRESH_BURNS];
+    double rare_burn_mean;
+    double rare_burn_channel;
+    double rare_life_income;
+    double rare_es_leech;
+    double rare_mana_regen;
+    double rare_life_leech_rate;
+    double rare_life_on_kill;
+    double rare_es_on_kill;
+    double rare_mana_on_kill;
+    double rare_leech_rate_life;
+    double rare_leech_left_life;
+    double rare_leech_rate_es;
+    double rare_leech_left_es;
+    double rare_leech_rate_mana;
+    double rare_leech_left_mana;
+    double rare_paid_ov;
+    double rare_ll_full_factor;
+} RareBundleTemplateC;
+
+typedef struct {
+    MapRunParams base_params;
+
+    double engage_dist_mult;
+    double base_move_mps;
+    double base_evade_p;
+    double deflect_p;
+    double evade_cap;
+    double evasion_after_share;
+    double deflect_after_val;
+    double dmg_taken_after_hit;
+    double min_ele_res;
+    double base_eff_dps;
+    double base_pack_curse_factor;
+    double base_map_curse_up;
+    double base_pack_min_clear_s;
+    double cooldown_interval;
+    double cooldown_floor_mult;
+    double base_cc_pack_frac;
+    double range_buffer_base;
+    double sk_up_times_rot;
+    double pack_fresh_shares[MAX_FRESH_BURNS];
+
+    double rare_eff_dps;
+    double single_rare_eff_dps;
+
+    double next_contact_base[MAX_GL_PAIRS];
+
+    ResInputsC res_in_stats;
+    ResInputsC res_in_boss;
+    ResInputsC res_in_rare;
+    ResInputsC res_in_single;
+
+    RareBundleTemplateC rare_bundles[2];
+
+    int32_t tc_active;
+    int32_t has_enfeeble_buff;
+    int32_t has_off_curse_map;
+    int32_t needs_cooldown_check;
+    int32_t has_rare_stats;
+    int32_t has_single_rare_fallback;
+    int32_t boss_tpl_idx;
+    int32_t _pad;
+} MapOptionTemplateC;
+
+typedef struct {
+    BossTrialParams base_params;
+
+    double max_life_overleech;
+    double base_boss_interval_mult;
+    double base_enfeeble_dmg_mult;
+    double bp_hit_interval;
+    double bp_slam_interval;
+    double bp_arena_dot_dps;
+    double arena_dot_res_mult;
+    double es_recharge_base;
+    double life_recharge_base;
+    double life_flask_base;
+    double life_regen_pos;
+    double es_regen_val;
+    double es_leech_val;
+    double life_gain_base;
+    double life_leech_val;
+    double phase_fracs[MAX_PHASE_BREAKS];
+    int32_t phases;
+    int32_t has_phase_thresholds;
+} BossSuiteTemplateC;
+
+typedef struct {
+    int32_t completed_runs;
+    int32_t completions;
+    int32_t survivals;
+    int32_t mana_starved;
+    int32_t fail_pack;
+    int32_t fail_ground;
+    int32_t fail_rare;
+    int32_t fail_boss_death;
+    int32_t fail_boss_timeout;
+    int32_t _pad;
+    double total_time;
+    double total_pack_time;
+    double total_travel_time;
+    double total_boss_time;
+    double total_raw_elapsed;
+} MapJobOutC;
+
+static inline double calc_res_mult_c(
+    const ResInputsC *rin, const StaticMapJobC *dev, int has_device
+) {
+    if (has_device) {
+        double output = 1.0 - (rin->ele * dev->sc_extra_res / 70.0 + rin->phys_25 * dev->dev_armour) / rin->total_1;
+        output /= 1.0 + dev->dev_shield * rin->non_chaos;
+        if (rin->is_attack) {
+            output *= 1.0 - 0.15 * dev->dev_evasion;
+        }
+        if (rin->has_cd) {
+            double r = dev->dev_cooldown / rin->cd_den;
+            output *= (r > 1.0) ? 1.0 : r;
+        }
+        output *= 1.0 - dev->dev_crit_defence * rin->bonus / rin->one_plus_bonus;
+        double out = output * (1.0 - 0.1 * dev->dev_enfeeble) * (1.0 - 0.08 * dev->dev_slow);
+        return (out < 0.1) ? 0.1 : out;
+    }
+    if (dev->sc_extra_res <= 0.0 || rin->raw_total <= 1.0) {
+        return 1.0;
+    }
+    double jm = 1.0 - (30.0 + dev->sc_extra_res) / 100.0;
+    double juiced_m = (jm < 0.25) ? 0.25 : jm;
+    double rm = 1.0 - rin->ele / rin->raw_total * (1.0 - juiced_m / 0.70);
+    return (rm < 0.25) ? 0.25 : rm;
+}
+
+static inline void apply_rare_bundle_c(
+    MapRunParams *p, const RareBundleTemplateC *rb, double rare_dps, double sc_range_comp, double rare_inc_dmg_mult
+) {
+    p->rare_dps = rare_dps;
+    p->rare_drain = rb->rare_drain;
+    p->rare_income = rb->rare_income;
+    p->rare_range_buffer = rb->rare_range_buffer_base * sc_range_comp;
+    p->rare_first_hit = rb->rare_first_hit;
+    p->cc_rare_frac = rb->cc_rare_frac;
+    p->rare_dodge = rb->rare_dodge;
+    p->rare_pause = rb->rare_pause;
+    p->rare_inc_dmg_mult = rare_inc_dmg_mult;
+    p->rare_upfront = rb->rare_upfront;
+    p->rare_life_drain = rb->rare_life_drain;
+    p->rare_es_drain = rb->rare_es_drain;
+    p->rare_pays_es = rb->rare_pays_es;
+    p->rare_crit_rolls = rb->rare_crit_rolls;
+    p->rare_clip_bonus = rb->rare_clip_bonus;
+    p->rare_use_s = rb->rare_use_s;
+    p->rare_ailment_seconds = rb->rare_ailment_seconds;
+    p->rare_crit_chance = rb->rare_crit_chance;
+    p->rare_crit_bonus = rb->rare_crit_bonus;
+    p->has_rare_fresh = rb->has_rare_fresh;
+    p->n_rare_fresh_burns = rb->n_rare_fresh_burns;
+    p->rare_fresh_hit_share = rb->rare_fresh_hit_share;
+    if (rb->has_rare_fresh) {
+        for (int i = 0; i < rb->n_rare_fresh_burns; i++) {
+            p->rare_fresh_burns[i] = rare_dps * rb->rare_fresh_shares[i];
+        }
+    }
+    p->has_rare_burn = rb->has_rare_burn;
+    p->rare_burn_mean = rb->rare_burn_mean;
+    p->rare_burn_channel = rb->rare_burn_channel;
+    p->rare_life_income = rb->rare_life_income;
+    p->rare_es_leech = rb->rare_es_leech;
+    p->rare_mana_regen = rb->rare_mana_regen;
+    p->rare_life_leech_rate = rb->rare_life_leech_rate;
+    p->rare_life_on_kill = rb->rare_life_on_kill;
+    p->rare_es_on_kill = rb->rare_es_on_kill;
+    p->rare_mana_on_kill = rb->rare_mana_on_kill;
+    p->rare_leech_runs = rb->rare_leech_runs;
+    p->rare_leech_rate_life = rb->rare_leech_rate_life;
+    p->rare_leech_left_life = rb->rare_leech_left_life;
+    p->rare_leech_rate_es = rb->rare_leech_rate_es;
+    p->rare_leech_left_es = rb->rare_leech_left_es;
+    p->rare_leech_rate_mana = rb->rare_leech_rate_mana;
+    p->rare_leech_left_mana = rb->rare_leech_left_mana;
+    p->rare_ll_overflow = rb->rare_ll_overflow;
+    p->rare_has_paid_ov = rb->rare_has_paid_ov;
+    p->rare_paid_ov = rb->rare_paid_ov;
+    p->rare_ll_full_factor = rb->rare_ll_full_factor;
+}
+
+SIM_EXPORT int32_t run_map_suite_c(
+    const MapOptionTemplateC *options,
+    int32_t n_options,
+    const BossSuiteTemplateC *boss_templates,
+    int32_t n_boss_templates,
+    const StaticMapJobC *static_jobs,
+    const SuitePackC *static_packs,
+    int32_t n_jobs,
+    const int32_t *opt_indices,
+    int64_t base_seed,
+    int32_t is_softcore,
+    int32_t stop_on_death,
+    uint32_t required_preset_mask,
+    MapJobOutC *out_jobs,
+    int32_t *out_n_completed
+) {
+    if (out_n_completed) *out_n_completed = 0;
+    if (n_jobs <= 0) return 0;
+    if (!options || n_options <= 0 || !boss_templates || n_boss_templates <= 0 || !static_jobs || !out_jobs) {
+        return -1;
+    }
+
+    MapRunParams p;
+    BossTrialParams bp_p;
+    MTState map_rng;
+    MTState boss_rng;
+    MTState boss_use_rng;
+    MapRunResult mr;
+    BossTrialResult b_out;
+
+    for (int32_t j = 0; j < n_jobs; j++) {
+        const StaticMapJobC *dev = &static_jobs[j];
+        int32_t oidx = (opt_indices != NULL) ? opt_indices[j] : 0;
+        if (oidx < 0 || oidx >= n_options) return -1;
+        const MapOptionTemplateC *opt = &options[oidx];
+        if (opt->boss_tpl_idx < 0 || opt->boss_tpl_idx >= n_boss_templates) return -1;
+        const BossSuiteTemplateC *btpl = &boss_templates[opt->boss_tpl_idx];
+        const int has_device = dev->has_device;
+
+        /* Copy invariant option template */
+        p = opt->base_params;
+
+        p.eff_num_packs = dev->eff_num_packs;
+        p.mobs_per_pack = dev->mobs_per_pack;
+        p.num_rares = dev->num_rares;
+        p.has_map_plan = dev->has_map_plan;
+        p.has_device = has_device;
+        p.init_portals_left = is_softcore ? dev->softcore_portals : 0;
+
+        p.mob_hp = dev->mob_hp;
+        p.rare_hp = dev->rare_hp;
+        p.pack_hit = dev->pack_hit;
+        p.rare_burst_hit = dev->rare_burst_hit;
+        p.boss_timeout_seconds = dev->boss_timeout_seconds;
+        p.eff_pack_dist = dev->distance_between_packs * opt->engage_dist_mult;
+
+        p.sc_mspd = dev->sc_mspd;
+        p.sc_mdmg = dev->sc_mdmg;
+        p.sc_rare_hp = dev->sc_rare_hp;
+        p.sc_rec = dev->sc_rec;
+        p.sc_shock_p = dev->sc_shock_p;
+        p.sc_ambush_p = dev->sc_ambush_p;
+        p.sc_ground_p = dev->sc_ground_p;
+
+        double move_mps = opt->base_move_mps;
+        if (has_device) {
+            if (dev->dev_accuracy != 0.0) {
+                double evade_p = opt->base_evade_p / (1.0 + dev->dev_accuracy * (1.0 - opt->base_evade_p));
+                p.calm_evade = evade_p;
+                p.calm_deflect = opt->deflect_p;
+                p.calm_taken = 1.0;
+                double ev_after = evade_p;
+                if (opt->evasion_after_share != 1.0 && evade_p > 0.0 && evade_p < opt->evade_cap) {
+                    ev_after = opt->evade_cap * opt->evasion_after_share
+                               / (opt->evasion_after_share + opt->evade_cap / evade_p - 1.0);
+                }
+                p.hit_evade = ev_after;
+                p.hit_deflect = opt->deflect_after_val;
+                p.hit_taken = opt->dmg_taken_after_hit;
+            }
+            move_mps *= 1.0 - 0.1 * dev->dev_slow - 0.2 * dev->dev_chill;
+        }
+        p.move_mps = move_mps;
+        p.travel_scale = 13.0 * move_mps;
+
+        double ele_res_dps_mult = calc_res_mult_c(&opt->res_in_stats, dev, has_device);
+        double eff_dps = opt->base_eff_dps * ele_res_dps_mult;
+        if (eff_dps < 1.0) eff_dps = 1.0;
+
+        double pack_curse_factor = opt->base_pack_curse_factor;
+        double map_curse_up = opt->base_map_curse_up;
+        if (has_device) {
+            map_curse_up *= 1.0 - dev->dev_curse_loss;
+        }
+        double pack_inc_dmg_mult = 1.0;
+        double rare_inc_dmg_mult = 1.0;
+        if (opt->tc_active && map_curse_up > 0.0) {
+            pack_inc_dmg_mult *= (1.0 - 0.22 * map_curse_up);
+            rare_inc_dmg_mult *= (1.0 - 0.16 * map_curse_up);
+        }
+        if (opt->has_enfeeble_buff && map_curse_up > 0.0) {
+            pack_inc_dmg_mult *= (1.0 - 0.21 * map_curse_up);
+            rare_inc_dmg_mult *= (1.0 - 0.18 * map_curse_up);
+        }
+
+        double pack_min_clear_s = opt->base_pack_min_clear_s;
+        if (opt->needs_cooldown_check) {
+            double mv_d = (move_mps > 1.0) ? move_mps : 1.0;
+            double walk_s = p.eff_pack_dist / mv_d;
+            double cd1 = opt->cooldown_interval - walk_s;
+            double cd2 = opt->cooldown_interval * opt->cooldown_floor_mult;
+            double cd = (cd1 > cd2) ? cd1 : cd2;
+            if (cd > 7.5) cd = 7.5;
+            if (cd > pack_min_clear_s) pack_min_clear_s = cd;
+        }
+        p.pack_min_clear_s = pack_min_clear_s;
+
+        double cc_pack_frac = opt->base_cc_pack_frac;
+        if (has_device) {
+            double th = (dev->dev_threshold > dev->dev_stun_threshold) ? dev->dev_threshold : dev->dev_stun_threshold;
+            cc_pack_frac /= 1.0 + th;
+            if (opt->has_off_curse_map) {
+                pack_curse_factor *= 1.0 - 0.15 * dev->dev_curse_loss;
+            }
+        }
+        p.cc_pack_frac = cc_pack_frac;
+        p.eff_range_buf = opt->range_buffer_base * dev->sc_range_comp / dev->sc_mspd;
+
+        /* Rare DPS & bundle selection */
+        double fallback = eff_dps;
+        int use_rare = opt->has_rare_stats ? 1 : 0;
+        double rare_dps = fallback;
+        if (opt->has_rare_stats) {
+            if (opt->has_single_rare_fallback) {
+                double fb = opt->single_rare_eff_dps * calc_res_mult_c(&opt->res_in_single, dev, has_device);
+                fallback = (fb > 1.0) ? fb : 1.0;
+                double rare_scaled = opt->rare_eff_dps * calc_res_mult_c(&opt->res_in_rare, dev, has_device);
+                if (rare_scaled <= fallback) {
+                    use_rare = 0;
+                    rare_dps = fallback;
+                } else {
+                    rare_dps = (rare_scaled > 1.0) ? rare_scaled : 1.0;
+                }
+            } else {
+                double rare_scaled = opt->rare_eff_dps * calc_res_mult_c(&opt->res_in_rare, dev, has_device);
+                rare_dps = (rare_scaled > 1.0) ? rare_scaled : 1.0;
+            }
+        }
+        const RareBundleTemplateC *rb = &opt->rare_bundles[use_rare];
+        if (!rb->valid) return -1;
+        apply_rare_bundle_c(&p, rb, rare_dps, dev->sc_range_comp, rare_inc_dmg_mult);
+
+        /* Device hit/elemental/flask modifiers */
+        double flask_mult = has_device ? dev->dev_flask : 1.0;
+        double flask_gain = flask_mult * (0.85 * 0.5 + 0.15 * 2.0);
+        double ele_amp = 1.0;
+        double pressure_mult = 1.0;
+        double crit_chance = 0.0;
+        double crit_mult = 1.0;
+        double break_armour = 0.0;
+        double ele_extra = 0.0;
+        double phys_extra = 0.0;
+        double chaos_extra = 0.0;
+        if (has_device) {
+            double ele_loss = dev->dev_penetration
+                + dev->dev_max_loss * ((opt->min_ele_res >= 75.0) ? 1.0 : 0.0)
+                + 5.0 * dev->dev_weakness;
+            double ed = 100.0 - opt->min_ele_res;
+            ele_amp = 1.0 + ele_loss / ((ed < 10.0) ? 10.0 : ed);
+            pressure_mult = 1.0 + 0.06 * dev->dev_stun + 0.05 * dev->dev_ailments;
+            crit_chance = dev->dev_crit_chance;
+            crit_mult = 1.0 + dev->dev_crit_bonus;
+            break_armour = dev->dev_armour_break * p.stats_armour;
+            ele_extra = dev->dev_add_ele * p.ele_res_mult * ele_amp;
+            phys_extra = ele_extra + 0.12 * dev->dev_bleed;
+            chaos_extra = dev->dev_add_chaos + 0.18 * dev->dev_poison;
+        }
+        p.pressure_mult = pressure_mult;
+        p.crit_chance = crit_chance;
+        p.crit_mult = crit_mult;
+        p.break_armour = break_armour;
+        p.ele_amp = ele_amp;
+        p.ele_extra = ele_extra;
+        p.phys_extra = phys_extra;
+        p.chaos_extra = chaos_extra;
+        p.flask_mult = flask_mult;
+        p.flask_gain_default = flask_gain;
+        p.mana_charge_loss = (p.mf_gain * flask_gain < 0.0) ? 1 : 0;
+        p.life_charge_loss = (p.lf_gain * flask_gain < 0.0) ? 1 : 0;
+
+        double pack_base_dps = eff_dps * pack_curse_factor;
+        p.eff_dps = eff_dps;
+        p.pack_curse_factor = pack_curse_factor;
+        p.pack_base_dps = pack_base_dps;
+        p.single_mob_raw = dev->pack_hit * pack_inc_dmg_mult * dev->sc_mdmg;
+        p.pack_use_hit = pack_base_dps * p.pack_use_s;
+        if (p.has_pack_fresh) {
+            p.pack_fresh_hit = p.pack_use_hit * p.pack_fresh_hit_share;
+            double pack_burn_scale = pack_base_dps / opt->sk_up_times_rot;
+            for (int i = 0; i < p.n_pack_fresh_burns; i++) {
+                p.pack_fresh_burns[i] = pack_burn_scale * opt->pack_fresh_shares[i];
+            }
+        }
+
+        int boss_prepared = 0;
+        int64_t job_seed = base_seed + (int64_t)dev->seed_idx * 4099LL;
+        mt_seed_int64_impl(&map_rng, job_seed);
+
+        MapJobOutC jo;
+        memset(&jo, 0, sizeof(MapJobOutC));
+        const SuitePackC *job_packs = (dev->has_map_plan && static_packs != NULL)
+            ? (static_packs + dev->pack_offset)
+            : NULL;
+
+        for (int32_t run_idx = 0; run_idx < dev->runs; run_idx++) {
+            jo.completed_runs += 1;
+            int32_t rc = map_run_packs_and_rares_impl(
+                &p, NULL, job_packs, dev->n_packs,
+                opt->next_contact_base, dev->sc_range_comp,
+                &map_rng, &mr
+            );
+            if (rc != 0) return rc;
+
+            jo.mana_starved += mr.mana_starved_contacts;
+            if (mr.first_failure_code == 1) jo.fail_pack += 1;
+            else if (mr.first_failure_code == 2) jo.fail_ground += 1;
+            else if (mr.first_failure_code == 3) jo.fail_rare += 1;
+            else if (mr.first_failure_code == 4) jo.fail_boss_timeout += 1;
+
+            int dead = mr.dead;
+            int had_death = mr.had_death;
+            double boss_t = 0.0;
+
+            if (!dead) {
+                if (!boss_prepared) {
+                    bp_p = btpl->base_params;
+                    double boss_hp = dev->boss_base_hp;
+                    double b_ele = dev->bp_base_ele_hit;
+                    double b_chaos = dev->bp_base_chaos_hit;
+                    double s_ele = dev->bp_slam_ele;
+                    double s_chaos = dev->bp_slam_chaos;
+                    double boss_dmg = dev->sc_mdmg;
+                    if (has_device) {
+                        double raw_h_bp = dev->bp_base_phys_hit + dev->bp_base_ele_hit + dev->bp_base_chaos_hit;
+                        b_ele = (dev->bp_base_ele_hit + raw_h_bp * dev->dev_add_ele) * ele_amp;
+                        b_chaos = dev->bp_base_chaos_hit + raw_h_bp * dev->dev_add_chaos;
+                        double raw_s_bp = dev->bp_slam_phys + dev->bp_slam_ele + dev->bp_slam_chaos;
+                        s_ele = (dev->bp_slam_ele + raw_s_bp * dev->dev_add_ele) * ele_amp;
+                        s_chaos = dev->bp_slam_chaos + raw_s_bp * dev->dev_add_chaos;
+                        double boss_res_mult = calc_res_mult_c(&opt->res_in_boss, dev, has_device);
+                        boss_hp = dev->boss_base_hp / boss_res_mult;
+                        boss_dmg *= 1.0 + dev->dev_crit_chance * dev->dev_crit_bonus;
+                    }
+                    double rec_m = (dev->sc_rec < 0.10) ? 0.10 : dev->sc_rec;
+                    double dmg_m = (boss_dmg < 0.25) ? 0.25 : boss_dmg;
+                    double mspd_m = (dev->sc_mspd < 0.50) ? 0.50 : dev->sc_mspd;
+
+                    bp_p.boss_hp = boss_hp;
+                    bp_p.damage_required = boss_hp;
+                    if (btpl->has_phase_thresholds) {
+                        for (int pi = 0; pi < bp_p.n_phase_breaks; pi++) {
+                            bp_p.phase_breaks[pi] = boss_hp * btpl->phase_fracs[pi];
+                        }
+                    } else if (btpl->phases > 1) {
+                        for (int pi = 0; pi < bp_p.n_phase_breaks; pi++) {
+                            bp_p.phase_breaks[pi] = boss_hp * (1.0 - (double)(pi + 1) / (double)btpl->phases);
+                        }
+                    }
+                    double boss_interval_mult = btpl->base_boss_interval_mult / mspd_m;
+                    bp_p.boss_interval_mult = boss_interval_mult;
+                    bp_p.eff_boss_hit_interval = btpl->bp_hit_interval * boss_interval_mult;
+                    bp_p.eff_boss_slam_interval = btpl->bp_slam_interval * boss_interval_mult;
+                    bp_p.enfeeble_boss_dmg_mult = btpl->base_enfeeble_dmg_mult * dmg_m;
+                    bp_p.base_ele_hit = b_ele;
+                    bp_p.base_chaos_hit = b_chaos;
+                    bp_p.slam_ele = s_ele;
+                    bp_p.slam_chaos = s_chaos;
+                    bp_p.arena_dot_eff_ps = (btpl->bp_arena_dot_dps * dmg_m) * btpl->arena_dot_res_mult;
+                    bp_p.arena_tick = bp_p.arena_dot_eff_ps * bp_p.dt;
+
+                    bp_p.rec_m = rec_m;
+                    bp_p.es_recharge_ps = btpl->es_recharge_base * rec_m;
+                    bp_p.life_recharge_ps = btpl->life_recharge_base * rec_m;
+                    bp_p.life_flask_total = btpl->life_flask_base * rec_m;
+                    bp_p.life_flask_rate = bp_p.life_flask_total * (1.0 - bp_p.lf_instant) / bp_p.lf_duration;
+                    bp_p.life_regen_tick = bp_p.no_life_flask_recovery ? 0.0 : (btpl->life_regen_pos * rec_m * bp_p.dt);
+                    bp_p.es_regen_tick = btpl->es_regen_val * rec_m * bp_p.dt;
+                    bp_p.es_leech_tick = btpl->es_leech_val * rec_m * bp_p.dt;
+                    bp_p.life_gain_tick = btpl->life_gain_base * rec_m * bp_p.dt;
+                    bp_p.leech_tick = btpl->life_leech_val * rec_m * bp_p.dt;
+                    bp_p.can_overleech = (bp_p.life_leech_overflow && bp_p.leech_tick > 0.0) ? 1 : 0;
+                    bp_p.runs = 1;
+                    bp_p.stop_on_death = 0;
+                    boss_prepared = 1;
+                }
+
+                bp_p.extra_portals = (mr.map_portals_left > 0) ? mr.map_portals_left : 0;
+
+                double il = (mr.life < 1.0) ? 1.0 : mr.life;
+                bp_p.init_life = (il > btpl->max_life_overleech) ? btpl->max_life_overleech : il;
+                double ie = (mr.es < 0.0) ? 0.0 : mr.es;
+                bp_p.init_es = (ie > bp_p.max_es) ? bp_p.max_es : ie;
+                double im = (mr.mana < 0.0) ? 0.0 : mr.mana;
+                bp_p.init_mana = (im > bp_p.max_mana) ? bp_p.max_mana : im;
+                if (bp_p.no_life_flask_recovery) {
+                    bp_p.init_life_flask_charges = 0.0;
+                } else {
+                    double ilf = (mr.life_flask_charges < 0.0) ? 0.0 : mr.life_flask_charges;
+                    bp_p.init_life_flask_charges = (ilf > bp_p.lf_capacity) ? bp_p.lf_capacity : ilf;
+                }
+                double imf = (mr.mana_flask_charges < 0.0) ? 0.0 : mr.mana_flask_charges;
+                bp_p.init_mana_flask_charges = (imf > bp_p.mf_capacity) ? bp_p.mf_capacity : imf;
+                bp_p.init_es_recharge_delay = (mr.es_recharge_delay > 0.0) ? mr.es_recharge_delay : 0.0;
+                bp_p.init_ghost_shrouds = mr.ghost_shrouds;
+                bp_p.init_conv_cd = (mr.conv_cd_map > 0.0) ? mr.conv_cd_map : 0.0;
+                bp_p.init_ghost_shroud_timer = mr.ghost_shroud_timer;
+                bp_p.init_ghost_regen_timer = mr.ghost_regen_timer;
+                bp_p.init_conv_uninterruptible = bp_p.has_conv ? mr.conv_active : 0.0;
+                bp_p.init_ton_timer = mr.ton_timer_map;
+
+                int64_t boss_seed = job_seed + (int64_t)run_idx * 31LL;
+                mt_seed_int64_impl(&boss_rng, boss_seed);
+                if (bp_p.has_uses) {
+                    mt_seed_uses_int64_impl(&boss_use_rng, boss_seed);
+                }
+                int32_t brc = boss_trial_loop_c(
+                    &bp_p, NULL, &boss_rng,
+                    bp_p.has_uses ? &boss_use_rng : NULL,
+                    &b_out
+                );
+                if (brc != 0) return brc;
+
+                boss_t = b_out.elapsed_combat;
+                int boss_died = ((b_out.one_shot_deaths + b_out.attrition_deaths) > 0 || b_out.survivals < 1) ? 1 : 0;
+                if (!had_death) {
+                    if (boss_died) {
+                        jo.fail_boss_death += 1;
+                    } else if (b_out.kills == 0) {
+                        jo.fail_boss_timeout += 1;
+                    }
+                }
+                if (boss_died) {
+                    had_death = 1;
+                    dead = 1;
+                }
+                if (b_out.kills > 0) {
+                    jo.completions += 1;
+                }
+            }
+
+            if (!dead && !had_death) {
+                jo.survivals += 1;
+            }
+            double raw_run_elapsed = mr.travel_t + mr.pack_t + boss_t + mr.portal_penalty_t;
+            jo.total_raw_elapsed += raw_run_elapsed;
+            if (dead) {
+                boss_t += dev->boss_timeout_seconds;
+            }
+            double run_total = mr.travel_t + mr.pack_t + boss_t + mr.portal_penalty_t;
+            jo.total_time += run_total;
+            jo.total_pack_time += mr.pack_t;
+            jo.total_travel_time += mr.travel_t;
+            jo.total_boss_time += boss_t;
+
+            if (stop_on_death && had_death) {
+                break;
+            }
+        }
+
+        out_jobs[j] = jo;
+        if (out_n_completed) *out_n_completed = j + 1;
+
+        if (stop_on_death && ((required_preset_mask & (1U << (uint32_t)dev->preset_code)) != 0U)) {
+            int job_died = 0;
+            if (jo.survivals < jo.completed_runs) {
+                if (jo.completed_runs == 1) {
+                    job_died = 1;
+                } else {
+                    double dr = (double)jo.survivals / (double)jo.completed_runs;
+                    if (nearbyint(dr * 1000.0) / 1000.0 < 1.0) {
+                        job_died = 1;
+                    }
+                }
+            }
+            if (job_died) {
+                break;
+            }
+        }
+    }
+
+    return 0;
+}
+
 SIM_EXPORT int32_t sim_kernel_abi_version(void) {
-    return 1;
+    return 2;
 }
 
 SIM_EXPORT void sim_kernel_struct_sizes(int32_t out[7]) {
@@ -3406,4 +4283,14 @@ SIM_EXPORT void sim_kernel_struct_sizes(int32_t out[7]) {
 
 SIM_EXPORT int32_t sim_kernel_map_result_size(void) {
     return (int32_t)sizeof(MapRunResult);
+}
+
+SIM_EXPORT void sim_kernel_suite_struct_sizes(int32_t out[7]) {
+    out[0] = (int32_t)sizeof(SuitePackC);
+    out[1] = (int32_t)sizeof(StaticMapJobC);
+    out[2] = (int32_t)sizeof(ResInputsC);
+    out[3] = (int32_t)sizeof(RareBundleTemplateC);
+    out[4] = (int32_t)sizeof(MapOptionTemplateC);
+    out[5] = (int32_t)sizeof(BossSuiteTemplateC);
+    out[6] = (int32_t)sizeof(MapJobOutC);
 }

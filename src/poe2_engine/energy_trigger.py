@@ -7,6 +7,8 @@ side impacts of Spell Cascade or the Energy of further skills, is an open part o
 """
 from __future__ import annotations
 
+import inspect
+import json
 import re
 from copy import deepcopy
 from dataclasses import replace
@@ -374,6 +376,60 @@ def _free_spirit(gd, spec, free, need, locked: set[str] | frozenset[str] = froze
     return None
 
 
+def _witness_indices_for_trial(gd, spec: dict[str, Any], *, one_button: bool = False) -> list[int]:
+    """Return the exact 1-based socket group indices needed by `_value` / `paid_stats` for `spec`."""
+    skills = spec.get("skills") or ()
+    main_idx = max(1, int(spec.get("mainSocketGroup") or 1))
+    indices: list[int] = [main_idx]
+    pos = 0
+    for grp in skills:
+        gems = grp.get("gems") or ()
+        if not gems:
+            continue
+        pos += 1
+        if pos == main_idx:
+            continue
+        if grp.get("enabled", True) is False:
+            continue
+        lead_name = str(gems[0].get("name", "") or "").strip()
+        label = str(grp.get("label", "") or "")
+        if lead_name in HOSTS or (label.startswith(LABEL) and not label.startswith(DRIVER_LABEL)):
+            indices.append(pos)
+            continue
+        if one_button:
+            continue
+        if label.startswith(DRIVER_LABEL):
+            indices.append(pos)
+            continue
+        if grp.get("includeInFullDPS"):
+            continue
+        if label.strip().lower().startswith(_DISALLOWED_DRIVER_LABELS):
+            continue
+        d_gem = gd.gems_by_name.get(lead_name)
+        if (
+            d_gem is not None
+            and not d_gem.is_spirit
+            and not d_gem.spirit_cost
+            and "herald" not in set(d_gem.tags)
+            and can_drive(d_gem)
+        ):
+            indices.append(pos)
+    return indices
+
+
+def _fast_accepts_witness_indices(worker: Any) -> bool:
+    fast_fn = getattr(worker, "evaluate_skills_fast", None)
+    if not callable(fast_fn):
+        return False
+    try:
+        params = inspect.signature(fast_fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "witness_group_indices" in params or any(
+        p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+    )
+
+
 def trials(
     worker,
     gd,
@@ -388,25 +444,43 @@ def trials(
             or not open_rule(action=b.gem.name)):
         return
     last_config: dict[str, Any] | None = None
+    accepts_witness_indices = _fast_accepts_witness_indices(worker)
+    look_cache: dict[str, Any] = {}
 
-    def look(s):
+    def look(s, *, include_group_witness: bool = True, bypass_cache: bool = False):
         nonlocal last_config
         cfg = s["config"]
+        w_indices = _witness_indices_for_trial(gd, s, one_button=one_button) if include_group_witness else []
+        cache_key = None
+        if not bypass_cache:
+            cache_key = json.dumps(
+                {"skills": s["skills"], "config": cfg, "gw": include_group_witness, "wi": w_indices},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            cached = look_cache.get(cache_key)
+            if cached is not None:
+                return cached
         send_cfg = None if (last_config is not None and cfg == last_config) else cfg
-        res = worker.evaluate_skills_fast(s["skills"], 1, send_cfg, include_group_witness=True)
+        if include_group_witness and accepts_witness_indices and w_indices:
+            res = worker.evaluate_skills_fast(
+                s["skills"], 1, send_cfg, include_group_witness=True, witness_group_indices=w_indices,
+            )
+        else:
+            res = worker.evaluate_skills_fast(s["skills"], 1, send_cfg, include_group_witness=include_group_witness)
         if send_cfg is not None:
             last_config = dict(send_cfg)
+        if cache_key is not None and res.ok:
+            look_cache[cache_key] = res
         return res
 
     def eval_val(ev):
         return _value(gd, b.gem, ev, True) if one_button else _value(gd, b.gem, ev)
 
-    if not worker.evaluate_spec(dict(spec, includeExports=False)).ok:
-        return
-    last_config = dict(spec.get("config") or {})
-    start = look(spec)
+    start = worker.evaluate_spec(dict(spec, includeExports=False, includeGroupWitness=False))
     if not start.ok:
         return
+    last_config = dict(spec.get("config") or {})
     active = {g["name"] for group in spec["skills"] for g in group.get("gems") or () if g["name"] not in gd.support_gems_by_name}
     cap = 9 + sum("unset ring" in i["raw"].lower() for i in spec["items"])
     level = b.tier.character_level
@@ -427,7 +501,7 @@ def trials(
             blocked = [g for g in links if g["name"].lower() in NO_AILMENTS]
             for old in blocked:
                 links.remove(old)
-            if blocked and look(base).ok:
+            if blocked and look(base, include_group_witness=False, bypass_cache=True).ok:
                 taken = _families(gd, links)
                 pool = {s.name: s for s in supports(b.gem, 60) if s.name.lower() not in NO_AILMENTS and not support_family_keys(s) & taken}
                 rows = worker.score_supports([s.id for s in pool.values()], socket_group_index=1).get("scores") or {}

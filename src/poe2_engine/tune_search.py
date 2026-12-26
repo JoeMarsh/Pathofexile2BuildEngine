@@ -8,6 +8,8 @@ pricing and simulation) says that the build got better.
 """
 from __future__ import annotations
 
+import inspect
+import json
 import re
 import time
 from copy import deepcopy
@@ -177,11 +179,17 @@ def _worth(vec, tilt):
     return DAMAGE * v[0] + tilt * (0.6 * v[1] + 0.2 * v[2] + 0.2 * v[3]) + 0.002 * min(60.0, max(0.0, float(vec[4])))
 
 
-def _tree_edits(worker, gd, spec):
-    """Swaps of the least valuable leaves for a nearby notable."""
+def _tree_near_nodes(gd, spec):
+    """Allocated main-tree nodes and reachable neighborhood within `REACH` hops."""
     graph, root = _graph(gd, spec)
     used = set(map(int, spec["nodes"])) & set(graph)
     near = nx.multi_source_dijkstra_path_length(graph, sorted(used | {root}), cutoff=REACH)
+    return used, near
+
+
+def _tree_edits(worker, gd, spec):
+    """Swaps of the least valuable leaves for a nearby notable."""
+    used, near = _tree_near_nodes(gd, spec)
     raw = worker.score_passive_nodes(node_ids=sorted(near), include_allocated=True).get("scores") or {}
     for tilt in TILTS:
         value = {int(n): _worth(v, tilt) for n, v in raw.items()}
@@ -197,23 +205,38 @@ def _tree_edits(worker, gd, spec):
                     yield gain, "tree", f"{node}-{'.'.join(map(str, trial[2]))}", trial[0], 0.0
 
 
-def _anoint_edits(worker, gd, spec, tier):
-    from .gear import TIER_MAX_ANOINT_EMOTION, TIER_MODS, _anoint_recipe_max_tier, _get_anoint_recipes, _replace_amulet_anoint_in_raw
+def _anoint_candidate_ids(gd, spec, tier):
+    """Return `(amulet_item_index, {node_id: notable_name})` for legal anoint candidates, or None."""
+    from .gear import TIER_MAX_ANOINT_EMOTION, TIER_MODS, _anoint_recipe_max_tier, _get_anoint_recipes
 
     at = next((i for i, item in enumerate(spec["items"]) if item["slot"] == "Amulet" and ANOINT.search(item["raw"])), None)
     key = {"league_start": "starter", "mid_game": "mid"}.get(tier.rare_tier, tier.rare_tier)
     if at is None or not TIER_MODS.get(key, TIER_MODS["starter"]).get("use_anoint"):
-        return
+        return None
     recipes, cap = _get_anoint_recipes(gd.tree_version), TIER_MAX_ANOINT_EMOTION.get(tier.rare_tier, 11)
     taken = {gd.nodes[int(n)]["name"].casefold() for n in spec["nodes"]} | {ANOINT.search(spec["items"][at]["raw"]).group(1).casefold()}
     ids = {n: meta["name"] for n, meta in gd.nodes.items() if meta.get("isNotable") and meta["name"] in recipes
            and _anoint_recipe_max_tier(recipes[meta["name"]]) <= cap and meta["name"].casefold() not in taken}
+    return at, ids
+
+
+def _anoint_edits(worker, gd, spec, tier):
+    from .gear import _replace_amulet_anoint_in_raw
+
+    cands = _anoint_candidate_ids(gd, spec, tier)
+    if cands is None:
+        return
+    at, ids = cands
     raw = worker.score_passive_nodes(node_ids=sorted(ids), include_allocated=False).get("scores") or {}
     for tilt in TILTS:
         for n, vec in raw.items():
             trial = dict(spec, items=[dict(i) for i in spec["items"]])
             trial["items"][at]["raw"] = _replace_amulet_anoint_in_raw(trial["items"][at]["raw"], ids[int(n)])
             yield _worth(vec, tilt) - 1.0, "anoint", ids[int(n)], trial, 0.0
+
+
+_ORIG_TREE_EDITS = _tree_edits
+_ORIG_ANOINT_EDITS = _anoint_edits
 
 
 def _family(line):
@@ -306,17 +329,53 @@ _TREE_SPEC_KEYS = ("nodes", "attributeChoices", "weaponSets")
 _SKILLS_SPEC_KEYS = ("skills", "mainSocketGroup", "config")
 
 
-class _SpecEvaluator:
-    """Evaluates candidate specs via fast Lua tree/skill patches when the loaded baseline matches."""
+def _fn_accepts_kw(fn: Any, kw: str) -> bool:
+    if not callable(fn):
+        return False
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return kw in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
 
-    def __init__(self, worker):
+
+def _needs_screen_witnesses(b: Any) -> bool:
+    """True only when `tune_search.estimate()` actually reads `ev.group_witnesses` or witness-derived stats."""
+    ev_stats = getattr(getattr(b, "evaluation", None), "stats", None)
+    if ev_stats is not None:
+        untimed = getattr(ev_stats, "untimed_ratio", 1.0)
+        if untimed is not None and float(untimed) < 1.0:
+            return True
+    mult = getattr(b, "mult", 1.0)
+    if mult is not None and float(mult) > 1.0 and getattr(getattr(b, "encounter", None), "granted", None) is None:
+        return True
+    return False
+
+
+class _SpecEvaluator:
+    """Evaluates candidate specs via fast Lua tree/skill patches and caches node/mod scores per loaded spec."""
+
+    def __init__(self, worker, *, include_group_witness: bool = False):
         self.worker = worker
         self.loaded: dict[str, Any] | None = None
-        self._has_tree_fast = callable(getattr(worker, "evaluate_tree_fast", None))
-        self._has_skills_fast = callable(getattr(worker, "evaluate_skills_fast", None))
+        self._loaded_key_cache: str | None = None
+        self._include_group_witness = bool(include_group_witness)
+        tree_fn = getattr(worker, "evaluate_tree_fast", None)
+        skills_fn = getattr(worker, "evaluate_skills_fast", None)
+        self._has_tree_fast = callable(tree_fn)
+        self._has_skills_fast = callable(skills_fn)
+        self._tree_fast_accepts_gw = _fn_accepts_kw(tree_fn, "include_group_witness")
+        self._skills_fast_accepts_gw = _fn_accepts_kw(skills_fn, "include_group_witness")
+        # Bounded per-spec caches for stateless GetMiscCalculator() node/mod queries.
+        self._node_scores_cache: dict[str, dict[str, Any]] = {}
+        self._mod_scores_cache: dict[tuple[str, tuple[tuple[str, Any], ...]], dict[str, Any]] = {}
+
+    def set_include_group_witness(self, flag: bool) -> None:
+        self._include_group_witness = bool(flag)
 
     def invalidate(self) -> None:
         self.loaded = None
+        self._loaded_key_cache = None
 
     @staticmethod
     def _snapshot(spec: dict[str, Any]) -> dict[str, Any]:
@@ -326,43 +385,186 @@ class _SpecEvaluator:
             "skills": deepcopy({k: spec.get(k) for k in _SKILLS_SPEC_KEYS}),
         }
 
-    def evaluate(self, spec: dict[str, Any]):
+    def _loaded_key(self) -> str | None:
+        if self.loaded is None:
+            return None
+        if self._loaded_key_cache is None:
+            self._loaded_key_cache = json.dumps(self.loaded, sort_keys=True, separators=(",", ":"))
+        return self._loaded_key_cache
+
+    def _set_loaded(self, snap: dict[str, Any] | None) -> None:
+        self.loaded = snap
+        self._loaded_key_cache = None
+
+    def evaluate(self, spec: dict[str, Any], *, include_group_witness: bool | None = None):
+        gw = self._include_group_witness if include_group_witness is None else bool(include_group_witness)
         snap = self._snapshot(spec)
         if self.loaded is not None and snap["base"] == self.loaded["base"]:
             same_tree = snap["tree"] == self.loaded["tree"]
             same_skills = snap["skills"] == self.loaded["skills"]
-            if same_tree and not same_skills and self._has_skills_fast:
+            if same_tree and not same_skills and self._has_skills_fast and (not gw or self._skills_fast_accepts_gw):
                 cfg = (spec.get("config") or {}) if snap["skills"]["config"] != self.loaded["skills"]["config"] else None
-                ev = self.worker.evaluate_skills_fast(
-                    spec.get("skills") or [],
-                    int(spec.get("mainSocketGroup") or 1),
-                    cfg,
-                )
-                self.loaded = snap if ev.ok else None
+                if gw:
+                    ev = self.worker.evaluate_skills_fast(
+                        spec.get("skills") or [],
+                        int(spec.get("mainSocketGroup") or 1),
+                        cfg,
+                        include_group_witness=True,
+                    )
+                else:
+                    ev = self.worker.evaluate_skills_fast(
+                        spec.get("skills") or [],
+                        int(spec.get("mainSocketGroup") or 1),
+                        cfg,
+                    )
+                self._set_loaded(snap if ev.ok else None)
                 return ev
-            if same_skills and not same_tree and self._has_tree_fast and spec.get("classId") is not None:
+            if same_skills and not same_tree and self._has_tree_fast and spec.get("classId") is not None and (not gw or self._tree_fast_accepts_gw):
+                tree_kw: dict[str, Any] = {
+                    "attribute_choices": spec.get("attributeChoices") or {},
+                    "weapon_sets": spec.get("weaponSets") or {},
+                    "active_weapon_set": spec.get("activeWeaponSet"),
+                    "include_exports": False,
+                }
+                if gw:
+                    tree_kw["include_group_witness"] = True
                 ev = self.worker.evaluate_tree_fast(
                     int(spec["classId"]),
                     int(spec.get("ascendancyId") or 0),
                     list(spec.get("nodes") or ()),
-                    attribute_choices=spec.get("attributeChoices") or {},
-                    weapon_sets=spec.get("weaponSets") or {},
-                    active_weapon_set=spec.get("activeWeaponSet"),
-                    include_exports=False,
+                    **tree_kw,
                 )
-                self.loaded = snap if ev.ok else None
+                self._set_loaded(snap if ev.ok else None)
                 return ev
-        ev = self.worker.evaluate_spec(dict(spec, includeExports=False))
-        self.loaded = snap if ev.ok else None
+        # Explicitly set includeGroupWitness so restore_priced_build's True never leaks into fast screen evals.
+        ev = self.worker.evaluate_spec(dict(spec, includeExports=False, includeGroupWitness=gw))
+        self._set_loaded(snap if ev.ok else None)
         return ev
 
     def ensure_loaded(self, spec: dict[str, Any]) -> None:
         if self.loaded == self._snapshot(spec):
             return
-        self.evaluate(spec)
+        self.evaluate(spec, include_group_witness=False)
+
+    def score_passive_nodes(
+        self,
+        node_ids: list[int] | None = None,
+        *,
+        include_allocated: bool = True,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        key = self._loaded_key()
+        if key is None or not node_ids or kwargs:
+            return self.worker.score_passive_nodes(
+                node_ids=node_ids, include_allocated=include_allocated, **kwargs
+            )
+        req_ids = [int(n) for n in node_ids]
+        alloc_nodes = {int(n) for n in (self.loaded["tree"].get("nodes") or ())}
+        bucket = self._node_scores_cache.get(key)
+        if bucket is None:
+            if len(self._node_scores_cache) >= 8:
+                self._node_scores_cache.clear()
+            bucket = {
+                "inc_alloc_queried": set(),
+                "inc_alloc_scores": {},
+                "unalloc_queried": set(),
+                "unalloc_scores": {},
+            }
+            self._node_scores_cache[key] = bucket
+
+        if include_allocated:
+            # Unallocated nodes queried with include_allocated=False already have identical add-node scores.
+            missing = [
+                n for n in req_ids
+                if n not in bucket["inc_alloc_queried"]
+                and (n in alloc_nodes or n not in bucket["unalloc_queried"])
+            ]
+            if missing:
+                res = self.worker.score_passive_nodes(node_ids=missing, include_allocated=True)
+                if res.get("ok") is False:
+                    return res
+                scores = res.get("scores") or {}
+                bucket["inc_alloc_queried"].update(missing)
+                for raw_id, vec in scores.items():
+                    nid = int(raw_id)
+                    bucket["inc_alloc_scores"][nid] = vec
+                    if nid not in alloc_nodes:
+                        bucket["unalloc_scores"][nid] = vec
+                bucket["unalloc_queried"].update(n for n in missing if n not in alloc_nodes)
+            out_scores = {}
+            for n in req_ids:
+                if n in bucket["inc_alloc_scores"]:
+                    out_scores[str(n)] = bucket["inc_alloc_scores"][n]
+                elif n not in alloc_nodes and n in bucket["unalloc_scores"]:
+                    out_scores[str(n)] = bucket["unalloc_scores"][n]
+            return {"ok": True, "scores": out_scores}
+
+        # include_allocated=False: unallocated nodes already scored under include_allocated=True are bit-exact hits.
+        missing = [
+            n for n in req_ids
+            if n not in bucket["unalloc_queried"]
+            and (n in alloc_nodes or n not in bucket["inc_alloc_queried"])
+        ]
+        if missing:
+            res = self.worker.score_passive_nodes(node_ids=missing, include_allocated=False)
+            if res.get("ok") is False:
+                return res
+            scores = res.get("scores") or {}
+            bucket["unalloc_queried"].update(missing)
+            for raw_id, vec in scores.items():
+                nid = int(raw_id)
+                bucket["unalloc_scores"][nid] = vec
+                if nid not in alloc_nodes:
+                    bucket["inc_alloc_scores"][nid] = vec
+            bucket["inc_alloc_queried"].update(n for n in missing if n not in alloc_nodes)
+        out_scores = {}
+        for n in req_ids:
+            if n in bucket["unalloc_scores"]:
+                out_scores[str(n)] = bucket["unalloc_scores"][n]
+            elif n not in alloc_nodes and n in bucket["inc_alloc_scores"]:
+                out_scores[str(n)] = bucket["inc_alloc_scores"][n]
+        return {"ok": True, "scores": out_scores}
+
+    def score_candidate_mods(self, mod_lines: list[str], **kwargs: Any) -> dict[str, Any]:
+        key = self._loaded_key()
+        if key is None or not mod_lines:
+            return self.worker.score_candidate_mods(mod_lines, **kwargs)
+        req_lines = [str(m) for m in mod_lines if str(m).strip()]
+        ckey = (key, tuple(sorted(kwargs.items())))
+        bucket = self._mod_scores_cache.get(ckey)
+        if bucket is None:
+            if len(self._mod_scores_cache) >= 8:
+                self._mod_scores_cache.clear()
+            bucket = {"queried": set(), "scores": {}}
+            self._mod_scores_cache[ckey] = bucket
+        missing = [ln for ln in req_lines if ln not in bucket["queried"]]
+        if missing:
+            res = self.worker.score_candidate_mods(missing, **kwargs)
+            if res.get("ok") is False:
+                return res
+            scores = res.get("scores") or {}
+            bucket["queried"].update(missing)
+            bucket["scores"].update(scores)
+        return {"ok": True, "scores": {ln: bucket["scores"][ln] for ln in req_lines if ln in bucket["scores"]}}
 
     def __getattr__(self, name: str):
         return getattr(self.worker, name)
+
+
+def _prefetch_number_scores(evaluator: _SpecEvaluator, gd, spec: dict[str, Any], tier) -> None:
+    """Merge `_anoint_edits` and `_tree_edits` passive node scoring into a single Lua RPC when both are active."""
+    if (
+        _anoint_edits is not _ORIG_ANOINT_EDITS
+        or _tree_edits is not _ORIG_TREE_EDITS
+        or not callable(getattr(evaluator.worker, "score_passive_nodes", None))
+        or evaluator.loaded is None
+    ):
+        return
+    _, near = _tree_near_nodes(gd, spec)
+    anoint = _anoint_candidate_ids(gd, spec, tier)
+    union_ids = sorted(set(near) | (set(anoint[1]) if anoint is not None else set()))
+    if union_ids:
+        evaluator.score_passive_nodes(node_ids=union_ids, include_allocated=True)
 
 
 def _support_edits(worker, gd, b, spec, ev, economy, remaining, locked):
@@ -381,7 +583,7 @@ def _support_edits(worker, gd, b, spec, ev, economy, remaining, locked):
         del empty["skills"][index]["gems"][i]
         options = {s.name: (s, price - refund) for s, price in _eligible(gd, empty, index, pool, economy, remaining + refund)
                    if s.name != old.name}
-        if not options or not ev_helper.evaluate(empty).ok:
+        if not options or not ev_helper.evaluate(empty, include_group_witness=False).ok:
             continue
         rows = worker.score_supports([s.id for s, _ in options.values()], socket_group_index=index + 1).get("scores") or {}
         for row in rows.values():
@@ -540,7 +742,9 @@ def _weapon_layout_edits(worker, gd, b, spec, *, locks: set[str] | frozenset[str
 
     trial = dict(spec, items=new_items)
     if worker is not None and hasattr(worker, "evaluate_spec"):
-        ev_trial = worker.evaluate_spec(dict(trial, includeExports=False))
+        orig_gw = trial.get("includeGroupWitness")
+        eval_trial = dict(trial, includeExports=False, includeGroupWitness=False)
+        ev_trial = worker.evaluate_spec(eval_trial)
         if not ev_trial.ok:
             return []
         protected = {"Weapon 1", "Weapon 2"} | {
@@ -550,10 +754,10 @@ def _weapon_layout_edits(worker, gd, b, spec, *, locks: set[str] | frozenset[str
         }
         target_res = float(getattr(b.tier, "target_min_ele_res", 75.0) or 75.0)
         trial_reb, ev_reb = uniques.rebalance_spec_for_uniques(
-            worker, trial, ev_trial, protected, target_ele_res=target_res
+            worker, eval_trial, ev_trial, protected, target_ele_res=target_res
         )
         if ev_reb.ok:
-            trial = trial_reb
+            eval_trial = trial_reb
             ev_trial = ev_reb
         if ev_trial.ok and (
             ev_trial.stats.req_str > ev_trial.stats.str_val + 0.5
@@ -561,10 +765,15 @@ def _weapon_layout_edits(worker, gd, b, spec, *, locks: set[str] | frozenset[str
             or ev_trial.stats.req_int > ev_trial.stats.int_val + 0.5
         ):
             trial_attr, ev_attr, _ = uniques.repair_rare_item_attributes(
-                worker, gd, trial, ev_trial, rare_tier=rare_tier, target_ele_res=target_res
+                worker, gd, eval_trial, ev_trial, rare_tier=rare_tier, target_ele_res=target_res
             )
             if ev_attr.ok:
-                trial = trial_attr
+                eval_trial = trial_attr
+        trial = dict(eval_trial)
+        if orig_gw is None:
+            trial.pop("includeGroupWitness", None)
+        else:
+            trial["includeGroupWitness"] = orig_gw
         # Restore distinct Weapon Set 2 swaps if suffix rebalancing synced them to Weapon 1/2
         if has_distinct_w1_swap or has_distinct_w2_swap:
             restored_items = []
@@ -594,7 +803,7 @@ def _wither_aura(worker, gd, b, spec):
     if link is not None and b.tier.character_level >= 70 and gd.can_support_gem(gem, link):
         gems.append(dict(id=link.id, name=link.name, level=1, quality=0))
     trial = dict(spec, skills=[*spec["skills"], dict(label=WITHER, enabled=True, includeInFullDPS=False, set1=True, set2=True, gems=gems)])
-    s = worker.evaluate_spec(dict(trial, includeExports=False)).stats
+    s = worker.evaluate_spec(dict(trial, includeExports=False, includeGroupWitness=False)).stats
     burns = s.total_dot_dps > 0.1 * s.effective_dps
     return trial if s.spirit_unreserved >= 0 and burns and boss_in_presence(b.gem, s) else None
 
@@ -620,7 +829,7 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
     failed, missed, misjudged = set(), set(), set()
     # A hardcore build that passes the stress check always outranks one that fails it, whatever they score.
     must_pass = entry.playstyle == "hardcore" and base["hc_stress_passed"]
-    evaluator = _SpecEvaluator(worker)
+    evaluator = _SpecEvaluator(worker, include_group_witness=_needs_screen_witnesses(b))
     incumbent_rough: float | None = None
     last_rough: float | None = None
 
@@ -670,6 +879,7 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
         row.update(fitness=out["fitness"], before=best["fitness"], status="kept" if kept else "not_better")
         if kept:
             best, b = out, restored
+            evaluator.set_include_group_witness(_needs_screen_witnesses(b))
         else:
             failed.update(steps)
         return kept
@@ -742,8 +952,9 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
             if passes > 1:
                 evaluator.ensure_loaded(spec)  # The calls below score the loaded build.
             if family == "numbers":
-                edits = [*_affix_edits(worker, gd, spec, b.tier), *_anoint_edits(worker, gd, spec, b.tier),
-                         *_coin_edits(worker, spec, b.tier), *_tree_edits(worker, gd, spec)]
+                _prefetch_number_scores(evaluator, gd, spec, b.tier)
+                edits = [*_affix_edits(evaluator, gd, spec, b.tier), *_anoint_edits(evaluator, gd, spec, b.tier),
+                         *_coin_edits(evaluator, spec, b.tier), *_tree_edits(evaluator, gd, spec)]
             else:
                 edits = [*_support_edits(evaluator, gd, b, spec, ev, economy, ceiling - spent, locks)]
             tree_queue, other_queue, seen = [], [], set()

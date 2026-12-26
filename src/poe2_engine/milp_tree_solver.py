@@ -14,11 +14,14 @@ Replaces hand-written keyword node heuristics with:
 from __future__ import annotations
 
 import time
-from collections import Counter
+import weakref
+from collections import Counter, deque
 from dataclasses import dataclass, field
+from itertools import count
 from typing import Any
 
 import networkx as nx
+from networkx.classes.filters import no_filter as _NX_NO_FILTER, show_nodes as _NX_SHOW_NODES
 
 from poe2_engine.config import BudgetTier
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
@@ -226,6 +229,210 @@ def _scalarize_node_vectors(
     return node_weights
 
 
+_ADJ_CACHE: dict[
+    int,
+    tuple[
+        weakref.ref[Any],
+        int,
+        dict[Any, Any],
+        dict[int, tuple[int, ...]],
+        tuple[int, ...] | None,
+        dict[int, int] | None,
+        list[tuple[int, ...]] | None,
+    ],
+] = {}
+_ADJ_VER_KEY = "_poe2_milp_adj_ver"
+_ADJ_VER_COUNTER = count(1)
+
+
+def _adj_map(graph: nx.Graph) -> dict[int, tuple[int, ...]]:
+    """Return a cached `{node: (neighbor, ...)}` adjacency-tuple map for `graph`.
+
+    Preserves exact NetworkX neighbor iteration order for 100% bit-exact parity.
+    Uses `weakref` eviction + NetworkX's `__networkx_cache__` mutation-invalidation
+    dict so lookups stay O(1), never leak memory or collide on reused `id()`, and
+    automatically rebuild if the graph (or a SubGraph's base graph) is mutated.
+    """
+    base: Any = graph
+    is_view = False
+    while hasattr(base, "_graph"):
+        is_view = True
+        node_ok = getattr(base, "_NODE_OK", None)
+        edge_ok = getattr(base, "_EDGE_OK", None)
+        if not (
+            (node_ok is None or node_ok is _NX_NO_FILTER or isinstance(node_ok, _NX_SHOW_NODES))
+            and (edge_ok is None or edge_ok is _NX_NO_FILTER)
+        ):
+            return {u: tuple(nbrs) for u, nbrs in graph._adj.items()}
+        base = base._graph
+
+    nx_cache = getattr(base, "__networkx_cache__", None)
+    if not isinstance(nx_cache, dict):
+        return {u: tuple(graph.neighbors(u)) for u in graph}
+
+    gid = id(graph)
+    ver = nx_cache.get(_ADJ_VER_KEY)
+    entry = _ADJ_CACHE.get(gid)
+    if entry is not None and entry[0]() is graph and ver is not None and entry[1] == ver and entry[2] is nx_cache:
+        return entry[3]
+
+    if ver is None:
+        ver = next(_ADJ_VER_COUNTER)
+        nx_cache[_ADJ_VER_KEY] = ver
+
+    if (
+        is_view
+        and getattr(graph, "_graph", None) is base
+        and isinstance(getattr(graph, "_NODE_OK", None), _NX_SHOW_NODES)
+        and getattr(graph, "_EDGE_OK", None) is _NX_NO_FILTER
+    ):
+        keep = graph._NODE_OK.nodes
+        base_adj = _adj_map(base)
+        adj: dict[int, tuple[int, ...]] = {
+            u: tuple(v for v in nbrs if v in keep)
+            for u, nbrs in base_adj.items()
+            if u in keep
+        }
+    else:
+        adj = {u: tuple(nbrs) for u, nbrs in graph._adj.items()}
+
+    def _evict(_ref: Any, _gid: int = gid) -> None:
+        cur = _ADJ_CACHE.get(_gid)
+        if cur is not None and cur[0] is _ref:
+            _ADJ_CACHE.pop(_gid, None)
+
+    try:
+        ref = weakref.ref(graph, _evict)
+    except TypeError:
+        return adj
+    _ADJ_CACHE[gid] = (ref, ver, nx_cache, adj, None, None, None)
+    return adj
+
+
+def _adj_indexed(
+    graph: nx.Graph,
+) -> tuple[dict[int, tuple[int, ...]], tuple[int, ...], dict[int, int], list[tuple[int, ...]]]:
+    """Return cached `(adj, idx_to_id, id_to_idx, adj_i)` dense 0..N-1 graph structures."""
+    adj = _adj_map(graph)
+    gid = id(graph)
+    entry = _ADJ_CACHE.get(gid)
+    if entry is not None and entry[0]() is graph and entry[3] is adj and entry[4] is not None:
+        return adj, entry[4], entry[5], entry[6]  # type: ignore[return-value]
+    idx_to_id = tuple(adj.keys())
+    id_to_idx = {nid: i for i, nid in enumerate(idx_to_id)}
+    adj_i = [tuple(id_to_idx[v] for v in adj[nid]) for nid in idx_to_id]
+    if entry is not None and entry[0]() is graph and entry[3] is adj:
+        _ADJ_CACHE[gid] = (entry[0], entry[1], entry[2], adj, idx_to_id, id_to_idx, adj_i)
+    return adj, idx_to_id, id_to_idx, adj_i
+
+
+def _bidirectional_shortest_path(
+    adj: dict[int, tuple[int, ...]],
+    source: int,
+    target: int,
+) -> list[int] | None:
+    """Bit-exact equivalent of `nx.shortest_path(g, source, target)` over `adj`."""
+    if source not in adj or target not in adj:
+        return None
+    if target == source:
+        return [source]
+    pred: dict[int, int | None] = {source: None}
+    succ: dict[int, int | None] = {target: None}
+    forward_fringe = [source]
+    reverse_fringe = [target]
+    meet: int | None = None
+    while forward_fringe and reverse_fringe:
+        if len(forward_fringe) <= len(reverse_fringe):
+            this_level = forward_fringe
+            forward_fringe = []
+            for v in this_level:
+                for w in adj[v]:
+                    if w not in pred:
+                        forward_fringe.append(w)
+                        pred[w] = v
+                    if w in succ:
+                        meet = w
+                        break
+                if meet is not None:
+                    break
+        else:
+            this_level = reverse_fringe
+            reverse_fringe = []
+            for v in this_level:
+                for w in adj[v]:
+                    if w not in succ:
+                        succ[w] = v
+                        reverse_fringe.append(w)
+                    if w in pred:
+                        meet = w
+                        break
+                if meet is not None:
+                    break
+        if meet is not None:
+            break
+    if meet is None:
+        return None
+    path: list[int] = []
+    w: int | None = meet
+    while w is not None:
+        path.append(w)
+        w = pred[w]
+    path.reverse()
+    w = succ[meet]
+    while w is not None:
+        path.append(w)
+        w = succ[w]
+    return path
+
+
+def _is_connected_in(
+    adj: dict[int, tuple[int, ...]],
+    nodes: set[int],
+    start: int,
+) -> bool:
+    """Return True iff `nodes` (containing `start`) induces a connected subgraph in `adj`."""
+    if len(nodes) <= 1:
+        return True
+    seen = {start}
+    seen_add = seen.add
+    stack = [start]
+    stack_append = stack.append
+    stack_pop = stack.pop
+    while stack:
+        u = stack_pop()
+        for v in adj[u]:
+            if v in nodes and v not in seen:
+                seen_add(v)
+                stack_append(v)
+    return len(seen) == len(nodes)
+
+
+def _bfs_distances(
+    adj: dict[int, tuple[int, ...]],
+    sources: Any,
+    cutoff: int,
+) -> dict[int, int]:
+    """Multi-source BFS shortest-path hop distances up to `cutoff` over `adj`."""
+    dists: dict[int, int] = {}
+    frontier: list[int] = []
+    for s in sources:
+        if s in adj and s not in dists:
+            dists[s] = 0
+            frontier.append(s)
+    for depth in range(1, cutoff + 1):
+        if not frontier:
+            break
+        next_frontier: list[int] = []
+        next_append = next_frontier.append
+        for u in frontier:
+            for v in adj[u]:
+                if v not in dists:
+                    dists[v] = depth
+                    next_append(v)
+        frontier = next_frontier
+    return dists
+
+
 def solve_mwcs_steiner(
     g: nx.Graph,
     root: int,
@@ -240,96 +447,205 @@ def solve_mwcs_steiner(
     Returns `(ordered_main_nodes_excluding_root, total_weight, solve_seconds)`.
     """
     t0 = time.perf_counter()
-    prot = {n for n in (protected_nodes or set()) if n in g} | {root}
+    adj, idx_to_id, id_to_idx, adj_i = _adj_indexed(g)
+    if root not in adj or max_passives <= 0:
+        return [], 0.0, time.perf_counter() - t0
+    prot = {n for n in (protected_nodes or set()) if n in adj} | {root}
 
     # Ensure protected set is connected to root
     alloc: set[int] = {root}
     for p in sorted(prot):
         if p == root or p in alloc:
             continue
-        try:
-            path = nx.shortest_path(g, root, p)
-            if len((alloc | set(path)) - {root}) <= max_passives:
-                alloc.update(path)
-        except Exception:
-            pass
+        path = _bidirectional_shortest_path(adj, root, p)
+        if path is not None and len((alloc | set(path)) - {root}) <= max_passives:
+            alloc.update(path)
     prot_conn = set(alloc)
 
+    w_get = node_weights.get
+    n_nodes = len(idx_to_id)
+    w_arr: list[float] = [float(w_get(nid, 0.0)) for nid in idx_to_id]
+    max_abs_w = max((abs(w) for w in w_arr), default=0.0)
+    sorted_pos_nodes = sorted(
+        ((w, i) for i, w in enumerate(w_arr) if w > 0.0),
+        reverse=True,
+    )
+
+    vis = [0] * n_nodes
+    par = [0] * n_nodes
+    pw_arr = [0.0] * n_nodes
+    in_cur_arr = [0] * n_nodes
+    stamp = 0
+    cur_stamp = 0
+
     def _fill(start_set: set[int], banned: set[int] | None = None, hop_lim: int = max_hop) -> set[int]:
+        nonlocal stamp, cur_stamp
         cur = set(start_set)
-        ban = banned or set()
+        ban_idx = [id_to_idx[b] for b in banned] if banned else ()
+        # Conservative IEEE-754 non-associativity bound (~1000x above worst-case rounding).
+        err_bound = 4.0 * max(1, hop_lim) * 1e-13 * max_abs_w + 1e-14
+        cur_stamp += 1
+        c_mark = cur_stamp
+        for u in cur:
+            in_cur_arr[id_to_idx[u]] = c_mark
+
         while len(cur) - 1 < max_passives:
             rem = max_passives - (len(cur) - 1)
-            lim = min(rem, hop_lim)
-            d_cur: dict[int, int] = {u: 0 for u in cur}
-            par: dict[int, int] = {}
-            q = list(cur)
-            head = 0
-            while head < len(q):
-                u = q[head]
-                head += 1
-                du = d_cur[u]
-                if du >= lim:
-                    continue
-                for v in g.neighbors(u):
-                    if v not in d_cur and v not in ban:
-                        d_cur[v] = du + 1
-                        par[v] = u
-                        q.append(v)
+            lim = rem if rem < hop_lim else hop_lim
+            if lim <= 0:
+                break
+            stamp += 1
+            s_mark = stamp
+            # Preserve exact CPython set iteration order of `cur` for 100% bit-exact parent ties.
+            frontier = [id_to_idx[u] for u in cur]
+            for ui in frontier:
+                vis[ui] = s_mark
+                pw_arr[ui] = 0.0
+            for bi in ban_idx:
+                vis[bi] = s_mark
+
+            # Quick check: if no unvisited node with weight > 1e-5 exists, no path can qualify.
+            has_pos_target = False
+            for w_val, idx_n in sorted_pos_nodes:
+                if w_val <= 1e-5:
+                    break
+                if vis[idx_n] != s_mark:
+                    has_pos_target = True
+                    break
+            if not has_pos_target:
+                break
 
             best_eff = 1e-6
-            best_path: list[int] | None = None
-            for v, dv in d_cur.items():
-                if dv == 0 or dv > rem:
-                    continue
-                wv = node_weights.get(v, 0.0)
-                if wv <= 1e-5:
-                    continue
-                path: list[int] = []
-                p = v
-                pw = 0.0
-                while p not in cur:
-                    path.append(p)
-                    pw += node_weights.get(p, 0.0)
-                    p = par[p]
-                eff = pw / len(path)
-                if eff > best_eff:
-                    best_eff = eff
-                    best_path = path
-            if not best_path:
+            best_vi = -1
+
+            for depth in range(1, lim + 1):
+                if not frontier:
+                    break
+                last_level = depth == lim
+                next_f: list[int] = []
+                next_append = next_f.append
+                max_next_w = -1e308
+                if depth == 1:
+                    for u in frontier:
+                        for v in adj_i[u]:
+                            if vis[v] != s_mark:
+                                vis[v] = s_mark
+                                par[v] = u
+                                wv = w_arr[v]
+                                if not last_level:
+                                    pw_arr[v] = wv
+                                    next_append(v)
+                                    if wv > max_next_w:
+                                        max_next_w = wv
+                                if wv > 1e-5 and wv > best_eff:
+                                    best_eff = wv
+                                    best_vi = v
+                else:
+                    inv_d = 1.0 / depth
+                    for u in frontier:
+                        wu = pw_arr[u]
+                        for v in adj_i[u]:
+                            if vis[v] != s_mark:
+                                vis[v] = s_mark
+                                par[v] = u
+                                wv = w_arr[v]
+                                pw_v = wu + wv
+                                if not last_level:
+                                    pw_arr[v] = pw_v
+                                    next_append(v)
+                                    if pw_v > max_next_w:
+                                        max_next_w = pw_v
+                                if wv > 1e-5 and (pw_v * inv_d + err_bound) > best_eff:
+                                    # Exact backward-walk sum guarantees 100% IEEE-754 bit-exactness.
+                                    p = v
+                                    pw = 0.0
+                                    while in_cur_arr[p] != c_mark:
+                                        pw += w_arr[p]
+                                        p = par[p]
+                                    eff = pw / depth
+                                    if eff > best_eff:
+                                        best_eff = eff
+                                        best_vi = v
+                if last_level or not next_f:
+                    break
+                # Exact branch-and-bound over remaining UNVISITED positive nodes:
+                # any deeper path of length depth+k uses k distinct unvisited nodes (vis[i] != s_mark),
+                # and its destination must have w > 1e-5.
+                rem_steps = lim - depth
+                can_beat = False
+                acc_u = 0.0
+                k = 0
+                for w_val, idx_n in sorted_pos_nodes:
+                    if vis[idx_n] != s_mark:
+                        if k == 0 and w_val <= 1e-5:
+                            break
+                        k += 1
+                        acc_u += w_val
+                        if (max_next_w + acc_u) / (depth + k) + err_bound > best_eff:
+                            can_beat = True
+                            break
+                        if k == rem_steps:
+                            break
+                if not can_beat:
+                    break
+                frontier = next_f
+
+            if best_vi < 0:
                 break
-            cur.update(best_path)
+            p = best_vi
+            while in_cur_arr[p] != c_mark:
+                in_cur_arr[p] = c_mark
+                cur.add(idx_to_id[p])
+                p = par[p]
         return cur
 
     alloc = _fill(alloc, hop_lim=max_hop)
-    cur_val = sum(node_weights.get(n, 0.0) for n in alloc if n != root)
+    cur_val = sum(w_get(n, 0.0) for n in alloc if n != root)
 
     # Subtree 2-Opt: prune lowest average-weight removable branch (1..14 nodes) & re-attach higher-yield branch
     for _ in range(two_opt_rounds):
-        sub = g.subgraph(alloc)
-        bfs_t = nx.bfs_tree(sub, root)
+        seen_bfs = {root}
+        seen_bfs_add = seen_bfs.add
+        bfs_order = [root]
+        bfs_append = bfs_order.append
+        children: dict[int, list[int]] = {}
+        head = 0
+        while head < len(bfs_order):
+            u = bfs_order[head]
+            head += 1
+            ch: list[int] = []
+            for v in adj[u]:
+                if v in alloc and v not in seen_bfs:
+                    seen_bfs_add(v)
+                    bfs_append(v)
+                    ch.append(v)
+            if ch:
+                children[u] = ch
+
         desc_map: dict[int, set[int]] = {}
-        for u in reversed(list(nx.topological_sort(bfs_t))):
+        for u in reversed(bfs_order):
             ds = {u}
-            for c in bfs_t.successors(u):
-                ds |= desc_map[c]
+            ch_u = children.get(u)
+            if ch_u:
+                for c in ch_u:
+                    ds |= desc_map[c]
             desc_map[u] = ds
 
         cands: list[tuple[float, int, set[int]]] = []
         for u, ds in desc_map.items():
             if u == root or len(ds) > 14 or (ds & prot_conn):
                 continue
-            val = sum(node_weights.get(x, 0.0) for x in ds)
+            val = sum(w_get(x, 0.0) for x in ds)
             cands.append((val / len(ds), u, ds))
         cands.sort(key=lambda x: x[0])
 
         improved = False
         for _avg_w, _u, ds in cands[:10]:
             rem_set = alloc - ds
-            if not nx.is_connected(g.subgraph(rem_set)):
+            if not _is_connected_in(adj, rem_set, root):
                 continue
             trial = _fill(rem_set, banned=ds, hop_lim=min(12, max_hop))
-            t_val = sum(node_weights.get(n, 0.0) for n in trial if n != root)
+            t_val = sum(w_get(n, 0.0) for n in trial if n != root)
             if t_val > cur_val + 1e-4:
                 alloc = trial
                 cur_val = t_val
@@ -339,14 +655,14 @@ def solve_mwcs_steiner(
             break
 
     # BFS-ordered valid node list excluding root
-    visited = {root}
-    q = [root]
+    visited_ord = {root}
+    q = deque([root])
     ordered: list[int] = []
     while q:
-        u = q.pop(0)
-        for v in g.neighbors(u):
-            if v in alloc and v not in visited:
-                visited.add(v)
+        u = q.popleft()
+        for v in adj[u]:
+            if v in alloc and v not in visited_ord:
+                visited_ord.add(v)
                 ordered.append(v)
                 q.append(v)
 
@@ -441,7 +757,8 @@ def optimize_passive_tree_node_power(
     best_main, best_attr, best_ev, best_sc, best_obj = cur_main, cur_attr, cur_ev, cur_sc, cur_obj
 
     # Reachable subgraph excluding non-protected keystones
-    dists_from_root = nx.single_source_shortest_path_length(g, root, cutoff=bfs_radius)
+    adj_g = _adj_map(g)
+    dists_from_root = _bfs_distances(adj_g, (root,), cutoff=bfs_radius)
     reachable_set = {
         nid for nid in dists_from_root
         if nid == root or not (game_data.nodes.get(nid, {}).get("isKeystone") and nid not in prot)
@@ -502,7 +819,7 @@ def optimize_passive_tree_node_power(
             scales = list(pareto_def_scales)
         else:
             # Focused Round 2+: re-score current tree + positive notables + 3-hop halo (~200-300 mods = ~1.2s!)
-            halo = nx.multi_source_dijkstra_path_length(sub_g, set(cur_main) | {root}, cutoff=3)
+            halo = _bfs_distances(_adj_map(sub_g), set(cur_main) | {root}, cutoff=3)
             score_ids = sorted((set(cur_main) | positive_notables | (set(halo.keys()) & set(common_smalls))) - {root})
             scales = sorted({
                 max(0.25, round(best_def_scale * m, 2))

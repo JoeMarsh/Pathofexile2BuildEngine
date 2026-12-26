@@ -23,6 +23,9 @@ from poe2_engine.pob_runtime import BuildStats, EvaluationResult
 from poe2_engine import pinnacle as ash
 from . import combat_mechanics as _combat_mechanics
 from . import map_device as _map_device
+
+_DEFAULT_RANDOM = random.Random
+_DEFAULT_MAP_WORKLOAD = _map_device.workload
 from . import official_credit as _official_credit
 from . import rotation_optimizer as _rotation_optimizer
 from . import sim_native
@@ -933,6 +936,9 @@ def _prepare_mitigation(
         return raw * (1.0 - (pdr if pdr < max_pdr else max_pdr)) * other_mult
 
     return mitigate
+
+
+_DEFAULT_PREPARE_MITIGATION = _prepare_mitigation
 
 
 def _evasion_avoid_prob(
@@ -2153,7 +2159,7 @@ class _PreparedBossSetup:
         "no_life_flask_recovery", "life_regen_pos", "es_regen_val", "es_leech_val",
         "life_gain_base", "life_leech_val", "life_leech_overflow",
         "evasion_ghost_base", "es_sac_thresh", "es_sac_div", "fire_nuke_mult", "crit_chance",
-        "evade_cache", "ele_cache", "opening_shrouds_no_carry", "native_cache",
+        "evade_cache", "ele_cache", "opening_shrouds_no_carry", "native_cache", "clips",
     )
 
     def __init__(
@@ -2464,6 +2470,7 @@ class _PreparedBossSetup:
         self.ele_cache: dict[str, tuple[float, Any]] = {}
         self.opening_shrouds_no_carry: int | None = None
         self.native_cache: dict[tuple[Any, ...], Any] = {}
+        self.clips = _ClipClock.of(stats)
 
     def get_evade(self, boss_acc: float) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
         cached = self.evade_cache.get(boss_acc)
@@ -2518,6 +2525,7 @@ def simulate_boss_encounter(
     main_geometry: Any | None = None,
     partner_geometry: Any | None = None,
     _prepared: _PreparedBossSetup | None = None,
+    _native_ok: bool | None = None,
 ) -> BossSimReport:
     """Run Monte Carlo tick-by-tick PoE2 boss combat simulations (v3: paused active clocks, build-adjusted dodging, separate Kill TTK)."""
     boss = BOSS_PROFILES[profile] if isinstance(profile, str) else profile
@@ -2537,10 +2545,7 @@ def simulate_boss_encounter(
         extra_portals = _ep if _ep > 0 else 0
     else:
         extra_portals = int(boss.retries_allowed) if ps == "softcore" else 0
-    rng = random.Random(seed)
-    std_rng = type(rng) is random.Random
-    rand = rng.random
-    rng_uniform = rng.uniform
+    std_rng = random.Random is _DEFAULT_RANDOM
     rec_m = float(recovery_mult)
     if rec_m < 0.10:
         rec_m = 0.10
@@ -2576,7 +2581,6 @@ def simulate_boss_encounter(
     has_ghost_dance = prep.has_ghost_dance
     conv = prep.conv
     remnant_rule = prep.remnant_rule
-    remnant_rng = random.Random(f"remnants-{seed}") if remnant_rule else None
     has_time_of_need = prep.has_time_of_need
     has_alchemist_boon = prep.has_alchemist_boon
     boss_interval_mult = prep.base_boss_interval_mult / mspd_m
@@ -2670,7 +2674,6 @@ def simulate_boss_encounter(
     ailment_tick = prep.ailment_tick
     flows = prep.flows
     uses = prep.uses
-    use_rng = random.Random(f"uses-{seed}") if uses is not None else None
     life_remnant_gain = prep.life_remnant_gain
     phys_taken = prep.phys_taken
     cc_duration_s = prep.cc_duration_s
@@ -2772,11 +2775,19 @@ def simulate_boss_encounter(
         and std_rng
         and use_inline_fresh_boss
         and use_inline_hit
+        and _prepare_mitigation is _DEFAULT_PREPARE_MITIGATION
         and _RunningLeech.after is _DEFAULT_RUNNING_LEECH_AFTER
         and _RunningLeech.share is _DEFAULT_RUNNING_LEECH_SHARE
-        and sim_native.is_available()
+        and (_native_ok if _native_ok is not None else sim_native.is_available())
     ):
-        _nat_key = (id(boss), id(script), damage_required, rec_m, dmg_m, mspd_m, boss_acc)
+        _nat_key = (
+            id(script), boss.enemy_level, boss.enemy_accuracy,
+            boss.phases, boss.phase_thresholds,
+            boss.mobility_uptime_melee, boss.mobility_uptime_ranged,
+            boss.timeout_seconds, boss.hit_interval, boss.slam_interval,
+            boss.base_phys_hit, boss.slam_phys, boss.arena_dot_dps,
+            boss.scripted_post_phase_attack,
+        )
         _nat_prep = prep.native_cache.get(_nat_key)
         if _nat_prep is None:
             _nat_prep = sim_native.prepare_boss_from_prepared(
@@ -2784,20 +2795,32 @@ def simulate_boss_encounter(
                 rec_m=rec_m, dmg_m=dmg_m, mspd_m=mspd_m, boss_acc=boss_acc,
                 gc=_constants(),
                 opening_shrouds_default=prep.opening_shrouds_no_carry if prep.opening_shrouds_no_carry is not None else init_shrouds,
-                clips=_ClipClock.of(stats),
+                clips=prep.clips,
+                _checked=True,
             )
             prep.native_cache[_nat_key] = _nat_prep if _nat_prep is not None else False
+        elif _nat_prep:
+            _nat_prep.update_dynamic(boss, damage_required, rec_m, dmg_m, mspd_m)
         if _nat_prep:
             _nat_out = sim_native.run_prepared_boss_c(
                 _nat_prep, runs=runs, seed=seed,
                 extra_portals=extra_portals, stop_on_death=stop_on_death,
                 initial_state=initial_state,
+                _checked=True,
             )
             if _nat_out is not None:
                 (kills, first_attempt_kills, survivals, one_shot_deaths, attrition_deaths,
                  total_kill_ttk, total_elapsed_all, elapsed_combat, total_realized_dps,
                  total_mana_uptime, total_dmg_progress, completed_runs) = _nat_out
                 _nat_runs = 0
+
+    if _nat_runs > 0:
+        rng = random.Random(seed)
+        std_rng = type(rng) is _DEFAULT_RANDOM
+        rand = rng.random
+        rng_uniform = rng.uniform
+        remnant_rng = random.Random(f"remnants-{seed}") if remnant_rule else None
+        use_rng = random.Random(f"uses-{seed}") if uses is not None else None
 
     for _ in range(_nat_runs):
         recent_until = -math.inf
@@ -3671,6 +3694,7 @@ def simulate_pinnacle_suite(
     rem = max(0, runs - base_per * n_profs)
 
     use_prepared = simulate_boss_encounter is _DEFAULT_SIMULATE_BOSS_ENCOUNTER
+    native_ok = sim_native.is_available() if use_prepared else False
     prepared_boss = (
         _PreparedBossSetup(
             stats, main_gem, combo_rotation_mult, ps, has_life_remnants,
@@ -3698,6 +3722,7 @@ def simulate_pinnacle_suite(
                 main_geometry=main_geometry,
                 partner_geometry=partner_geometry,
                 _prepared=prepared_boss,
+                _native_ok=native_ok,
             )
         else:
             rep = simulate_boss_encounter(
@@ -5002,7 +5027,8 @@ def _fresh_burn(stats: BuildStats, overlap: float) -> tuple[float, list[float]] 
 
 
 def _hit_and_burn(first: float, use: float, life: float, hit: float, burns: list[float], lasts: float,
-                  reaches: float, least: float = 0.0, crit: tuple[float, float, int] = (0.0, 0.0, 1)) -> tuple[float, float]:
+                  reaches: float, least: float = 0.0, crit: tuple[float, float, int] = (0.0, 0.0, 1),
+                  *, _native_ok: bool | None = None) -> tuple[float, float]:
     """Like `_whole_uses` for a skill that also sets monsters alight. The Hits count when they land, the burn needs its
     time, but all monsters burn at once. A monster that took no critical Hit has more life left and the weaker burn, so
     the wait is the mean over the number of criticals. The attacks take at least `least`. Returns the time until the
@@ -5010,7 +5036,12 @@ def _hit_and_burn(first: float, use: float, life: float, hit: float, burns: list
     if life <= 0.0:
         m = first if first > least else least
         return m, m
-    _hb_c = sim_native.hit_and_burn_c(first, use, life, hit, burns, lasts, reaches, least, crit)
+    if _native_ok is None:
+        _hb_c = sim_native.hit_and_burn_c(first, use, life, hit, burns, lasts, reaches, least, crit)
+    elif _native_ok:
+        _hb_c = sim_native.hit_and_burn_c(first, use, life, hit, burns, lasts, reaches, least, crit, _checked=True)
+    else:
+        _hb_c = None
     if _hb_c is not None:
         return _hb_c
     best = attack = math.inf
@@ -5879,6 +5910,7 @@ def simulate_map_run(
     pack_clear_options: list[PackClearOption] | tuple[PackClearOption, ...] | None = None,
     _setup: _PackSetup | None = None,
     _convalescence_probe: ConvalescenceProbe | None = None,
+    _native_ok: bool | None = None,
 ) -> MapSimReport:
     """Simulate full PoE2 Waystone map clear (v3: exposure-based discrete hits, variable rare timings,
     immediate death checks, continuous resources into map boss, single portal budget, real Lv 95 XP curve)."""
@@ -5911,10 +5943,10 @@ def simulate_map_run(
         if stats_already_adjusted_for_mods or scenario_modifiers:
             raise ValueError("Cannot apply two map modifier sources")
         mp, scenario = _device_profile(map_plan, scenario or MapScenario("device", "T15", 1, "MapHeadland"))
-    rng = random.Random(seed)
-    std_rng = type(rng) is random.Random
-    roll = rng.random
-    rng_uniform = rng.uniform
+    std_rng = random.Random is _DEFAULT_RANDOM
+    rng = None
+    roll = None
+    rng_uniform = None
     pack_geometry: Any | None = clear_geometry if clear_gem is not None else main_geometry
     pack_action_delay_s = 0.0
     selected_pack_mode = "partner" if (clear_gem is not None and main_gem is not None and clear_gem.name != main_gem.name) else "main"
@@ -6468,13 +6500,15 @@ def simulate_map_run(
 
     _map_nat = None
     _map_rng_c = None
+    _native_avail = _native_ok if _native_ok is not None else sim_native.is_available()
     if (
         runs > 0
         and apply_hit_is_default
         and std_rng
+        and _prepare_mitigation is _DEFAULT_PREPARE_MITIGATION
         and _RunningLeech.after is _DEFAULT_RUNNING_LEECH_AFTER
         and _RunningLeech.share is _DEFAULT_RUNNING_LEECH_SHARE
-        and sim_native.is_available()
+        and _native_avail
     ):
         _init_portals_c = (map_plan["revives"] if map_plan else 1) if ps == "softcore" else 0
         _rh_proxy = type("_RH", (), {"calm": (rh_calm_ev, rh_calm_def, rh_calm_t), "hit": (rh_hit_ev, rh_hit_def, rh_hit_t)})()
@@ -6603,9 +6637,16 @@ def simulate_map_run(
             eternal_life=eternal_life,
             has_ghost_dance=has_ghost_dance,
             has_time_of_need=has_time_of_need,
+            _checked=True,
         )
         if _map_nat is not None:
             _map_rng_c = sim_native.seed_mt_state(seed)
+
+    if _map_nat is None:
+        rng = random.Random(seed)
+        std_rng = type(rng) is _DEFAULT_RANDOM
+        roll = rng.random
+        rng_uniform = rng.uniform
 
     for run_idx in range(runs):
         recent_until = -math.inf
@@ -6668,7 +6709,7 @@ def simulate_map_run(
         pack_t = 0.0
         _map_used_native = False
         if _map_nat is not None:
-            _mr = sim_native.run_map_packs_and_rares_c(_map_nat, _map_rng_c)
+            _mr = sim_native.run_map_packs_and_rares_c(_map_nat, _map_rng_c, _checked=True)
             if _mr is not None:
                 life = float(_mr.life)
                 es = float(_mr.es)
@@ -6692,6 +6733,11 @@ def simulate_map_run(
                 if _mr.first_failure_code:
                     first_failures[sim_native.MAP_FAILURE_CAUSES[int(_mr.first_failure_code)]] += 1
                 _map_used_native = True
+        if not _map_used_native and rng is None:
+            rng = random.Random(seed)
+            std_rng = type(rng) is _DEFAULT_RANDOM
+            roll = rng.random
+            rng_uniform = rng.uniform
         carry = 0.
         mobs = mobs_default
         pressure = 1.
@@ -7408,6 +7454,7 @@ def simulate_map_run(
                     main_geometry=main_geometry,
                     partner_geometry=partner_geometry,
                     _prepared=bprep,
+                    _native_ok=_native_avail,
                 )
             else:
                 b_rep = simulate_boss_encounter(
@@ -7496,6 +7543,543 @@ def simulate_map_run(
     )
 
 
+_DEFAULT_SIMULATE_MAP_RUN = simulate_map_run
+
+
+def _select_pack_options_for_suite(
+    valid: list[PackClearOption],
+    wl: sim_native.StaticMapSuiteWorkload,
+    dist: float,
+    ps: str,
+    setup: _PackSetup,
+) -> tuple[list[PackClearOption], list[int] | None]:
+    """Select the exact best `PackClearOption` per job in a suite with invariant hoisting + memoization."""
+    if len(valid) == 1:
+        return [valid[0]], None
+
+    risk_w = 0.45 if ps == "hardcore" else 0.18
+    _bs = float(_constants().get("baseMoveSpeed", 3.7))
+    base_speed = _bs if _bs > 1.0 else 1.0
+
+    # Precompute option-level invariants once (same order as `_select_best_pack_clear_option`).
+    opt_preps = []
+    for opt in valid:
+        st = opt.stats
+        prepared = setup.options.get(id(opt))
+        if prepared is None:
+            prepared = _prepare_clear_option(opt)
+            setup.options[id(opt)] = prepared
+        (cov, dps, curse_f, min_s, exp, use_s, fresh, used, sg,
+         crits, only_runs, ele, tot, unres_mana, uses_mana, m_drain_ps, m_income, first_hit) = prepared
+        if opt.mode != "partner":
+            _ms = st.move_speed_mod if st.move_speed_mod > 0.6 else 0.6
+            _mv = base_speed * _ms
+            _cd = _cooldown_clear_seconds(opt.gem, st, dist / (_mv if _mv > 2.0 else 2.0))
+            if _cd > min_s:
+                min_s = _cd
+        opt_preps.append((
+            opt, st, cov, dps, curse_f, min_s,
+            exp["range_buffer_s"], exp["init_cov_frac"], exp["cc_pack_frac"],
+            use_s, fresh, used, crits, only_runs, ele, tot,
+            unres_mana, uses_mana, m_drain_ps, m_income, first_hit,
+        ))
+
+    memo: dict[tuple[float, int, float, float, float], PackClearOption] = {}
+    chosen_map: dict[int, int] = {}
+    chosen_list: list[PackClearOption] = []
+    opt_indices: list[int] = []
+
+    for inp in wl.select_inputs:
+        best_opt = memo.get(inp)
+        if best_opt is None:
+            mob_hp, mobs, sc_extra_res, sc_range_comp, sc_mspd = inp
+            pack_hp = mob_hp * mobs
+            best_cost = math.inf
+            for (opt, st, cov, dps, curse_f, min_s,
+                 range_buf_base, init_cov_frac, cc_pack_frac,
+                 use_s, fresh, used, crits, only_runs, ele, tot,
+                 unres_mana, uses_mana, m_drain_ps, m_income, first_hit) in opt_preps:
+                eff_dps = dps
+                if sc_extra_res > 0.0 and tot > 1.0:
+                    _jm = 1.0 - (30.0 + sc_extra_res) / 100.0
+                    juiced_m = 0.25 if _jm < 0.25 else _jm
+                    _rm = 1.0 - ele / tot * (1.0 - juiced_m / 0.70)
+                    eff_dps *= 0.25 if _rm < 0.25 else _rm
+                _epd = eff_dps * curse_f * (mobs if mobs < cov else cov)
+                eff_pack_dps = _epd if _epd > 1.0 else 1.0
+
+                _raw_cl = pack_hp / eff_pack_dps
+                est_clear = min_s if min_s > _raw_cl else _raw_cl
+                attack_s = None
+                if use_s and fresh:
+                    rate = eff_dps * curse_f
+                    scale = rate / used
+                    est_clear, attack_s = _hit_and_burn(
+                        min_s, use_s, mob_hp, rate * use_s * fresh[0],
+                        [scale * share for share in fresh[1]], st.ailment_seconds,
+                        mobs / cov, est_clear * fresh[0], crits, _native_ok=True,
+                    )
+                elif use_s:
+                    _w = _whole_uses(min_s, use_s, mob_hp, eff_dps * curse_f * use_s, mobs / cov, only_runs, crits)
+                    if _w > est_clear:
+                        est_clear = _w
+                uses = 0
+                if st.use_setup_seconds:
+                    attack_s = attack_s or est_clear
+                    uses = _uses_on_pack(attack_s, min_s, st)
+                    est_clear += uses * st.use_setup_seconds
+
+                if uses_mana:
+                    m_need = uses * st.mana_cost if uses else m_drain_ps * (attack_s or est_clear)
+                    m_avail = unres_mana * 0.5 + m_income * est_clear
+                    if m_need > m_avail + 1e-6:
+                        _thr = m_avail / (m_need if m_need > 1e-6 else 1e-6)
+                        est_clear = est_clear / (0.28 if _thr < 0.28 else _thr)
+
+                range_buf = range_buf_base * sc_range_comp / sc_mspd
+                neutralize = first_hit + (1.0 - init_cov_frac) * 0.45 * est_clear
+                _m1 = (est_clear if est_clear < neutralize else neutralize) - range_buf
+                _cl = neutralize if neutralize > range_buf else range_buf
+                _m2 = est_clear - _cl
+                melee_w = (_m1 if _m1 > 0.0 else 0.0) + (_m2 if _m2 > 0.0 else 0.0) * (1.0 - cc_pack_frac * 0.86)
+                _r1 = neutralize * 0.75
+                if est_clear < _r1:
+                    _r1 = est_clear
+                _r2 = est_clear - neutralize
+                ranged_w = (_r1 if _r1 > 0.0 else 0.0) + (_r2 if _r2 > 0.0 else 0.0) * (1.0 - cc_pack_frac * 0.73)
+                exp_hits = _pack_attacks(mobs, melee_w, ranged_w) * sc_mspd * _attackers_left(
+                    first_hit, est_clear, mobs / cov)
+                cost = est_clear + risk_w * exp_hits
+                if cost < best_cost:
+                    best_cost = cost
+                    best_opt = opt
+            memo[inp] = best_opt  # type: ignore[assignment]
+        oid = id(best_opt)
+        idx = chosen_map.get(oid)
+        if idx is None:
+            idx = len(chosen_list)
+            chosen_map[oid] = idx
+            chosen_list.append(best_opt)  # type: ignore[arg-type]
+        opt_indices.append(idx)
+
+    return chosen_list, (None if len(chosen_list) == 1 else opt_indices)
+
+
+def _run_map_suite_native_batch(
+    stats: BuildStats,
+    main_gem: GemInfo | None,
+    profile: MapProfile | str,
+    runs: int,
+    seed: int,
+    boss_stats: BuildStats | None,
+    combo_rotation_mult: float,
+    clear_gem: GemInfo | None,
+    ps: str,
+    rare_stats: BuildStats | None,
+    stop_on_death: bool,
+    required_maps: tuple[str, ...],
+    main_geometry: Any | None,
+    clear_geometry: Any | None,
+    partner_geometry: Any | None,
+    pack_clear_options: list[PackClearOption] | tuple[PackClearOption, ...] | None,
+    alloc: list[tuple[MapScenario, int]],
+    generated: bool,
+) -> MapSimReport | None:
+    """Execute the full `simulate_map_suite` in a single C `run_map_suite_c` call."""
+    base_mp = MAP_PROFILES["waystone_t15"] if generated else (
+        MAP_PROFILES[profile] if isinstance(profile, str) else profile
+    )
+    bp_base = base_mp.boss_profile
+    if bp_base.script:
+        return None
+
+    if generated:
+        wl = sim_native.get_static_waystone_workload(
+            runs, alloc, base_mp, _map_device.workload, IRRADIATED_LIFE, id(T15_MAP_SCENARIOS),
+        )
+    else:
+        wl = sim_native.build_explicit_suite_workload(alloc, base_mp)
+    if wl is None or wl.n_jobs <= 0:
+        return None
+
+    # Verify seed arithmetic stays within int64.
+    max_seed_span = (wl.n_jobs + 8) * 7 * 4099 + max(1, runs) * 31
+    if seed < -0x7FFFFFFFFFFFFFFF + max_seed_span or seed > 0x7FFFFFFFFFFFFFFF - max_seed_span:
+        return None
+
+    setup = _PackSetup()
+    chosen_list: list[PackClearOption | None]
+    opt_indices: list[int] | None
+    if pack_clear_options:
+        valid = [
+            opt for opt in pack_clear_options
+            if opt is not None and opt.stats is not None
+            and float(opt.stats.effective_dps or 0.0) > 1.0 and opt.eligible_for_clear()
+        ]
+        if not valid:
+            chosen_list = [None]
+            opt_indices = None
+        else:
+            sel_opts, opt_indices = _select_pack_options_for_suite(
+                valid, wl, base_mp.distance_between_packs, ps, setup,
+            )
+            chosen_list = list(sel_opts)
+    else:
+        chosen_list = [None]
+        opt_indices = None
+
+    gc = _constants()
+    boss_acc = _monster_accuracy(bp_base.enemy_level, bp_base.enemy_accuracy)
+    boss_tpl_map: dict[tuple[Any, ...], int] = {}
+    boss_templates: list[sim_native.BossSuiteTemplateC] = []
+    option_templates: list[sim_native.MapOptionTemplateC] = []
+    opt0_cov = 3.0
+    opt0_mode = ""
+    opt0_skill = ""
+
+    for oidx, chosen_pack in enumerate(chosen_list):
+        opt_stats = stats
+        opt_clear_gem = clear_gem
+        opt_combo_rot = combo_rotation_mult
+        opt_pack_geom: Any | None = clear_geometry if clear_gem is not None else main_geometry
+        opt_delay = 0.0
+        opt_mode = "partner" if (clear_gem is not None and main_gem is not None and clear_gem.name != main_gem.name) else "main"
+        if chosen_pack is not None:
+            opt_stats = chosen_pack.stats
+            opt_mode = chosen_pack.mode
+            opt_pack_geom = chosen_pack.geometry
+            opt_delay = max(0.0, float(chosen_pack.action_delay_s or 0.0))
+            if chosen_pack.mode == "partner" and chosen_pack.gem is not None:
+                opt_clear_gem = chosen_pack.gem
+            elif chosen_pack.mode == "main":
+                opt_clear_gem = None
+            else:
+                opt_clear_gem = None
+                opt_combo_rot = chosen_pack.combo_rotation_mult
+        opt_pack_gem = opt_clear_gem if opt_clear_gem is not None else main_gem
+        if chosen_pack is None and _rotation_optimizer.requires_wall_shatter(opt_pack_gem, opt_pack_geom):
+            return None
+
+        option_key = id(chosen_pack)
+        mprep = _PreparedMapOption(
+            opt_stats, main_gem, opt_clear_gem, boss_stats, rare_stats, opt_combo_rot,
+            opt_pack_gem, opt_pack_geom, opt_delay, opt_mode,
+            None, chosen_pack, option_key, setup,
+            bp_base.enemy_level, bp_base.enemy_accuracy,
+        )
+        if mprep.p_name_low == "ravenous swarm":
+            return None
+
+        if oidx == 0:
+            opt0_cov = mprep.coverage
+            opt0_mode = mprep.selected_pack_mode
+            opt0_skill = mprep.selected_pack_skill
+
+        tc_active = False
+        if mprep.has_temp_chains_buff and mprep.base_map_curse_up > 0.0:
+            tc_ok = mprep.temp_chains_allowed
+            if tc_ok is None:
+                tc_ok = _official_credit.allowed("temporal_chains_slow", "share_packs")
+                mprep.temp_chains_allowed = tc_ok
+            tc_active = bool(tc_ok)
+
+        # Construct only the rare bundle(s) actually reachable for this option.
+        if rare_stats is None:
+            needed_rares: tuple[bool, ...] = (False,)
+        elif mprep.single_rare_fallback is None:
+            needed_rares = (True,)
+        else:
+            seen_r: set[bool] = set()
+            s_dps = mprep.single_rare_fallback.effective_dps
+            r_dps = rare_stats.effective_dps
+            rin_s = mprep.res_in_single
+            rin_r = mprep.res_in_rare
+            for j in range(wl.n_jobs):
+                if opt_indices is not None and opt_indices[j] != oidx:
+                    continue
+                dev_d = wl.device_dicts[j]
+                ex_r = wl.extra_res_list[j]
+                fb = s_dps * _calc_res_mult(rin_s, dev_d, ex_r)
+                if fb < 1.0:
+                    fb = 1.0
+                r_sc = r_dps * _calc_res_mult(rin_r, dev_d, ex_r)
+                seen_r.add(r_sc > fb)
+                if len(seen_r) == 2:
+                    break
+            needed_rares = tuple(sorted(seen_r)) if seen_r else (True,)
+
+        rbundles: dict[bool, _PreparedRareBundle] = {}
+        for ur in needed_rares:
+            rbundles[ur] = _PreparedRareBundle(
+                mprep, ur, rare_stats, main_gem, opt_clear_gem, boss_stats, main_geometry,
+            )
+
+        next_contact_base: list[float] = []
+        if wl.unique_gl_pairs:
+            for key in wl.unique_gl_pairs:
+                frac = _next_pack_fraction(opt_pack_geom, *key)
+                if chosen_pack and chosen_pack.mode == "combo" and chosen_pack.partner_hit_share:
+                    frac += chosen_pack.partner_hit_share * (
+                        _next_pack_fraction(chosen_pack.partner_geometry, *key) - frac
+                    )
+                next_contact_base.append(frac)
+
+        init_shrouds = _opening_shrouds(mprep.has_ghost_dance)
+
+        boss_stats_eff = boss_stats or opt_stats
+        bkey = (
+            id(boss_stats_eff), id(main_gem), opt_combo_rot, ps,
+            id(mprep.conv), id(main_geometry), id(partner_geometry),
+        )
+        btpl_idx = boss_tpl_map.get(bkey)
+        if btpl_idx is None:
+            bprep = _PreparedBossSetup(
+                boss_stats_eff, main_gem, opt_combo_rot, ps, False,
+                "competent", mprep.conv, main_geometry, partner_geometry,
+            )
+            btpl = sim_native.pack_boss_suite_template(
+                bprep,
+                bp_base,
+                boss_acc=boss_acc,
+                gc=gc,
+                opening_shrouds_default=init_shrouds,
+                clips=bprep.clips,
+            )
+            if btpl is None:
+                return None
+            btpl_idx = len(boss_templates)
+            boss_tpl_map[bkey] = btpl_idx
+            boss_templates.append(btpl)
+
+        otpl = sim_native.pack_map_option_template(
+            mprep,
+            rbundles,
+            next_contact_base,
+            rare_stats=rare_stats,
+            tc_active=tc_active,
+            init_shrouds=init_shrouds,
+            gc=gc,
+            boss_tpl_idx=btpl_idx,
+        )
+        if otpl is None:
+            return None
+        option_templates.append(otpl)
+
+    req_mask = 1 << 5
+    req_set = set(required_maps)
+    for name in req_set:
+        code = sim_native.PRESET_CODES.get(name)
+        if code is not None:
+            req_mask |= (1 << code)
+
+    res = sim_native.run_map_suite_c(
+        option_templates,
+        boss_templates,
+        wl,
+        opt_indices,
+        base_seed=seed,
+        is_softcore=(ps == "softcore"),
+        stop_on_death=stop_on_death,
+        required_preset_mask=req_mask,
+        _checked=True,
+    )
+    if res is None:
+        return None
+    out_jobs, n_completed = res
+
+    per_scen: dict[str, dict[str, Any]] = {}
+    all_hc_ok = True
+    is_hc = ps == "hardcore"
+
+    weights: list[float] = []
+    w_comp_terms: list[float] = []
+    w_death_terms: list[float] = []
+    w_clear_terms: list[float] = []
+    w_mph_terms: list[float] = []
+    w_elap_terms: list[float] = []
+    w_pack_terms: list[float] = []
+    w_travel_terms: list[float] = []
+    w_boss_terms: list[float] = []
+    elapsed_terms: list[float] = []
+
+    total_runs = 0
+    tot_mana_starved = 0
+    tot_fp = tot_fg = tot_fr = tot_fbd = tot_fbt = 0
+    job_meta = wl.job_meta
+
+    for j in range(n_completed):
+        (c_runs, comps, survs, starved, fp, fg, fr, fbd, fbt, _pad,
+         tot_t, pack_t, trav_t, boss_t, elap) = out_jobs[j]
+        meta = job_meta[j]
+        sc_id = meta[0]
+        sc_label = meta[1]
+        w = meta[2]
+
+        if c_runs <= 1:
+            denom = 1
+            comp_f = 1.0 if comps else 0.0
+            death_f = 1.0 if survs else 0.0
+            comp_r = comp_f
+            death_r = death_f
+            avg_clear = tot_t
+            xp_e = death_f
+            elap_per_run = elap
+            pack_r = round(pack_t, 1)
+            travel_r = round(trav_t, 1)
+            boss_r = round(boss_t, 1)
+        else:
+            denom = c_runs
+            comp_f = comps / denom
+            death_f = survs / denom
+            comp_r = round(comp_f, 3)
+            death_r = round(death_f, 3)
+            avg_clear = tot_t / denom
+            xp_e = _lv95_xp_efficiency(death_f)
+            elap_per_run = elap / denom
+            pack_r = round(pack_t / denom, 1)
+            travel_r = round(trav_t / denom, 1)
+            boss_r = round(boss_t / denom, 1)
+
+        mph = (3600.0 / (avg_clear if avg_clear > 30.0 else 30.0)) * (0.25 + 0.75 * comp_f)
+        sp_sc = 2.2 * (22.0 if mph > 22.0 else mph) + 1.1 * (mph - 22.0 if mph > 22.0 else 0.0)
+        if sp_sc > 65.0:
+            sp_sc = 65.0
+        if is_hc:
+            rel_sc = 10.0 * comp_f + 25.0 * death_f
+        else:
+            rel_sc = 13.0 * comp_f + 14.0 * death_f + 8.0 * xp_e
+        ms_val = sp_sc + rel_sc
+        m_score = round(100.0 if ms_val > 100.0 else ms_val, 2)
+
+        avg_clear_r = round(avg_clear, 1)
+        mph_r = round(mph, 1)
+
+        tot_fp += fp
+        tot_fg += fg
+        tot_fr += fr
+        tot_fbd += fbd
+        tot_fbt += fbt
+        total_runs += c_runs
+        tot_mana_starved += starved
+
+        weights.append(w)
+        w_comp_terms.append(comp_r * w)
+        w_death_terms.append(death_r * w)
+        w_clear_terms.append(avg_clear_r * w)
+        w_mph_terms.append(mph_r * w)
+        w_elap_terms.append(elap_per_run * w)
+        w_pack_terms.append(pack_r * w)
+        w_travel_terms.append(travel_r * w)
+        w_boss_terms.append(boss_r * w)
+        elapsed_terms.append(elap)
+
+        ff = {
+            "pack": fp,
+            "ground": fg,
+            "rare": fr,
+            "boss_death": fbd,
+            "boss_timeout": fbt,
+        }
+        if generated:
+            preset = meta[3]
+            dang_hc = preset != "basic" and preset in req_set
+            if dang_hc and death_r < 1.0:
+                all_hc_ok = False
+            per_scen[sc_id] = {
+                "label": sc_label,
+                "weight": w,
+                "runs": c_runs,
+                "completion_rate": comp_r,
+                "deathless_rate": death_r,
+                "maps_per_hour": mph_r,
+                "map_score": m_score,
+                "dangerous_for_hc": dang_hc,
+                "hc_passed": death_r >= 1.0,
+                "first_failure_counts": ff,
+                "mana_starved_contacts": starved,
+                "preset": preset,
+                "mods": meta[4],
+                "tablets": list(meta[5]),
+                "affixes": list(meta[6]),
+                "atlas": meta[7],
+                "packs": meta[8],
+                "rares": meta[9],
+                "outcome": "deathless" if death_r == 1 else ("died" if fbt == 0 else "timeout"),
+            }
+        else:
+            dang_hc = bool(meta[10])
+            if dang_hc and death_r < 1.0:
+                all_hc_ok = False
+            per_scen[sc_id] = {
+                "label": sc_label,
+                "weight": w,
+                "runs": c_runs,
+                "completion_rate": comp_r,
+                "deathless_rate": death_r,
+                "maps_per_hour": mph_r,
+                "map_score": m_score,
+                "dangerous_for_hc": dang_hc,
+                "hc_passed": death_r >= 1.0,
+                "first_failure_counts": ff,
+                "mana_starved_contacts": starved,
+            }
+
+    w_sum = sum(weights) or 1.0
+    w_comp = sum(w_comp_terms) / w_sum
+    w_deathless = sum(w_death_terms) / w_sum
+    w_clear = sum(w_clear_terms) / w_sum
+    w_mph = sum(w_mph_terms) / w_sum
+    avg_elapsed = sum(w_elap_terms) / w_sum
+    w_raw_mph = 3600.0 * w_comp / avg_elapsed if avg_elapsed else 0.0
+    if generated:
+        w_mph = w_raw_mph
+    w_pack = sum(w_pack_terms) / w_sum
+    w_travel = sum(w_travel_terms) / w_sum
+    w_boss = sum(w_boss_terms) / w_sum
+    w_cov = round(opt0_cov, 2) if n_completed > 0 else 3.0
+    xp_eff = _lv95_xp_efficiency(w_deathless)
+
+    speed_score = min(65.0, 2.2 * min(22.0, w_mph) + 1.1 * max(0.0, w_mph - 22.0))
+    if is_hc:
+        reliability_score = 10.0 * w_comp + 25.0 * w_deathless
+        needed = map_rates(per_scen, required_maps)["deathless_rate"] if generated else w_deathless
+        reliability_score = max(0.0, reliability_score - 15.0 * min(1.0, (1.0 - needed) / 0.03))
+    else:
+        reliability_score = 13.0 * w_comp + 14.0 * w_deathless + 8.0 * xp_eff
+    map_score = round(min(100.0, speed_score + reliability_score), 2)
+
+    return MapSimReport(
+        map_name="T15 Waystone & Tablet Suite" if generated else "Juiced T15 Suite (7 Scenarios)",
+        runs=total_runs,
+        completion_rate=round(w_comp, 3),
+        survival_rate=round(w_deathless, 3),
+        avg_clear_seconds=round(w_clear, 1),
+        maps_per_hour=round(w_mph, 1),
+        pack_clear_seconds=round(w_pack, 1),
+        travel_seconds=round(w_travel, 1),
+        boss_seconds=round(w_boss, 1),
+        coverage_factor=round(w_cov, 2),
+        map_score=map_score,
+        completed_maps_per_elapsed_hour=round(w_raw_mph, 2),
+        elapsed_seconds=sum(elapsed_terms),
+        mana_starved_contacts=tot_mana_starved,
+        deathless_rate=round(w_deathless, 3),
+        xp_efficiency_factor=xp_eff,
+        per_scenario=per_scen,
+        required_deathless_rate=map_rates(per_scen, required_maps)["deathless_rate"] if generated else None,
+        all_hc_scenarios_passed=all_hc_ok,
+        first_failure_counts={
+            "pack": tot_fp,
+            "ground": tot_fg,
+            "rare": tot_fr,
+            "boss_death": tot_fbd,
+            "boss_timeout": tot_fbt,
+        } if n_completed > 0 else {},
+        selected_pack_mode=opt0_mode if n_completed > 0 else "",
+        selected_pack_skill=opt0_skill if n_completed > 0 else "",
+    )
+
+
 @_snapshot_constants
 def simulate_map_suite(
     stats: BuildStats,
@@ -7549,6 +8133,30 @@ def simulate_map_suite(
     reps: list[tuple[MapScenario, MapSimReport]] = []
     all_hc_ok = True
     generated = profile == "waystone_t15_juiced"
+    native_ok = sim_native.is_available()
+    use_default_map_run = simulate_map_run is _DEFAULT_SIMULATE_MAP_RUN
+    if (
+        native_ok
+        and use_default_map_run
+        and simulate_boss_encounter is _DEFAULT_SIMULATE_BOSS_ENCOUNTER
+        and _apply_hit_damage is _DEFAULT_APPLY_HIT_DAMAGE
+        and _fresh_boss is _DEFAULT_FRESH_BOSS
+        and _prepare_mitigation is _DEFAULT_PREPARE_MITIGATION
+        and _RunningLeech.after is _DEFAULT_RUNNING_LEECH_AFTER
+        and _RunningLeech.share is _DEFAULT_RUNNING_LEECH_SHARE
+        and random.Random is _DEFAULT_RANDOM
+        and isinstance(seed, int)
+        and not isinstance(seed, bool)
+        and (not generated or _map_device.workload is _DEFAULT_MAP_WORKLOAD)
+    ):
+        batch_rep = _run_map_suite_native_batch(
+            stats, main_gem, profile, runs, seed, boss_stats, combo_rotation_mult,
+            clear_gem, ps, rare_stats, stop_on_death, required_maps,
+            main_geometry, clear_geometry, partner_geometry, pack_clear_options,
+            alloc, generated,
+        )
+        if batch_rep is not None:
+            return batch_rep
     jobs = []
     workload_fn = _map_device.workload
     for idx, (sc, count) in enumerate(alloc):
@@ -7570,26 +8178,49 @@ def simulate_map_suite(
             jobs.append((idx, sc, count, None))
     setup = _PackSetup()
     for s_idx, sc, sc_runs, plan in jobs:
-        rep = simulate_map_run(
-            stats,
-            rare_stats=rare_stats,
-            main_gem=main_gem,
-            profile=profile,
-            runs=sc_runs,
-            seed=seed + s_idx * 4099,
-            boss_stats=boss_stats,
-            combo_rotation_mult=combo_rotation_mult,
-            clear_gem=clear_gem,
-            playstyle=ps,
-            scenario=sc,
-            map_plan=plan,
-            _setup=setup,
-            stop_on_death=stop_on_death,
-            main_geometry=main_geometry,
-            clear_geometry=clear_geometry,
-            partner_geometry=partner_geometry,
-            pack_clear_options=pack_clear_options,
-        )
+        if use_default_map_run:
+            rep = simulate_map_run(
+                stats,
+                rare_stats=rare_stats,
+                main_gem=main_gem,
+                profile=profile,
+                runs=sc_runs,
+                seed=seed + s_idx * 4099,
+                boss_stats=boss_stats,
+                combo_rotation_mult=combo_rotation_mult,
+                clear_gem=clear_gem,
+                playstyle=ps,
+                scenario=sc,
+                map_plan=plan,
+                _setup=setup,
+                _native_ok=native_ok,
+                stop_on_death=stop_on_death,
+                main_geometry=main_geometry,
+                clear_geometry=clear_geometry,
+                partner_geometry=partner_geometry,
+                pack_clear_options=pack_clear_options,
+            )
+        else:
+            rep = simulate_map_run(
+                stats,
+                rare_stats=rare_stats,
+                main_gem=main_gem,
+                profile=profile,
+                runs=sc_runs,
+                seed=seed + s_idx * 4099,
+                boss_stats=boss_stats,
+                combo_rotation_mult=combo_rotation_mult,
+                clear_gem=clear_gem,
+                playstyle=ps,
+                scenario=sc,
+                map_plan=plan,
+                _setup=setup,
+                stop_on_death=stop_on_death,
+                main_geometry=main_geometry,
+                clear_geometry=clear_geometry,
+                partner_geometry=partner_geometry,
+                pack_clear_options=pack_clear_options,
+            )
         reps.append((sc, rep))
         if sc.dangerous_for_hc and rep.deathless_rate < 1.0:
             all_hc_ok = False

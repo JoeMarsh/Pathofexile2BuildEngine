@@ -816,29 +816,727 @@ end
 -- the original functions, so tests can compare every answer with and without these savings.
 local _screenWork = nil
 local _skipScreenWork = false
+local _deferDependsDepth = 0
+local _treeFastCache = nil
+
+local function invalidateTreeFastCache()
+	_treeFastCache = nil
+end
+
+local function specHasClusterJewelWork(spec)
+	if not spec then return false end
+	if (spec.subGraphs and next(spec.subGraphs)) or spec.jewel_data or (spec.allocSubgraphNodes and #spec.allocSubgraphNodes > 0) then
+		return true
+	end
+	local tree = spec.tree
+	if tree and tree.sockets and tree.nodes then
+		if tree._engineHasExpansionJewels == nil then
+			local found = false
+			for nid in pairs(tree.sockets) do
+				local nd = tree.nodes[nid]
+				if nd and nd.expansionJewel then
+					found = true
+					break
+				end
+			end
+			tree._engineHasExpansionJewels = found
+		end
+		return tree._engineHasExpansionJewels
+	end
+	return false
+end
+
+local function jewelHasTreeGraphEffect(item)
+	local jd = item and item.jewelData
+	if not jd then return false end
+	return (jd.alternateClassStart ~= nil)
+		or (jd.intuitiveLeapLike == true)
+		or (jd.conqueredBy ~= nil)
+		or (jd.fromNothingKeystone ~= nil)
+		or (jd.fromNothingKeystones ~= nil)
+		or (jd.jewelIncEffectFromClassStart ~= nil)
+end
+
+local function specHasSpecialJewels(spec)
+	if not (spec and spec.jewels and spec.build and spec.build.itemsTab and spec.build.itemsTab.items) then
+		return false
+	end
+	local items = spec.build.itemsTab.items
+	for nodeId, itemId in pairs(spec.jewels) do
+		if itemId and itemId > 0 and spec.allocNodes and spec.allocNodes[nodeId] then
+			if jewelHasTreeGraphEffect(items[itemId]) then
+				return true
+			end
+		end
+	end
+	return false
+end
+
+local function getTreeSwitchableIds(tree)
+	if not tree then return {} end
+	if not tree._engineSwitchableIds then
+		local ids = {}
+		for id, nd in pairs(tree.nodes or {}) do
+			if nd and nd.isSwitchable then
+				table.insert(ids, id)
+			end
+		end
+		tree._engineSwitchableIds = ids
+	end
+	return tree._engineSwitchableIds
+end
+
+-- Fast O(|allocNodes|) connectivity check matching PassiveSpec:FindStartFromNode's allocMode rules.
+-- Returns true iff every allocated node is connected to ClassStart / AscendClassStart (or isFreeAllocate).
+local function allAllocNodesConnected(spec)
+	local alloc = spec.allocNodes
+	if not alloc then return true end
+	local roots = {}
+	local hasMode = {}
+	local totalNeedCheck = 0
+	for id, node in pairs(alloc) do
+		if node.type == "ClassStart" or node.type == "AscendClassStart" then
+			roots[#roots + 1] = node
+		elseif not node.isFreeAllocate then
+			totalNeedCheck = totalNeedCheck + 1
+			local am = node.allocMode or 0
+			if am > 0 then
+				hasMode[am] = true
+			end
+		end
+	end
+	if totalNeedCheck == 0 then
+		return true
+	end
+	-- BFS over allocMode == 0 nodes from ClassStart / AscendClassStart
+	local reached0 = {}
+	local q = {}
+	local head, tail = 1, 0
+	for i = 1, #roots do
+		local r = roots[i]
+		reached0[r.id] = true
+		tail = tail + 1
+		q[tail] = r
+	end
+	local reachedCount = 0
+	while head <= tail do
+		local cur = q[head]
+		head = head + 1
+		if cur.type ~= "Mastery" then
+			local linked = cur.linked
+			if linked then
+				for i = 1, #linked do
+					local other = linked[i]
+					if other and other.alloc and (other.allocMode or 0) == 0 and not reached0[other.id] then
+						reached0[other.id] = true
+						if other.type ~= "ClassStart" and other.type ~= "AscendClassStart" and not other.isFreeAllocate then
+							reachedCount = reachedCount + 1
+						end
+						tail = tail + 1
+						q[tail] = other
+					end
+				end
+			end
+		end
+	end
+	-- For each active weapon-set allocMode > 0, BFS from reached mode-0 nodes through mode-0 or mode-ws nodes
+	for ws in pairs(hasMode) do
+		local reachedWs = {}
+		local qWs = {}
+		local hWs, tWs = 1, 0
+		for id in pairs(reached0) do
+			local nd = alloc[id]
+			if nd then
+				reachedWs[id] = true
+				tWs = tWs + 1
+				qWs[tWs] = nd
+			end
+		end
+		while hWs <= tWs do
+			local cur = qWs[hWs]
+			hWs = hWs + 1
+			if cur.type ~= "Mastery" then
+				local linked = cur.linked
+				if linked then
+					for i = 1, #linked do
+						local other = linked[i]
+						if other and other.alloc and not reachedWs[other.id] then
+							local om = other.allocMode or 0
+							if om == 0 or om == ws then
+								reachedWs[other.id] = true
+								if om == ws and not other.isFreeAllocate then
+									reachedCount = reachedCount + 1
+								end
+								tWs = tWs + 1
+								qWs[tWs] = other
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return reachedCount == totalNeedCheck
+end
+
+-- Headless fast-path for PassiveSpec:BuildAllDependsAndPaths.
+-- Skips the 4x 5,459-node UI sweeps, ~360 DFS node.depends loops, and 5,459-node hover-path BFS
+-- while keeping allocNodes, switchable nodes, hashOverrides, notable counters, timeLostJewelRadiusIncrease,
+-- and orphan pruning 100% identical (automatically falling back to origRebuild for any special case or orphan).
+local function fastBuildDependsAndPaths(self, origRebuild)
+	self._engineDependsDirty = nil
+	if (self.ignoredNodes and next(self.ignoredNodes))
+		or (self.masterySelections and next(self.masterySelections))
+		or (self.subGraphs and next(self.subGraphs))
+		or (self.allocExtendedNodes and #self.allocExtendedNodes > 0)
+		or self._engineHadSpecialJewels
+		or specHasSpecialJewels(self)
+	then
+		self._engineHadSpecialJewels = specHasSpecialJewels(self)
+		self._engineModifiedNodes = nil
+		return origRebuild(self)
+	end
+
+	-- 1. Variant visibility check (PassiveSpec.lua:1652)
+	for _, node in pairs(self.allocNodes) do
+		if node.variantRequirement and (not node.variantRequirement.effectId or not self:IsNodeVariantVisible(node)) then
+			self:DeallocSingleNode(node)
+		end
+	end
+
+	-- 2. Check AlternateClassStart, AllocateFromNodeRadius, ascendancy ProcessStats, timeLostJewelRadiusIncrease
+	if self.intuitiveLeapLikeNodes then
+		wipeTable(self.intuitiveLeapLikeNodes)
+	end
+	self.timeLostJewelRadiusIncrease = 0
+	for _, node in pairs(self.allocNodes) do
+		if node.modList and node.modList:HasMod("LIST", nil, "AlternateClassStart") then
+			self._engineModifiedNodes = nil
+			return origRebuild(self)
+		end
+		if node.ascendancyName then
+			self.tree:ProcessStats(node)
+			if node.modList:HasMod("LIST", nil, "AllocateFromNodeRadius") then
+				self._engineModifiedNodes = nil
+				return origRebuild(self)
+			end
+			self.timeLostJewelRadiusIncrease = self.timeLostJewelRadiusIncrease + node.modList:Sum("INC", nil, "NonUniqueTimeLostJewelRadius")
+		end
+	end
+
+	-- 3. Connectivity check: if ANY allocated node is orphaned, fall back to exact PoB2 orphan pruning
+	if not allAllocNodesConnected(self) then
+		self._engineModifiedNodes = nil
+		return origRebuild(self)
+	end
+
+	-- 4. Restore previously replaced nodes and apply switchable nodes + hashOverrides (O(|modified|) instead of O(5459))
+	local prevMod = self._engineModifiedNodes
+	local nextMod = {}
+	if prevMod then
+		for id in pairs(prevMod) do
+			local nd = self.nodes[id]
+			local tnd = self.tree.nodes[id]
+			if nd and tnd then
+				self:ReplaceNode(nd, tnd)
+			end
+		end
+	end
+	self.switchableNodes = {}
+	for _, id in ipairs(getTreeSwitchableIds(self.tree)) do
+		local nd = self.nodes[id]
+		local tnd = self.tree.nodes[id]
+		if nd and tnd and tnd.options then
+			local rep = tnd
+			if tnd.options[self.curClassName] then
+				rep = tnd.options[self.curClassName]
+			elseif tnd.options[self.curAscendClassName] then
+				rep = tnd.options[self.curAscendClassName]
+			end
+			self.switchableNodes[rep.id] = nd
+			self:ReplaceNode(nd, rep)
+			nextMod[id] = true
+		end
+	end
+	if self.hashOverrides then
+		local invalidOverrides = nil
+		for id, overrideNode in pairs(self.hashOverrides) do
+			local nd = self.nodes[id]
+			if nd then
+				if not nd.isAttribute or self:IsUnlockedAttributeForNodeId(id, overrideNode.dn) then
+					self:ReplaceNode(nd, overrideNode)
+					nextMod[id] = true
+				else
+					invalidOverrides = invalidOverrides or {}
+					invalidOverrides[#invalidOverrides + 1] = id
+				end
+			end
+		end
+		if invalidOverrides then
+			for _, id in ipairs(invalidOverrides) do
+				self.hashOverrides[id] = nil
+				local nd = self.nodes[id]
+				local tnd = self.tree.nodes[id]
+				if nd and tnd then
+					self:ReplaceNode(nd, tnd)
+				end
+			end
+		end
+	end
+	self._engineModifiedNodes = nextMod
+
+	-- 5. Update allocated counters (PassiveSpec.lua:1978-2019)
+	self.allocatedMasteryCount = 0
+	self.allocatedNotableCount = 0
+	self.allocatedSmithBodyArmourNodeCount = 0
+	self.allocatedMasteryTypes = {}
+	self.allocatedMasteryTypeCount = 0
+	for _, node in pairs(self.allocNodes) do
+		if node.type == "Notable" and node.alloc then
+			self.allocatedNotableCount = self.allocatedNotableCount + 1
+			if node.applyToArmour then
+				self.allocatedSmithBodyArmourNodeCount = self.allocatedSmithBodyArmourNodeCount + 1
+			end
+		end
+	end
+end
+
+-- Exact IEEE-754 bit-identical helpers mirroring Modules/Calcs.lua:152-200 & 525-580
+local _FULL_DPS_HARVEST_FIELDS = { "TotalDPS", "BleedDPS", "IgniteDPS", "BurningGroundDPS", "PoisonDPS", "CausticGroundDPS", "ImpaleDPS", "DecayDPS", "TotalDot", "CullMultiplier" }
+local function captureFullDPSFields(output)
+	local captured = {}
+	for i = 1, #_FULL_DPS_HARVEST_FIELDS do
+		local f = _FULL_DPS_HARVEST_FIELDS[i]
+		captured[f] = output[f]
+	end
+	if output.GasCloudPoison then
+		captured.GasCloudPoisonDPS, captured.PoisonDPS = captured.PoisonDPS, nil
+	elseif output.NecroticPoison then
+		captured.NecroticPoisonDPS, captured.PoisonDPS = captured.PoisonDPS, nil
+	end
+	return captured
+end
+
+local function newFullDPSAccum()
+	return {
+		combinedDPS = 0,
+		TotalDotDPS = 0,
+		skills = {},
+		poisonDPS = 0,
+		gasCloudPoisonDPS = 0,
+		necroticPoisonDPS = 0,
+		causticGroundDPS = 0,
+		impaleDPS = 0,
+		igniteDPS = 0,
+		burningGroundDPS = 0,
+		bleedDPS = 0,
+		decayDPS = 0,
+		dotDPS = 0,
+		cullingMulti = 0,
+		sources = {},
+	}
+end
+
+local function mergeActorOutputIntoFullDPS(fullDPS, out, name, count, trigger, skillPart, sourceName, dotScale)
+	if out.TotalDPS and out.TotalDPS > 0 then
+		table.insert(fullDPS.skills, { name = name, dps = out.TotalDPS, count = count, trigger = trigger, skillPart = skillPart })
+		fullDPS.combinedDPS = fullDPS.combinedDPS + out.TotalDPS * count
+	end
+	local sources = fullDPS.sources
+	local v = out.BleedDPS
+	if v and v > fullDPS.bleedDPS then fullDPS.bleedDPS = v; sources.bleedDPS = sourceName end
+	v = out.IgniteDPS
+	if v and v > fullDPS.igniteDPS then fullDPS.igniteDPS = v; sources.igniteDPS = sourceName end
+	v = out.BurningGroundDPS
+	if v and v > fullDPS.burningGroundDPS then fullDPS.burningGroundDPS = v; sources.burningGroundDPS = sourceName end
+	v = out.PoisonDPS
+	if v and v > fullDPS.poisonDPS then fullDPS.poisonDPS = v; sources.poisonDPS = sourceName end
+	v = out.GasCloudPoisonDPS
+	if v and v > fullDPS.gasCloudPoisonDPS then fullDPS.gasCloudPoisonDPS = v; sources.gasCloudPoisonDPS = sourceName end
+	v = out.NecroticPoisonDPS
+	if v and v > 0 then fullDPS.necroticPoisonDPS = fullDPS.necroticPoisonDPS + v * count end
+	v = out.CausticGroundDPS
+	if v and v > fullDPS.causticGroundDPS then fullDPS.causticGroundDPS = v; sources.causticGroundDPS = sourceName end
+	v = out.ImpaleDPS
+	if v and v > 0 then fullDPS.impaleDPS = fullDPS.impaleDPS + v * count end
+	v = out.DecayDPS
+	if v and v > 0 then fullDPS.decayDPS = fullDPS.decayDPS + v end
+	v = out.CullMultiplier
+	if v and (out.TotalDPS or 0) > 0 and v > 1 and v > fullDPS.cullingMulti then
+		fullDPS.cullingMulti = v
+	end
+	if out.TotalDot and out.TotalDot > 0 and dotScale then
+		fullDPS.dotDPS = fullDPS.dotDPS + out.TotalDot * dotScale
+	end
+end
+
+local function mergeSkillEnvIntoFullDPS(calcsMod, fullDPS, activeSkill, usedEnv, activeSkillCount)
+	local skillName = calcsMod.getActiveSkillDisplayName(activeSkill)
+	local dotCanStack = activeSkill.activeEffect.statSet.skillFlags.DotCanStack
+	local minionOut
+	if activeSkill.minion or usedEnv.minion then
+		minionOut = captureFullDPSFields(usedEnv.minion.output)
+		local minionNamePrefix = (activeSkill.minion and activeSkill.minion.minionData.name .. ": ") or (usedEnv.minion and usedEnv.minion.minionData.name .. ": ") or ""
+		mergeActorOutputIntoFullDPS(fullDPS, minionOut, skillName, activeSkillCount, activeSkill.infoTrigger, minionNamePrefix .. activeSkill.skillPartName, skillName, 1)
+		if activeSkill.activeEffect.grantedEffect.name == "Absolution" and usedEnv.modDB:Flag(false, "Condition:AbsolutionSkillDamageCountedOnce") then
+			activeSkillCount = 1
+			activeSkill.infoMessage2 = "Skill Damage"
+		end
+	end
+	local playerOut = captureFullDPSFields(usedEnv.player.output)
+	local minionContributed = minionOut and minionOut.TotalDPS and minionOut.TotalDPS > 0
+	mergeActorOutputIntoFullDPS(fullDPS, playerOut, skillName, activeSkillCount, activeSkill.infoTrigger, minionContributed and activeSkill.infoMessage2 or activeSkill.skillPartName, skillName, dotCanStack and activeSkillCount or 1)
+end
+
+local function finalizeFullDPSAccum(fullDPS)
+	local sources = fullDPS.sources
+	fullDPS.TotalDotDPS = 0
+	if fullDPS.bleedDPS > 0 then
+		table.insert(fullDPS.skills, { name = "Best Bleed DPS", dps = fullDPS.bleedDPS, count = 1, source = sources.bleedDPS or "" })
+		fullDPS.TotalDotDPS = fullDPS.TotalDotDPS + fullDPS.bleedDPS
+	end
+	if fullDPS.igniteDPS > 0 then
+		table.insert(fullDPS.skills, { name = "Best Ignite DPS", dps = fullDPS.igniteDPS, count = 1, source = sources.igniteDPS or "" })
+		fullDPS.TotalDotDPS = fullDPS.TotalDotDPS + fullDPS.igniteDPS
+	end
+	if fullDPS.burningGroundDPS > 0 then
+		table.insert(fullDPS.skills, { name = "Best Burning Ground DPS", dps = fullDPS.burningGroundDPS, count = 1, source = sources.burningGroundDPS or "" })
+		fullDPS.TotalDotDPS = fullDPS.TotalDotDPS + fullDPS.burningGroundDPS
+	end
+	if fullDPS.poisonDPS > 0 then
+		table.insert(fullDPS.skills, { name = "Best Poison DPS", dps = fullDPS.poisonDPS, count = 1, source = sources.poisonDPS or "" })
+		fullDPS.TotalDotDPS = fullDPS.TotalDotDPS + fullDPS.poisonDPS
+	end
+	if fullDPS.gasCloudPoisonDPS > 0 then
+		table.insert(fullDPS.skills, { name = "Best Gas Cloud DPS", dps = fullDPS.gasCloudPoisonDPS, count = 1, source = sources.gasCloudPoisonDPS })
+		fullDPS.TotalDotDPS = fullDPS.TotalDotDPS + fullDPS.gasCloudPoisonDPS
+	end
+	if fullDPS.necroticPoisonDPS > 0 then
+		table.insert(fullDPS.skills, { name = "Necrotic Poison DPS", dps = fullDPS.necroticPoisonDPS, count = 1 })
+		fullDPS.TotalDotDPS = fullDPS.TotalDotDPS + fullDPS.necroticPoisonDPS
+	end
+	if fullDPS.causticGroundDPS > 0 then
+		table.insert(fullDPS.skills, { name = "Best Caustic Ground DPS", dps = fullDPS.causticGroundDPS, count = 1, source = sources.causticGroundDPS or "" })
+		fullDPS.TotalDotDPS = fullDPS.TotalDotDPS + fullDPS.causticGroundDPS
+	end
+	if fullDPS.impaleDPS > 0 then
+		table.insert(fullDPS.skills, { name = "Full Impale DPS", dps = fullDPS.impaleDPS, count = 1 })
+		fullDPS.combinedDPS = fullDPS.combinedDPS + fullDPS.impaleDPS
+	end
+	if fullDPS.decayDPS > 0 then
+		table.insert(fullDPS.skills, { name = "Full Decay DPS", dps = fullDPS.decayDPS, count = 1 })
+		fullDPS.TotalDotDPS = fullDPS.TotalDotDPS + fullDPS.decayDPS
+	end
+	if fullDPS.dotDPS > 0 then
+		table.insert(fullDPS.skills, { name = "Full DoT DPS", dps = fullDPS.dotDPS, count = 1 })
+		fullDPS.TotalDotDPS = fullDPS.TotalDotDPS + fullDPS.dotDPS
+	end
+	fullDPS.TotalDotDPS = math.min(fullDPS.TotalDotDPS, data.misc.DotDpsCap)
+	fullDPS.combinedDPS = fullDPS.combinedDPS + fullDPS.TotalDotDPS
+	if fullDPS.cullingMulti > 0 then
+		fullDPS.cullingDPS = fullDPS.combinedDPS * (fullDPS.cullingMulti - 1)
+		table.insert(fullDPS.skills, { name = "Full Culling DPS", dps = fullDPS.cullingDPS, count = 1 })
+		fullDPS.combinedDPS = fullDPS.combinedDPS + fullDPS.cullingDPS
+	end
+	return fullDPS
+end
+
+-- When a build has 0 FullDPS skills or exactly 1 FullDPS skill that IS env.player.mainSkill
+-- (same weapon set, ordinary non-Hound/non-UniqueBeast/non-LivingLightning/non-DemonMagus/no-impaleSource),
+-- compute exact FullDPS directly from env.player.output without a duplicate initEnv + perform!
+local function tryFastMainSkillFullDPS(calcsMod, env)
+	if env.configInput and env.configInput.impaleSource and env.configInput.impaleSource ~= "" then
+		return nil
+	end
+	local singleSkill = nil
+	local fullCount = 0
+	for _, sk in ipairs(env.player.activeSkillList or {}) do
+		if sk.socketGroup and sk.socketGroup.includeInFullDPS then
+			fullCount = fullCount + 1
+			if fullCount > 1 then
+				return nil
+			end
+			singleSkill = sk
+		end
+	end
+	if fullCount == 0 then
+		return newFullDPSAccum()
+	end
+	if singleSkill ~= env.player.mainSkill then
+		return nil
+	end
+	if singleSkill.socketGroup.usingSkillSet ~= env.weaponSet then
+		return nil
+	end
+	if singleSkill.skillData and singleSkill.skillData.minionCastsSocketedSpells then
+		return nil
+	end
+	if calcsMod.isLivingLightningSkill and calcsMod.isLivingLightningSkill(singleSkill) then
+		return nil
+	end
+	if singleSkill.activeEffect and singleSkill.activeEffect.grantedEffect and singleSkill.activeEffect.grantedEffect.id == "SummonInfernalHoundPlayer" then
+		return nil
+	end
+	if singleSkill.uniqueBeast then
+		return nil
+	end
+	local activeSkillCount, enabled = calcsMod.getActiveSkillCount(singleSkill)
+	local fullDPS = newFullDPSAccum()
+	if enabled then
+		mergeSkillEnvIntoFullDPS(calcsMod, fullDPS, singleSkill, env, activeSkillCount)
+	end
+	return finalizeFullDPSAccum(fullDPS)
+end
+
+local function populateMainExtraStats(env)
+	local output = env.player.output
+	output.ExtraPoints = env.modDB:Sum("BASE", nil, "ExtraPoints")
+	output.WeaponSetPassivePoints = env.modDB:Sum("BASE", nil, "WeaponSetPassivePoints")
+	output.PassivePointsToWeaponSetPoints = env.modDB:Sum("BASE", nil, "PassivePointsToWeaponSetPoints")
+	local specCfg = { source = "Tree" }
+	output["Spec:LifeInc"] = env.modDB:Sum("INC", nil, "Life")
+	output["Spec:ManaInc"] = env.modDB:Sum("INC", specCfg, "Mana")
+	output["Spec:ArmourInc"] = env.modDB:Sum("INC", specCfg, "Armour", "ArmourAndEvasion")
+	output["Spec:EvasionInc"] = env.modDB:Sum("INC", specCfg, "Evasion", "ArmourAndEvasion")
+	output["Spec:EnergyShieldInc"] = env.modDB:Sum("INC", specCfg, "EnergyShield")
+end
+
+-- Check the 3 charge multipliers read by Calcs.lua:895-909 ONLY when their output count > 0
+local function populateChargeMultipliersUsed(env)
+	local output = env.player.output
+	local want = nil
+	if (output.InspirationCharges or 0) > 0 then want = want or {}; want["InspirationCharge"] = true end
+	if (output.BloodCharges or 0) > 0 then want = want or {}; want["BloodCharge"] = true end
+	if (output.SpiritCharges or 0) > 0 then want = want or {}; want["SpiritCharge"] = true end
+	if not want then return end
+	local mu = env.multipliersUsed
+	local function scanMod(mod)
+		for i = 1, #mod do
+			local tag = mod[i]
+			if tag.type == "IgnoreCond" then
+				break
+			elseif (tag.type == "Multiplier" or tag.type == "MultiplierThreshold") and not tag.actor then
+				if tag.varList then
+					for _, v in ipairs(tag.varList) do
+						if want[v] then mu[v] = mu[v] or {}; table.insert(mu[v], mod) end
+					end
+				elseif want[tag.var] then
+					mu[tag.var] = mu[tag.var] or {}
+					table.insert(mu[tag.var], mod)
+				end
+			end
+		end
+	end
+	for _, actor in ipairs({ env.player, env.minion }) do
+		if actor and actor.modDB and actor.modDB.mods then
+			for _, ml in pairs(actor.modDB.mods) do
+				for _, mod in ipairs(ml) do if mod.source ~= "Base" then scanMod(mod) end end
+			end
+		end
+	end
+	for _, activeSkill in ipairs(env.player.activeSkillList or {}) do
+		for _, mod in ipairs(activeSkill.baseSkillModList or {}) do
+			if mod.source ~= "Base" then scanMod(mod) end
+		end
+	end
+end
+
+local computeFastFullDPS
+
+local function installHeadlessBuildOutput(calcsMod, kept)
+	if not calcsMod or not calcsMod.buildOutput then return end
+	if not kept.buildOutput then
+		kept.calcsMod = calcsMod
+		kept.buildOutput = calcsMod.buildOutput
+	end
+	if calcsMod.buildActiveSkill and not kept.buildActiveSkill then
+		kept.buildActiveSkill = calcsMod.buildActiveSkill
+	end
+	if calcsMod.buildActiveSkill then
+		calcsMod.buildActiveSkill = function(env, mode, skill, targetUUID, limitedProcessingFlags, impaleSourceOnly)
+			local pool = env and env._engineSkillPool
+			if not pool or mode ~= "CALCULATOR" or impaleSourceOnly or env.weaponSetEnvs ~= nil then
+				return kept.buildActiveSkill(env, mode, skill, targetUUID, limitedProcessingFlags, impaleSourceOnly)
+			end
+			local socketGroup = skill and skill.socketGroup
+			if socketGroup and socketGroup.usingSkillSet ~= env.weaponSet then
+				return kept.buildActiveSkill(env, mode, skill, targetUUID, limitedProcessingFlags, impaleSourceOnly)
+			end
+			local skillOverride = {}
+			if env.override then
+				for k, v in pairs(env.override) do
+					skillOverride[k] = v
+				end
+			end
+			if socketGroup then
+				skillOverride.weaponSet = socketGroup.usingSkillSet
+				skillOverride.mainSocketGroup = isValueInArray(env.build.skillsTab.socketGroupList, socketGroup)
+			end
+			targetUUID = targetUUID or cacheSkillUUID(skill, env)
+			local poolKey = (skill and skill.activeEffect and skill.activeEffect.srcInstance) or targetUUID
+			local prevEnv = pool.envs[poolKey]
+			local fullEnv = calcsMod.initEnv(env.build, mode, skillOverride, {
+				cachedPlayerDB = pool.cP,
+				cachedEnemyDB = pool.cE,
+				cachedMinionDB = pool.cM,
+				env = prevEnv,
+				accelerate = prevEnv and pool.accel or nil,
+			})
+			pool.envs[poolKey] = fullEnv
+			fullEnv.buildBreakdown = false
+			fullEnv.impaleSourceOnly = impaleSourceOnly or env.impaleSourceOnly
+			fullEnv._engineSkillPool = pool
+			fullEnv.triggerSourceCache = env.triggerSourceCache
+			fullEnv.limitedSkills = {}
+			for uuid, _ in pairs(env.limitedSkills or {}) do
+				fullEnv.limitedSkills[uuid] = true
+			end
+			for uuid, _ in pairs(limitedProcessingFlags or {}) do
+				fullEnv.limitedSkills[uuid] = true
+			end
+			for _, activeSkill in ipairs(fullEnv.player.activeSkillList) do
+				local activeSkillUUID = cacheSkillUUID(activeSkill, fullEnv)
+				if activeSkillUUID == targetUUID then
+					fullEnv.player.mainSkill = activeSkill
+					calcsMod.perform(fullEnv, true)
+					return fullEnv
+				end
+			end
+			return kept.buildActiveSkill(env, mode, skill, targetUUID, limitedProcessingFlags, impaleSourceOnly)
+		end
+	end
+	calcsMod.buildOutput = function(b, mode)
+		if mode ~= "MAIN" then
+			return kept.buildOutput(b, mode)
+		end
+		if GlobalCache and GlobalCache.cachedData and GlobalCache.cachedData.MAIN then
+			wipeTable(GlobalCache.cachedData.MAIN)
+		end
+		local env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB = calcsMod.initEnv(b, "MAIN")
+		env.buildBreakdown = false
+		env.triggerSourceCache = {}
+		calcsMod.perform(env)
+
+		-- Mirror Calcs.lua:653-662 + CalcSetup.lua:2656,2686:
+		-- non-deferred groups initialize mainActiveSkill, and non-deferred alt-weapon-set groups
+		-- populate displaySkillList for that weapon set (fixes XML & poe2BuildJson without running 9x buildActiveSkill).
+		local visitedAltWs = nil
+		for _, skill in ipairs(env.player.activeSkillList or {}) do
+			local group = skill.socketGroup
+			local deferred = group and group.source == "Default Attack" and #group.gemList == 1
+				and not group.includeInFullDPS and group.usingSkillSet ~= env.weaponSet
+			if group and not deferred and group.usingSkillSet ~= env.weaponSet then
+				visitedAltWs = visitedAltWs or {}
+				visitedAltWs[group.usingSkillSet] = true
+			end
+		end
+		if visitedAltWs then
+			local byGroup = {}
+			for _, skill in ipairs(env.player.activeSkillList or {}) do
+				local group = skill.socketGroup
+				if group and visitedAltWs[group.usingSkillSet] then
+					local list = byGroup[group]
+					if not list then list = {}; byGroup[group] = list end
+					list[#list + 1] = skill
+				end
+			end
+			for group, list in pairs(byGroup) do
+				group.displaySkillList = list
+			end
+		end
+		for _, skill in ipairs(env.player.activeSkillList or {}) do
+			local group = skill.socketGroup
+			local deferred = group and group.source == "Default Attack" and #group.gemList == 1
+				and not group.includeInFullDPS and group.usingSkillSet ~= env.weaponSet
+			if group and not deferred and group.displaySkillList and #group.displaySkillList > 0 then
+				group.mainActiveSkill = math.min(#group.displaySkillList, group.mainActiveSkill or 1)
+			end
+		end
+
+		local output = env.player.output
+		local fullDPS = tryFastMainSkillFullDPS(calcsMod, env)
+		if not fullDPS and computeFastFullDPS then
+			fullDPS = computeFastFullDPS(calcsMod, b, env, cachedPlayerDB, cachedEnemyDB, cachedMinionDB, {}, nil)
+		end
+		if not fullDPS then
+			fullDPS = calcsMod.calcFullDPS(b, "CALCULATOR", {}, {
+				cachedPlayerDB = cachedPlayerDB,
+				cachedEnemyDB = cachedEnemyDB,
+				cachedMinionDB = cachedMinionDB,
+				env = nil,
+				triggerSourceCache = env.triggerSourceCache,
+			})
+		end
+		output.SkillDPS = fullDPS.skills
+		output.FullDPS = fullDPS.combinedDPS
+		output.FullDotDPS = fullDPS.TotalDotDPS
+		output.MinionManaPaidPerSecond = fullDPS.minionManaPaidPerSecond
+
+		populateMainExtraStats(env)
+
+		env.skillsUsed = {}
+		env.conditionsUsed = {}
+		env.enemyConditionsUsed = {}
+		env.minionConditionsUsed = {}
+		env.multipliersUsed = {}
+		env.enemyMultipliersUsed = {}
+		env.perStatsUsed = {}
+		env.enemyPerStatsUsed = {}
+		env.tagTypesUsed = {}
+		env.modsUsed = {}
+		populateChargeMultipliersUsed(env)
+		env._engineCachedDBs = { cachedPlayerDB, cachedEnemyDB, cachedMinionDB }
+		return env
+	end
+end
+
 function ENGINE_SKIP_SCREEN_WORK(on)
 	local view, spec = common.classes.PassiveTreeView, common.classes.PassiveSpec
 	if not _screenWork then
 		_screenWork = { draw = view.Draw, import = spec.ImportFromNodeList, rebuild = spec.BuildAllDependsAndPaths,
+			rebuildCluster = spec.BuildClusterJewelGraphs,
 			SelectClass = spec.SelectClass, SelectAscendClass = spec.SelectAscendClass,
-			SelectSecondaryAscendClass = spec.SelectSecondaryAscendClass, load = LoadModule, chunks = {} }
+			SelectSecondaryAscendClass = spec.SelectSecondaryAscendClass, load = LoadModule,
+			modules = {}, chunks = {} }
 	end
 	local kept = _screenWork
 	_skipScreenWork = on ~= false
+	invalidateTreeFastCache()
 	if not _skipScreenWork then
-		view.Draw, spec.ImportFromNodeList, spec.BuildAllDependsAndPaths, LoadModule = kept.draw, kept.import, kept.rebuild, kept.load
+		view.Draw, spec.ImportFromNodeList, spec.BuildAllDependsAndPaths, spec.BuildClusterJewelGraphs, LoadModule =
+			kept.draw, kept.import, kept.rebuild, kept.rebuildCluster, kept.load
 		for _, name in ipairs({ "SelectClass", "SelectAscendClass", "SelectSecondaryAscendClass" }) do
 			spec[name] = kept[name]
+		end
+		if kept.calcsMod and kept.buildOutput then
+			kept.calcsMod.buildOutput = kept.buildOutput
+		end
+		if kept.calcsMod and kept.buildActiveSkill then
+			kept.calcsMod.buildActiveSkill = kept.buildActiveSkill
 		end
 		return
 	end
 	view.Draw = function() end
 	-- An import picks the class, then the ascendancy, then the passives, and rebuilds every path after each step.
-	-- Only the last rebuild is ever read.
+	-- Only the last rebuild is ever read. Headless rebuild uses O(|allocNodes|) fastBuildDependsAndPaths.
 	local importing, skipping = false, false
 	spec.BuildAllDependsAndPaths = function(self)
-		if not skipping then
-			return kept.rebuild(self)
+		if skipping or _deferDependsDepth > 0 then
+			self._engineDependsDirty = true
+			return
+		end
+		return fastBuildDependsAndPaths(self, kept.rebuild)
+	end
+	spec.BuildClusterJewelGraphs = function(self)
+		if specHasClusterJewelWork(self) then
+			return kept.rebuildCluster(self)
+		end
+		if skipping or _deferDependsDepth > 0 then
+			self._engineDependsDirty = true
+			return
+		end
+		if self._engineHadSpecialJewels or specHasSpecialJewels(self) then
+			return self:BuildAllDependsAndPaths()
 		end
 	end
 	for _, name in ipairs({ "SelectClass", "SelectAscendClass", "SelectSecondaryAscendClass" }) do
@@ -855,16 +1553,23 @@ function ENGINE_SKIP_SCREEN_WORK(on)
 		importing, skipping = false, false
 		if not ok then error(err, 0) end
 	end
-	-- Every new build compiles these files again. Calcs.lua holds only functions, so one copy serves all builds.
+	-- Every new build compiles these files again. Calcs.lua & CalcBreakdown.lua hold only stateless functions.
 	LoadModule = function(name, ...)
-		if name == "Modules/Calcs" then
-			kept.calcs = kept.calcs or kept.load(name, ...)
-			return kept.calcs
+		if name == "Modules/Calcs" or name == "Modules/CalcBreakdown" then
+			kept.modules[name] = kept.modules[name] or kept.load(name, ...)
+			if name == "Modules/Calcs" then
+				installHeadlessBuildOutput(kept.modules[name], kept)
+			end
+			return kept.modules[name]
 		elseif name == "Modules/CalcSections" or name == "Modules/BuildDisplayStats" then
 			kept.chunks[name] = kept.chunks[name] or assert(loadfile(name .. ".lua"))
 			return kept.chunks[name](...)
 		end
 		return kept.load(name, ...)
+	end
+	if build and build.calcsTab and build.calcsTab.calcs then
+		kept.modules["Modules/Calcs"] = build.calcsTab.calcs
+		installHeadlessBuildOutput(build.calcsTab.calcs, kept)
 	end
 end
 
@@ -1248,10 +1953,9 @@ function ENGINE_INIT()
 		_BuildExportPoE2 = modExp
 	end
 	ENGINE_SKIP_SCREEN_WORK(true)
-	-- The defaults compile so much rarely used code that the compiler keeps throwing its work away. Measured on 1,191
-	-- recorded training calls: about 10% less processor time, and 0.8 instead of 1.1 GB for each worker.
+	-- Raise LuaJIT's trace & mcode budgets above PoB2's ~6,300-trace working set to stop cache flushes.
 	if jit and jit.opt then
-		jit.opt.start("hotloop=500", "hotexit=200")
+		jit.opt.start("maxtrace=8000", "maxrecord=16000", "maxmcode=8192", "sizemcode=256", "hotloop=56", "hotexit=10", "maxsnap=1000", "tryside=16")
 	end
 	collectgarbage("setpause", 115)
 	collectgarbage("setstepmul", 400)
@@ -3350,22 +4054,38 @@ local function recover(out)
     end
     return r
 end
-local function collectGroupWitnesses()
+local _WITNESS_ACCEL_ALL = { nodeAlloc = true, requirementsItems = true, requirementsGems = true, skills = true, everything = true }
+local _WITNESS_ACCEL_NO_SKILLS = { nodeAlloc = true, requirementsItems = true, requirementsGems = true }
+
+local function collectGroupWitnesses(targetIndices)
 	local witnesses = {}
 	if not (build and build.skillsTab and build.skillsTab.socketGroupList) then
 		return witnesses
 	end
+	local targetSet = nil
+	if type(targetIndices) == "table" and #targetIndices > 0 then
+		targetSet = {}
+		for i = 1, #targetIndices do
+			local idx = tonumber(targetIndices[i])
+			if idx then
+				targetSet[idx] = true
+			end
+		end
+	end
 	local savedMainGrp = tonumber(build.mainSocketGroup) or 1
+	local calcsMod = build.calcsTab and build.calcsTab.calcs
+	local useDirect = _skipScreenWork and calcsMod and calcsMod.initEnv and calcsMod.perform and build.skillsTab.GetSocketGroupWeaponSet
 	local calcFunc = nil
+	local envByWs = nil
+	local nodeModsCache = nil
+	local origBuildModList = nil
+
 	local function ensureCalcFunc()
 		if not calcFunc then
 			if not build.calcsTab or not build.calcsTab.miscCalculator then
 				build.calcsTab:BuildOutput()
 			end
-			local okC, cf = pcall(function()
-				local fn = build.calcsTab:GetMiscCalculator()
-				return fn
-			end)
+			local okC, cf = pcall(build.calcsTab.GetMiscCalculator, build.calcsTab)
 			if okC and cf then
 				calcFunc = cf
 			end
@@ -3373,12 +4093,145 @@ local function collectGroupWitnesses()
 		return calcFunc
 	end
 
+	local function evalWitnessGroup(gIdx, statSetMutated)
+		if useDirect then
+			local grp = build.skillsTab.socketGroupList[gIdx]
+			local ws = build.skillsTab:GetSocketGroupWeaponSet(grp)
+			local mainEnv = build.calcsTab and build.calcsTab.mainEnv
+			-- Zero-cost reuse when this group's active skill was ALREADY evaluated by CalcTriggers into triggerSourceCache!
+			if not statSetMutated and mainEnv and mainEnv.triggerSourceCache and mainEnv.weaponSet == ws then
+				local wantIdx = grp.mainActiveSkill or 1
+				local matched = 0
+				local targetSk = nil
+				for _, sk in ipairs(mainEnv.player.activeSkillList or {}) do
+					if sk.socketGroup == grp then
+						matched = matched + 1
+						targetSk = sk
+						if matched == wantIdx then break end
+					end
+				end
+				if targetSk and not targetSk.triggeredBy and not (targetSk.skillData and targetSk.skillData.triggered)
+						and not (targetSk.skillModList and targetSk.skillModList:HasMod("BASE", targetSk.skillCfg, "ImpaleChance")) then
+					local cached = mainEnv.triggerSourceCache[cacheSkillUUID(targetSk, mainEnv)]
+					if cached and cached.Env and cached.ActiveSkill == cached.Env.player.mainSkill
+							and cached.ActiveSkill.socketGroup == grp then
+						return cached.Env.player.output
+					end
+				end
+			end
+			if mainEnv then
+				mainEnv._engineWitnessCache = mainEnv._engineWitnessCache or { envByWs = {}, nodeModsCache = {} }
+				envByWs = mainEnv._engineWitnessCache.envByWs
+				nodeModsCache = mainEnv._engineWitnessCache.nodeModsCache
+			else
+				envByWs = envByWs or {}
+				nodeModsCache = nodeModsCache or {}
+			end
+			if not origBuildModList then
+				origBuildModList = calcsMod.buildModListForNodeList
+				calcsMod.buildModListForNodeList = function(envArg, nodeListArg, finishJewels, includeKeystoneMods)
+					if envArg and envArg.mode == "CALCULATOR" and nodeListArg == envArg.allocNodes and finishJewels then
+						local key = tostring(envArg.weaponSet or 0) .. (includeKeystoneMods and ":K" or ":N")
+						local hit = nodeModsCache[key]
+						if hit then
+							return hit
+						end
+						local res = origBuildModList(envArg, nodeListArg, finishJewels, includeKeystoneMods)
+						nodeModsCache[key] = res
+						return res
+					end
+					return origBuildModList(envArg, nodeListArg, finishJewels, includeKeystoneMods)
+				end
+			end
+			local slot = envByWs[ws]
+			if not slot then
+				local cachedDBs = mainEnv and mainEnv._engineCachedDBs
+				local seedSpec = cachedDBs and {
+					cachedPlayerDB = cachedDBs[1],
+					cachedEnemyDB = cachedDBs[2],
+					cachedMinionDB = cachedDBs[3],
+				} or nil
+				local env, cP, cE, cM = calcsMod.initEnv(build, "CALCULATOR", { mainSocketGroup = gIdx }, seedSpec)
+				cP = cP or (cachedDBs and cachedDBs[1])
+				cE = cE or (cachedDBs and cachedDBs[2])
+				cM = cM or (cachedDBs and cachedDBs[3])
+				local trigCache = {}
+				if not statSetMutated and mainEnv and mainEnv.weaponSet == ws and mainEnv.triggerSourceCache then
+					for k, v in pairs(mainEnv.triggerSourceCache) do
+						trigCache[k] = v
+					end
+				end
+				local skillPool = { cP = cP, cE = cE, cM = cM, accel = _WITNESS_ACCEL_ALL, envs = {} }
+				env.triggerSourceCache = trigCache
+				env._engineSkillPool = skillPool
+				calcsMod.perform(env, true)
+				slot = {
+					env = env,
+					cP = cP,
+					cE = cE,
+					cM = cM,
+					trigCache = trigCache,
+					skillPool = skillPool,
+					hasSocketOrGroupProps = env.modDB:HasMod("LIST", nil, "SocketProperty") or env.modDB:HasMod("LIST", nil, "GroupProperty"),
+					hasWeaponSetEnvs = (env.weaponSetEnvs ~= nil),
+					skillsDirty = (statSetMutated == true),
+				}
+				envByWs[ws] = slot
+				return env.player.output
+			end
+			if not statSetMutated and not slot.skillsDirty and not slot.hasSocketOrGroupProps and not slot.hasWeaponSetEnvs then
+				local targetSkill = nil
+				local wantIdx = grp.mainActiveSkill or 1
+				local matched = 0
+				for _, sk in ipairs(slot.env.player.activeSkillList or {}) do
+					if sk.socketGroup == grp then
+						matched = matched + 1
+						targetSkill = sk
+						if matched == wantIdx then
+							break
+						end
+					end
+				end
+				if targetSkill then
+					slot.env = calcsMod.initEnv(build, "CALCULATOR", { mainSocketGroup = gIdx }, {
+						cachedPlayerDB = slot.cP,
+						cachedEnemyDB = slot.cE,
+						cachedMinionDB = slot.cM,
+						env = slot.env,
+						accelerate = _WITNESS_ACCEL_ALL,
+					})
+					slot.env.player.mainSkill = targetSkill
+					slot.env.triggerSourceCache = slot.trigCache
+					slot.env._engineSkillPool = slot.skillPool
+					calcsMod.perform(slot.env, true)
+					return slot.env.player.output
+				end
+			end
+			slot.env = calcsMod.initEnv(build, "CALCULATOR", { mainSocketGroup = gIdx }, {
+				cachedPlayerDB = slot.cP,
+				cachedEnemyDB = slot.cE,
+				cachedMinionDB = slot.cM,
+				env = slot.env,
+				accelerate = _WITNESS_ACCEL_NO_SKILLS,
+			})
+			slot.env.triggerSourceCache = statSetMutated and {} or slot.trigCache
+			slot.env._engineSkillPool = slot.skillPool
+			calcsMod.perform(slot.env, true)
+			slot.skillsDirty = (statSetMutated == true)
+			return slot.env.player.output
+		end
+		local cf = ensureCalcFunc()
+		if not cf then return nil end
+		return cf({ mainSocketGroup = gIdx }, false, nil, true)
+	end
+
 	-- The full-break config overrides current Armour to zero. Retain the enemy's
 	-- original Config value so rotation pricing is stable on the second pass.
 	local enemy = build.calcsTab.mainEnv and build.calcsTab.mainEnv.enemy
 	local baseArmour = enemy and enemy.modDB and enemy.modDB:Sum("BASE", { source = "Config" }, "Armour") or 0
+	local okLoop, loopErr = pcall(function()
 	for gIdx, grp in ipairs(build.skillsTab.socketGroupList) do
-		if grp and grp.enabled ~= false and grp.gemList and grp.gemList[1]
+		if (not targetSet or targetSet[gIdx]) and grp and grp.enabled ~= false and grp.gemList and grp.gemList[1]
 			and (gIdx == savedMainGrp or not grp.source or grp._engineGrant or #grp.gemList > 1) then
 			local g1 = grp.gemList[1]
 			local gd = g1.gemData
@@ -3479,24 +4332,19 @@ local function collectGroupWitnesses()
 			if gIdx == savedMainGrp then
 				gOut = build.calcsTab and build.calcsTab.mainOutput
 			elseif (witherPeriod > 0 or (not isReservation) or isMinion or isMeta or (isHerald and grp.source)) then
-				local cf = ensureCalcFunc()
-				if cf then
-					local savedActive, savedCalcs = grp.mainActiveSkill, grp.mainActiveSkillCalcs
-					local hostName = (gd and gd.name) or g1.nameSpec or ""
-					local switchedMeta = isMeta and (hostName == "Cast on Elemental Ailment" or hostName == "Cast on Critical")
-						and (tonumber(grp.mainActiveSkill) or 1) <= 1 and #grp.gemList >= 2
-					if switchedMeta then
-						grp.mainActiveSkill, grp.mainActiveSkillCalcs = 2, 2
-					end
-					local okG, oTry = pcall(function()
-						return cf({ mainSocketGroup = gIdx }, false, nil, true)
-					end)
-					if switchedMeta then
-						grp.mainActiveSkill, grp.mainActiveSkillCalcs = savedActive, savedCalcs
-					end
-					if okG and oTry then
-						gOut = oTry
-					end
+				local savedActive, savedCalcs = grp.mainActiveSkill, grp.mainActiveSkillCalcs
+				local hostName = (gd and gd.name) or g1.nameSpec or ""
+				local switchedMeta = isMeta and (hostName == "Cast on Elemental Ailment" or hostName == "Cast on Critical")
+					and (tonumber(grp.mainActiveSkill) or 1) <= 1 and #grp.gemList >= 2
+				if switchedMeta then
+					grp.mainActiveSkill, grp.mainActiveSkillCalcs = 2, 2
+				end
+				local okG, oTry = pcall(evalWitnessGroup, gIdx, false)
+				if switchedMeta then
+					grp.mainActiveSkill, grp.mainActiveSkillCalcs = savedActive, savedCalcs
+				end
+				if okG and oTry then
+					gOut = oTry
 				end
 			end
 
@@ -3505,40 +4353,37 @@ local function collectGroupWitnesses()
 			-- only for its own attack rate. Do not change the selected skill.
 			local totemAttackSpeed = 0
 			if gOut and safeNum(gOut.TotemDuration) > 0 and st2[SkillType.Slam] and st2[SkillType.UsedByTotem] then
-				local cf = ensureCalcFunc()
-				if cf then
-					local savedActive, savedCalcs = grp.mainActiveSkill, grp.mainActiveSkillCalcs
-					grp.mainActiveSkill, grp.mainActiveSkillCalcs = 2, 2
-					local ok, slam = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
-					grp.mainActiveSkill, grp.mainActiveSkillCalcs = savedActive, savedCalcs
-					if ok and slam and safeNum(slam.TotemDuration) == 0 then
-						totemAttackSpeed = safeNum(slam.Speed)
-					end
+				local savedActive, savedCalcs = grp.mainActiveSkill, grp.mainActiveSkillCalcs
+				grp.mainActiveSkill, grp.mainActiveSkillCalcs = 2, 2
+				local ok, slam = pcall(evalWitnessGroup, gIdx, false)
+				grp.mainActiveSkill, grp.mainActiveSkillCalcs = savedActive, savedCalcs
+				if ok and slam and safeNum(slam.TotemDuration) == 0 then
+					totemAttackSpeed = safeNum(slam.Speed)
 				end
 			end
 			-- A Totem that feeds on Chaos debuffs is placed by the first part of its Gem, and the debuff of its partner is
 			-- the second part of the partner's Gem. Preview shows one part of each.
 			local debuffDps, debuffDuration, placedDuration = 0, 0, 0
 			if gOut and not chaosDebuff and (debuffMultiplier > 0 or (grp.includeInFullDPS and ge and ge.statSets and gwSsIdx == 1)) then
-				local cf, second = nil, false
+				local wantPart, second = false, false
 				if debuffMultiplier > 0 then
 					if gIdx == savedMainGrp and safeNum(gOut.TotemDuration) == 0 then
-						cf = ensureCalcFunc()
+						wantPart = true
 					end
 				else
 					for _, mod in ipairs(ge.statSets[2] and ge.statSets[2].baseMods or {}) do
 						second = second or (mod.name == "Multiplier:ChaosDebuff" and mod[1] and mod[1].effectType == "Debuff" and not mod[2])
 					end
-					cf = second and ensureCalcFunc() or nil
+					wantPart = second
 				end
-				if cf then
+				if wantPart then
 					local set, calcs, active, activeCalcs = g1.statSet, g1.statSetCalcs, grp.mainActiveSkill, grp.mainActiveSkillCalcs
 					if second then
 						g1.statSet, g1.statSetCalcs = { [ge.id] = 2 }, { [ge.id] = 2 }
 					else
 						grp.mainActiveSkill, grp.mainActiveSkillCalcs = 1, 1
 					end
-					local ok, part = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
+					local ok, part = pcall(evalWitnessGroup, gIdx, second)
 					g1.statSet, g1.statSetCalcs, grp.mainActiveSkill, grp.mainActiveSkillCalcs = set, calcs, active, activeCalcs
 					if ok and part and second then
 						debuffDps, debuffDuration = safeNum(part.ChaosDot), safeNum(part.Duration)
@@ -3616,53 +4461,47 @@ local function collectGroupWitnesses()
 				end
 			end
 			if alternateSet then
-				local cf = ensureCalcFunc()
-				if cf then
-					local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
-					local alt = { [ge.id] = alternateSet }
-					g1.statSet, g1.statSetCalcs = alt, alt
-					local ok, other = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
-					g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
-					if ok and other and infusionElement == "fire" and alternateSet == 1 then
-						local h, d, combined = resolveChannelAdjustedDps(other)
-						infusionBaseDps = math.max(combined, h + d)
-						infusionBaseIgnite = safeNum(other.IgniteChancePerHit or other.IgniteChance)
-					elseif ok and other and takesCold then
-						local h, d, combined = resolveChannelAdjustedDps(other)
-						infusedDps = math.max(combined, h + d)
-					elseif ok and other and isChargeTerminal then
-						local tHit, tDot, tComb = resolveChannelAdjustedDps(other)
-						terminalStatSet = alternateSet
-						terminalDps = math.max(tComb, tHit + tDot)
-						terminalAvgDmg = safeNum(other.AverageDamage)
-						terminalAreaRadius = safeNum(other.AreaOfEffectRadius)
-					elseif isTimedPart then
-						untimedDamage = ok and other and safeNum(other.AverageDamage) or 0
-					elseif ok and other and safeNum(gOut.DetonationLimit) == 0 then
-						now = recover(other)
-						impactDps = safeNum(other.AverageDamage) * safeNum(gOut.Speed)
-					elseif ok and other and safeNum(other.DetonationTime) == gOut.DetonationTime then
-						local impact = gwSsIdx == 2 and other or gOut
-						local delayed = gwSsIdx == 2 and gOut or other
-						local hit, dot, combined = resolveChannelAdjustedDps(impact)
-						impactDps = math.max(combined, hit + dot)
-						-- Only add the hit, never a second copy of sustained ailments.
-						now, future = recover(impact), recover(delayed)
-						detonationDamage = safeNum(delayed.AverageDamage)
-					end
+				local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
+				local alt = { [ge.id] = alternateSet }
+				g1.statSet, g1.statSetCalcs = alt, alt
+				local ok, other = pcall(evalWitnessGroup, gIdx, true)
+				g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
+				if ok and other and infusionElement == "fire" and alternateSet == 1 then
+					local h, d, combined = resolveChannelAdjustedDps(other)
+					infusionBaseDps = math.max(combined, h + d)
+					infusionBaseIgnite = safeNum(other.IgniteChancePerHit or other.IgniteChance)
+				elseif ok and other and takesCold then
+					local h, d, combined = resolveChannelAdjustedDps(other)
+					infusedDps = math.max(combined, h + d)
+				elseif ok and other and isChargeTerminal then
+					local tHit, tDot, tComb = resolveChannelAdjustedDps(other)
+					terminalStatSet = alternateSet
+					terminalDps = math.max(tComb, tHit + tDot)
+					terminalAvgDmg = safeNum(other.AverageDamage)
+					terminalAreaRadius = safeNum(other.AreaOfEffectRadius)
+				elseif isTimedPart then
+					untimedDamage = ok and other and safeNum(other.AverageDamage) or 0
+				elseif ok and other and safeNum(gOut.DetonationLimit) == 0 then
+					now = recover(other)
+					impactDps = safeNum(other.AverageDamage) * safeNum(gOut.Speed)
+				elseif ok and other and safeNum(other.DetonationTime) == gOut.DetonationTime then
+					local impact = gwSsIdx == 2 and other or gOut
+					local delayed = gwSsIdx == 2 and gOut or other
+					local hit, dot, combined = resolveChannelAdjustedDps(impact)
+					impactDps = math.max(combined, hit + dot)
+					-- Only add the hit, never a second copy of sustained ailments.
+					now, future = recover(impact), recover(delayed)
+					detonationDamage = safeNum(delayed.AverageDamage)
 				end
 			end
 			-- A Snipe beside another main skill shows its plain arrow. Its last part needs a timed release on a Frozen enemy.
 			local frozenPartDamage = 0
 			if gOut and gIdx ~= savedMainGrp and ge and ge.id == "SnipePlayer" and gwGe == ge and gwSsIdx == 1 and ge.statSets[3] then
-				local cf = ensureCalcFunc()
-				if cf then
-					local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
-					g1.statSet, g1.statSetCalcs = { [ge.id] = 3 }, { [ge.id] = 3 }
-					local ok, other = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
-					g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
-					frozenPartDamage = ok and other and safeNum(other.AverageDamage) or 0
-				end
+				local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
+				g1.statSet, g1.statSetCalcs = { [ge.id] = 3 }, { [ge.id] = 3 }
+				local ok, other = pcall(evalWitnessGroup, gIdx, true)
+				g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
+				frozenPartDamage = ok and other and safeNum(other.AverageDamage) or 0
 			end
 			-- The main skill takes a Frenzy Charge whenever Combat Frenzy or Engage has given one. That use has a part of its own.
 			local frenzyCooldown = gIdx == savedMainGrp and safeNum(build.calcsTab.mainEnv.modDB:Sum("BASE", nil, "CombatFrenzyCooldown")) or 0
@@ -3685,11 +4524,10 @@ local function collectGroupWitnesses()
 						chargedSet = i
 					end
 				end
-				local cf = chargedSet and ensureCalcFunc()
-				if cf then
+				if chargedSet then
 					local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
 					g1.statSet, g1.statSetCalcs = { [ge.id] = chargedSet }, { [ge.id] = chargedSet }
-					local ok, other = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
+					local ok, other = pcall(evalWitnessGroup, gIdx, true)
 					g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
 					chargedPartDamage = ok and other and safeNum(other.AverageDamage) or 0
 				end
@@ -3700,11 +4538,10 @@ local function collectGroupWitnesses()
 			for setIdx, set in ipairs(gOut and ge and gwGe == ge and ge.statSets or {}) do
 				for _, stat in ipairs(set.constantStats or {}) do
 					if stat[1] == "skill_main_hand_total_attack_fire_damage_permyriad_to_add_as_unscalable_damage_to_oil_ground_ignite" then
-						local cf = ensureCalcFunc()
 						local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
 						local alt = { [ge.id] = setIdx }
 						g1.statSet, g1.statSetCalcs = alt, alt
-						local ok, oil = pcall(cf, { mainSocketGroup = gIdx }, false, nil, true)
+						local ok, oil = pcall(evalWitnessGroup, gIdx, true)
 						g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
 						if ok and oil and oil.MainHand then
 							oilIgniteDamage = safeNum(oil.MainHand.FireStoredHitAvg) * stat[2] / 10000
@@ -3941,6 +4778,13 @@ local function collectGroupWitnesses()
 				isMeta = isMeta,
 			})
 		end
+	end
+	end)
+	if origBuildModList and calcsMod then
+		calcsMod.buildModListForNodeList = origBuildModList
+	end
+	if not okLoop then
+		error(loopErr, 0)
 	end
 
 	if tonumber(build.mainSocketGroup) ~= savedMainGrp then
@@ -4819,12 +5663,15 @@ local function isSpecNodeUnlocked(specObj, node)
 end
 
 local function newBuildWithDefaults()
+	invalidateTreeFastCache()
 	if _skipScreenWork then
 		-- The first frame would price the empty build. Nothing reads that before the real one replaces it.
 		local tab = common.classes.CalcsTab
 		local output, calculator, refresh = tab.BuildOutput, tab.GetMiscCalculator, build.RefreshStatList
 		tab.BuildOutput, tab.GetMiscCalculator, build.RefreshStatList = function() end, function() end, function() end
+		_deferDependsDepth = _deferDependsDepth + 1
 		local ok, err = pcall(newBuild)
+		_deferDependsDepth = _deferDependsDepth - 1
 		tab.BuildOutput, tab.GetMiscCalculator, build.RefreshStatList = output, calculator, refresh
 		if not ok then error(err, 0) end
 	else
@@ -4882,8 +5729,10 @@ local function probeCandidateOutput()
 		return tab:BuildOutput()
 	end
 	tab.powerBuildFlag = true
-	for _, node in pairs(build.spec.nodes) do
-		node.finalModList = node.modList
+	if not _skipScreenWork then
+		for _, node in pairs(build.spec.nodes) do
+			node.finalModList = node.modList
+		end
 	end
 	tab.mainEnv = tab.calcs.buildOutput(build, "MAIN")
 	if build.skillsTab:ReconcileSocketGroupWeaponSets(tab.mainEnv) then
@@ -4919,8 +5768,10 @@ local function probeMainWithCharms(validateWeaponSets)
 		return tab:BuildOutput(validateWeaponSets)
 	end
 	tab.powerBuildFlag = true
-	for _, node in pairs(build.spec.nodes) do
-		node.finalModList = node.modList
+	if not _skipScreenWork then
+		for _, node in pairs(build.spec.nodes) do
+			node.finalModList = node.modList
+		end
 	end
 	tab.mainEnv = tab.calcs.buildOutput(build, "MAIN")
 	local charmsChanged = build.itemsTab and build.itemsTab.ReconcileCharmSlots
@@ -4985,19 +5836,24 @@ local function applyBuildSpec(spec)
 	-- Imported jewels may unlock a different class start or disconnected
 	-- passives. Socket them before the initial connectivity and gear checks.
 	local socketed = {}
-	for _, itemSpec in ipairs(spec.items or {}) do
-		local nodeId = tonumber((itemSpec.slot or ""):match("^Jewel (%d+)$"))
-		local socket = nodeId and build.itemsTab.sockets[nodeId]
-		if socket and itemSpec.raw then
-			local ok, jewel = pcall(function() return new("Item"):Item(itemSpec.raw) end)
-			if ok and jewel and jewel.baseName and jewel.jewelData then
-				build.itemsTab:AddItem(jewel, true)
-				socket:SetSelItemId(jewel.id)
-				build.spec.jewels[nodeId] = jewel.id
-				socketed[itemSpec] = true
+	_deferDependsDepth = _deferDependsDepth + 1
+	local okSock, errSock = pcall(function()
+		for _, itemSpec in ipairs(spec.items or {}) do
+			local nodeId = tonumber((itemSpec.slot or ""):match("^Jewel (%d+)$"))
+			local socket = nodeId and build.itemsTab.sockets[nodeId]
+			if socket and itemSpec.raw then
+				local ok, jewel = pcall(function() return new("Item"):Item(itemSpec.raw) end)
+				if ok and jewel and jewel.baseName and jewel.jewelData then
+					build.itemsTab:AddItem(jewel, true)
+					socket:SetSelItemId(jewel.id)
+					build.spec.jewels[nodeId] = jewel.id
+					socketed[itemSpec] = true
+				end
 			end
 		end
-	end
+	end)
+	_deferDependsDepth = _deferDependsDepth - 1
+	if not okSock then error(errSock, 0) end
 	-- Settings that may name quest rewards. Without the options they decide which passives are allocated.
 	local quests = {}
 	grantQuestCharmSlot(quests, spec.level)
@@ -5200,9 +6056,336 @@ function ENGINE_EVAL_SPEC(jsonSpec)
 		table.sort(disabled)
 	end
 	if spec.includeGroupWitness == true then
-		result.groupWitnesses = collectGroupWitnesses()
+		result.groupWitnesses = collectGroupWitnesses(spec.witnessGroupIndices)
 	end
 	return dkjson.encode(result)
+end
+
+-- Exact headless port of Calcs.lua:864-975 for <Buffs> attributes in Build:SaveDB("code").
+local function buildCalcsBuffListsFromMainEnv(mainEnv, mainOutput)
+	local buffList = {}
+	local combatList = {}
+	local curseList = {}
+	local output = mainOutput or {}
+	if (output.PowerCharges or 0) > 0 then table.insert(combatList, string.format("%d Power Charges", output.PowerCharges)) end
+	if (output.AbsorptionCharges or 0) > 0 then table.insert(combatList, string.format("%d Absorption Charges", output.AbsorptionCharges)) end
+	if (output.FrenzyCharges or 0) > 0 then table.insert(combatList, string.format("%d Frenzy Charges", output.FrenzyCharges)) end
+	if (output.AfflictionCharges or 0) > 0 then table.insert(combatList, string.format("%d Affliction Charges", output.AfflictionCharges)) end
+	if (output.EnduranceCharges or 0) > 0 then table.insert(combatList, string.format("%d Endurance Charges", output.EnduranceCharges)) end
+	if (output.BrutalCharges or 0) > 0 then table.insert(combatList, string.format("%d Brutal Charges", output.BrutalCharges)) end
+	if (output.SiphoningCharges or 0) > 0 then table.insert(combatList, string.format("%d Siphoning Charges", output.SiphoningCharges)) end
+	if (output.ChallengerCharges or 0) > 0 then table.insert(combatList, string.format("%d Challenger Charges", output.ChallengerCharges)) end
+	if (output.BlitzCharges or 0) > 0 then table.insert(combatList, string.format("%d Blitz Charges", output.BlitzCharges)) end
+	local mu = mainEnv and mainEnv.multipliersUsed or {}
+	if mu["InspirationCharge"] then table.insert(combatList, string.format("%d Inspiration Charges", output.InspirationCharges)) end
+	if (output.GhostShrouds or 0) > 0 then table.insert(combatList, string.format("%d Ghost Shrouds", output.GhostShrouds)) end
+	if (output.CrabBarriers or 0) > 0 then table.insert(combatList, string.format("%d Crab Barriers", output.CrabBarriers)) end
+	if mu["BloodCharge"] then table.insert(combatList, string.format("%d Blood Charges", output.BloodCharges)) end
+	if mu["SpiritCharge"] then table.insert(combatList, string.format("%d Spirit Charges", output.SpiritCharges)) end
+	if mainEnv and mainEnv.player and mainEnv.player.mainSkill and mainEnv.player.mainSkill.baseSkillModList
+			and mainEnv.player.mainSkill.baseSkillModList:Flag(nil, "Cruelty") then
+		table.insert(combatList, "Cruelty")
+	end
+	local mdb = mainEnv and mainEnv.modDB
+	if mdb then
+		if mdb:Flag(nil, "Fortify") then table.insert(combatList, "Fortify") end
+		if mdb:Flag(nil, "Onslaught") then table.insert(combatList, "Onslaught") end
+		if mdb:Flag(nil, "UnholyMight") then table.insert(combatList, "Unholy Might") end
+		if mdb:Flag(nil, "ChaoticMight") then table.insert(combatList, "Chaotic Might") end
+		if mdb:Flag(nil, "Bloodwell") then table.insert(combatList, "Bloodwell") end
+		if mdb:Flag(nil, "Tailwind") then table.insert(combatList, "Tailwind") end
+		if mdb:Flag(nil, "Adrenaline") then table.insert(combatList, "Adrenaline") end
+		if mdb:Flag(nil, "AlchemistsGenius") then table.insert(combatList, "Alchemist's Genius") end
+		if mdb:Flag(nil, "HerEmbrace") then table.insert(combatList, "Her Embrace") end
+		if mdb:Flag(nil, "LesserMassiveShrine") then table.insert(combatList, "Lesser Massive Shrine") end
+		if mdb:Flag(nil, "LesserBrutalShrine") then table.insert(combatList, "Lesser Brutal Shrine") end
+		if mdb:Flag(nil, "DiamondShrine") then table.insert(combatList, "Diamond Shrine") end
+		if mdb:Flag(nil, "MassiveShrine") then table.insert(combatList, "Massive Shrine") end
+	end
+	for name in pairs((mainEnv and mainEnv.buffs) or {}) do
+		table.insert(buffList, name)
+	end
+	if mdb and mdb:Flag(nil, "Elusive") then
+		table.insert(combatList, "Elusive")
+	end
+	table.sort(buffList)
+	for name in pairs((mainEnv and mainEnv.debuffs) or {}) do
+		table.insert(curseList, name)
+	end
+	table.sort(curseList)
+	for index, name in ipairs(curseList) do
+		local stackCount = mainEnv.debuffs[name]:Sum("BASE", nil, "Multiplier:" .. name .. "Stack")
+		if stackCount > 0 then
+			curseList[index] = name .. " (" .. stackCount .. " stack" .. (stackCount > 1 and "s" or "") .. ")"
+		end
+	end
+	for _, slot in ipairs((mainEnv and mainEnv.curseSlots) or {}) do
+		table.insert(curseList, slot.name)
+	end
+	return {
+		BuffList = table.concat(buffList, ", "),
+		CombatList = table.concat(combatList, ", "),
+		CurseList = table.concat(curseList, ", "),
+	}
+end
+
+-- Node safety classifier for incremental tree & node fast-paths.
+local _TREE_ITEM_MODS = {
+	AdditionalRingSlot = true, EnableProsperosCoins = true, NormalBodyOnly = true,
+	SocketRunesOnCharacter = true, CanNotUseHelm = true, CannotGainSpiritFromEquipment = true,
+	CanUseBonded = true, GemlingQuality = true, GiantsBlood = true, InstrumentsOfPower = true,
+	LordOfTheWilds = true, ArcaneArchery = true, WayOfTheStonefist = true,
+	NonUniqueTimeLostJewelRadius = true, ExtraJewelFunc = true, GrantedPassive = true,
+	GrantedAscendancyNode = true, ExtraSkill = true, CanExplode = true, ExplodeMod = true,
+	SmallPassiveSkillEffect = true, PassiveSkillEffect = true, PassiveSkillHasNoEffect = true,
+	AllocatedPassiveSkillHasNoEffect = true, PassiveSkillHasOtherEffect = true,
+	ConvertArmourESToLife = true, CanAttackAsOneHandMaceUnarmed = true, UseFacebreakerItemDamage = true,
+	CorruptedMagicJewelEffect = true, CorruptedRareJewelEffect = true,
+	EffectOfBonusesFromQuiver = true, EffectOfBonusesFromAmulet = true,
+	EffectOfBonusesFromWand = true, EffectOfBonusesFromFocus = true,
+	EffectOfBonusesFromHelmet = true, EffectOfBonusesFromBodyArmour = true,
+	EffectOfBonusesFromGloves = true, EffectOfBonusesFromBoots = true,
+	EffectOfBonusesFromBelt = true, EffectOfBonusesFromRing1 = true, EffectOfBonusesFromRing2 = true,
+	EffectOfBonusesFromWeapon1 = true, EffectOfBonusesFromWeapon2 = true,
+}
+local _TREE_SKILL_MODS = {
+	FireAreaDetonator = true, SkillData = true, CanTameUnique = true, UniqueBeastLimit = true,
+	GemProperty = true, SocketProperty = true, GroupProperty = true, ExtraSupport = true,
+	LinkedSupport = true, UseFacebreakerItemDamage = true, UseHollowPalmDamage = true,
+	GrenadesUseMainHandMartialWeapon = true, GemlingQuality = true, ExtraSkill = true,
+	CanExplode = true, ExplodeMod = true,
+}
+
+local function classifyTreeNodeCoupling(node)
+	if not node then return true, true, true end
+	if node._engineCoupling ~= nil then
+		local c = node._engineCoupling
+		return c[1], c[2], c[3]
+	end
+	local itemsDirty, skillsDirty, hasAttr = false, false, false
+	if node.type == "Keystone" or node.type == "Socket" or node.containJewelSocket
+			or node.applyToArmour or (node.grantedSkills and #node.grantedSkills > 0) then
+		itemsDirty, skillsDirty = true, true
+	end
+	for _, mod in ipairs(node.modList or {}) do
+		local nm = mod.name
+		if nm then
+			if _TREE_ITEM_MODS[nm] or nm:find("^EffectOfBonusesFrom") then
+				itemsDirty = true
+			end
+			if _TREE_SKILL_MODS[nm] or nm:find("^Command:") then
+				skillsDirty = true
+			end
+			if nm == "Str" or nm == "Dex" or nm == "Int" then
+				hasAttr = true
+			end
+		end
+	end
+	node._engineCoupling = { itemsDirty, skillsDirty, hasAttr }
+	return itemsDirty, skillsDirty, hasAttr
+end
+
+local function isZeroDpsMetaHost(sk)
+	if not sk or sk.minion then return false end
+	local ge = sk.activeEffect and sk.activeEffect.grantedEffect
+	local st = sk.skillTypes or (ge and ge.skillTypes)
+	if not (SkillType and st and st[SkillType.Meta]) then return false end
+	local ssFlags = sk.activeEffect.statSet and sk.activeEffect.statSet.skillFlags
+	if ssFlags and (ssFlags.hit or ssFlags.dot or ssFlags.minion or ssFlags.attack or ssFlags.spell or ssFlags.totem or ssFlags.trap or ssFlags.mine) then
+		return false
+	end
+	local skFlags = sk.skillFlags
+	if skFlags and (skFlags.hit or skFlags.dot or skFlags.minion or skFlags.attack or skFlags.spell or skFlags.totem or skFlags.trap or skFlags.mine) then
+		return false
+	end
+	return true
+end
+
+-- Same-weapon-set fast FullDPS evaluator that reuses mainSkill's output AND triggerSourceCache outputs
+-- without rebuilding items/skills. When separateFullEnv is provided, mainEnv's modDB/enemyDB stay 100% untouched.
+computeFastFullDPS = function(calcsMod, b, mainEnv, cP, cE, cM, override, reuseFullEnv)
+	local single = tryFastMainSkillFullDPS(calcsMod, mainEnv)
+	if single then
+		return single, reuseFullEnv
+	end
+	if mainEnv.configInput and mainEnv.configInput.impaleSource and mainEnv.configInput.impaleSource ~= "" then
+		return nil, reuseFullEnv
+	end
+	if mainEnv.weaponSetEnvs ~= nil then
+		return nil, reuseFullEnv
+	end
+	if b.partyTab and b.partyTab.enableExportBuffs then
+		return nil, reuseFullEnv
+	end
+	if mainEnv.modDB:HasMod("LIST", nil, "SocketProperty") or mainEnv.modDB:HasMod("LIST", nil, "GroupProperty") then
+		return nil, reuseFullEnv
+	end
+	local fullSkills = {}
+	for _, sk in ipairs(mainEnv.player.activeSkillList or {}) do
+		if sk.socketGroup and sk.socketGroup.includeInFullDPS then
+			if sk.socketGroup.usingSkillSet ~= mainEnv.weaponSet
+				or (sk.skillData and sk.skillData.minionCastsSocketedSpells)
+				or (calcsMod.isLivingLightningSkill and calcsMod.isLivingLightningSkill(sk))
+				or (sk.activeEffect and sk.activeEffect.grantedEffect and sk.activeEffect.grantedEffect.id == "SummonInfernalHoundPlayer")
+				or sk.uniqueBeast
+			then
+				return nil, reuseFullEnv
+			end
+			fullSkills[#fullSkills + 1] = sk
+		end
+	end
+	if #fullSkills == 0 then
+		return newFullDPSAccum(), reuseFullEnv
+	end
+	local origMainSkill = mainEnv.player.mainSkill
+	local origMainOut = mainEnv.player.output
+	local origMinion = mainEnv.minion
+	local origMinionOut = origMinion and origMinion.output
+	local trigCache = mainEnv.triggerSourceCache or {}
+
+	-- Use a separate env if requested (so mainEnv.modDB/enemyDB stay intact for collectBuildMetrics),
+	-- or reuse mainEnv in-place (for ENGINE_SCORE_NODES / ENGINE_SCORE_SUPPORTS which only read outputs!).
+	local workEnv = reuseFullEnv
+	local inPlace = (workEnv == mainEnv)
+	local snaps = {}
+	local hasOther = false
+	for i = 1, #fullSkills do
+		local sk = fullSkills[i]
+		local cnt, enabled = calcsMod.getActiveSkillCount(sk)
+		if enabled then
+			if sk == origMainSkill then
+				snaps[i] = {
+					sk = sk,
+					cnt = cnt,
+					playerOut = captureFullDPSFields(origMainOut),
+					minionOut = (sk.minion or origMinion) and origMinionOut and captureFullDPSFields(origMinionOut) or nil,
+					minionName = (sk.minion and sk.minion.minionData.name) or (origMinion and origMinion.minionData.name) or nil,
+					absolutionOnce = sk.activeEffect.grantedEffect.name == "Absolution"
+						and mainEnv.modDB:Flag(false, "Condition:AbsolutionSkillDamageCountedOnce") or false,
+				}
+			elseif isZeroDpsMetaHost(sk) then
+				-- Pure Meta trigger hosts (e.g. Cast on Elemental Ailment) deal zero own hit/DoT/cull DPS.
+				snaps[i] = nil
+			else
+				-- Zero-cost reuse when CalcTriggers ALREADY evaluated this non-triggered skill into triggerSourceCache!
+				local reused = nil
+				if trigCache and not sk.triggeredBy and not (sk.skillData and sk.skillData.triggered)
+						and not sk.minion and not (sk.skillModList and sk.skillModList:HasMod("BASE", sk.skillCfg, "ImpaleChance")) then
+					local cached = trigCache[cacheSkillUUID(sk, mainEnv)]
+					if cached and cached.Env and cached.ActiveSkill and cached.Env.player.mainSkill == cached.ActiveSkill
+							and not cached.Env.minion and cached.ActiveSkill.socketGroup == sk.socketGroup then
+						reused = cached
+					end
+				end
+				if reused then
+					snaps[i] = {
+						sk = reused.ActiveSkill,
+						cnt = cnt,
+						playerOut = captureFullDPSFields(reused.Env.player.output),
+						minionOut = nil,
+						minionName = nil,
+						absolutionOnce = reused.ActiveSkill.activeEffect.grantedEffect.name == "Absolution"
+							and reused.Env.modDB:Flag(false, "Condition:AbsolutionSkillDamageCountedOnce") or false,
+					}
+				else
+					hasOther = true
+					snaps[i] = { sk = sk, cnt = cnt }
+				end
+			end
+		end
+	end
+
+	if hasOther then
+		local firstOther = true
+		for i = 1, #fullSkills do
+			local rec = snaps[i]
+			if rec and not rec.playerOut then
+				local targetSk = rec.sk
+				if not workEnv then
+					-- Lazily initialize separate reusable FullDPS env once
+					workEnv = calcsMod.initEnv(b, "CALCULATOR", override or {}, {
+						cachedPlayerDB = cP,
+						cachedEnemyDB = cE,
+						cachedMinionDB = cM,
+					})
+					reuseFullEnv = workEnv
+				elseif inPlace then
+					workEnv = calcsMod.initEnv(b, "CALCULATOR", override or {}, {
+						cachedPlayerDB = cP,
+						cachedEnemyDB = cE,
+						cachedMinionDB = cM,
+						env = workEnv,
+						accelerate = _WITNESS_ACCEL_ALL,
+					})
+				else
+					-- Separate workEnv needs updated nodeAlloc on the first other skill of a new tree,
+					-- then _WITNESS_ACCEL_ALL for any subsequent other skills!
+					local acc = firstOther and { requirementsItems = true, requirementsGems = true, skills = true } or _WITNESS_ACCEL_ALL
+					workEnv = calcsMod.initEnv(b, "CALCULATOR", override or {}, {
+						cachedPlayerDB = cP,
+						cachedEnemyDB = cE,
+						cachedMinionDB = cM,
+						env = workEnv,
+						accelerate = acc,
+					})
+				end
+				firstOther = false
+				-- Match the activeSkill instance inside workEnv
+				local envSkill = targetSk
+				if workEnv ~= mainEnv then
+					for _, candSk in ipairs(workEnv.player.activeSkillList or {}) do
+						if candSk.socketGroup == targetSk.socketGroup
+							and candSk.activeEffect.srcInstance == targetSk.activeEffect.srcInstance
+							and candSk.activeEffect.grantedEffect.id == targetSk.activeEffect.grantedEffect.id
+						then
+							envSkill = candSk
+							break
+						end
+					end
+				end
+				workEnv.player.mainSkill = envSkill
+				workEnv.triggerSourceCache = trigCache
+				workEnv._engineSkillPool = mainEnv._engineSkillPool
+				calcsMod.perform(workEnv, true)
+				rec.playerOut = captureFullDPSFields(workEnv.player.output)
+				if envSkill.minion or workEnv.minion then
+					rec.minionOut = captureFullDPSFields(workEnv.minion.output)
+					rec.minionName = (envSkill.minion and envSkill.minion.minionData.name) or (workEnv.minion and workEnv.minion.minionData.name) or ""
+				end
+				rec.absolutionOnce = envSkill.activeEffect.grantedEffect.name == "Absolution"
+					and workEnv.modDB:Flag(false, "Condition:AbsolutionSkillDamageCountedOnce") or false
+				rec.sk = envSkill
+			end
+		end
+		if inPlace then
+			mainEnv.player.mainSkill = origMainSkill
+			mainEnv.player.output = origMainOut
+			mainEnv.minion = origMinion
+			if origMinion then origMinion.output = origMinionOut end
+		end
+	end
+
+	local fullDPS = newFullDPSAccum()
+	for i = 1, #fullSkills do
+		local rec = snaps[i]
+		if rec and rec.playerOut then
+			local sk = rec.sk
+			local cnt = rec.cnt
+			local skillName = calcsMod.getActiveSkillDisplayName(sk)
+			local dotCanStack = sk.activeEffect.statSet.skillFlags.DotCanStack
+			if rec.minionOut then
+				local prefix = (rec.minionName and rec.minionName ~= "") and (rec.minionName .. ": ") or ""
+				mergeActorOutputIntoFullDPS(fullDPS, rec.minionOut, skillName, cnt, sk.infoTrigger, prefix .. sk.skillPartName, skillName, 1)
+				if rec.absolutionOnce then
+					cnt = 1
+					sk.infoMessage2 = "Skill Damage"
+				end
+			end
+			local minionContributed = rec.minionOut and rec.minionOut.TotalDPS and rec.minionOut.TotalDPS > 0
+			mergeActorOutputIntoFullDPS(fullDPS, rec.playerOut, skillName, cnt, sk.infoTrigger, minionContributed and sk.infoMessage2 or sk.skillPartName, skillName, dotCanStack and cnt or 1)
+		end
+	end
+	return finalizeFullDPSAccum(fullDPS), reuseFullEnv
 end
 
 -- A non-exporting tree/skill trial reads MAIN, never the CALCS display.
@@ -5221,6 +6404,190 @@ local function buildPatchOutput(patch)
 	end
 	probeCandidateOutput()
 	deferMiscCalculator()
+end
+
+local function hashOverridesEqual(a, b)
+	if a == b then return true end
+	local cntA, cntB = 0, 0
+	for k, va in pairs(a or {}) do
+		cntA = cntA + 1
+		local vb = b and b[k]
+		if not vb or va.dn ~= vb.dn or va.variantEffectId ~= vb.variantEffectId or va.sd ~= vb.sd then
+			return false
+		end
+	end
+	for _ in pairs(b or {}) do
+		cntB = cntB + 1
+	end
+	return cntA == cntB
+end
+
+-- Try applying a tree patch incrementally to build.spec without ResetNodes/ImportFromNodeList/BuildAllDependsAndPaths.
+-- Returns (true, addedList, removedList) on success, or (false) when full ImportFromNodeList is required.
+local function tryIncrementalSpecUpdate(classId, ascendId, nodeList, weaponSets, prevHashOverrides, newHashOverrides)
+	local spec = build and build.spec
+	if not (_skipScreenWork and spec and spec.allocNodes and spec.nodes) then
+		return false
+	end
+	if spec.curClassId ~= classId or spec.curAscendClassId ~= ascendId then
+		return false
+	end
+	if spec._engineHadSpecialJewels or specHasSpecialJewels(spec)
+		or (spec.ignoredNodes and next(spec.ignoredNodes))
+		or (spec.masterySelections and next(spec.masterySelections))
+		or (spec.subGraphs and next(spec.subGraphs))
+		or (spec.allocExtendedNodes and #spec.allocExtendedNodes > 0)
+	then
+		return false
+	end
+	if not hashOverridesEqual(prevHashOverrides, newHashOverrides) then
+		return false
+	end
+	local wantSet = {}
+	for i = 1, #nodeList do
+		local id = nodeList[i]
+		if id and spec.nodes[id] then
+			wantSet[id] = true
+		elseif id then
+			return false
+		end
+	end
+	-- Keep ClassStart and AscendClassStart nodes
+	for id, nd in pairs(spec.allocNodes) do
+		if nd.type == "ClassStart" or nd.type == "AscendClassStart" then
+			wantSet[id] = true
+		end
+	end
+	local added, removed = {}, {}
+	for id, nd in pairs(spec.allocNodes) do
+		if not wantSet[id] then
+			if nd.type == "Socket" or nd.containJewelSocket or nd.type == "Mastery"
+				or nd.isMultipleChoiceVariant or nd.variantRequirement or nd.isSwitchable
+				or nd.unlockConstraint or nd.isFreeAllocate or nd.ascendancyName
+			then
+				return false
+			end
+			removed[#removed + 1] = nd
+		else
+			if (weaponSets[id] or 0) ~= (nd.allocMode or 0) then
+				return false
+			end
+		end
+	end
+	for id in pairs(wantSet) do
+		if not spec.allocNodes[id] then
+			local nd = spec.nodes[id]
+			if not nd or nd.type == "Socket" or nd.containJewelSocket or nd.type == "Mastery"
+				or nd.isMultipleChoiceVariant or nd.variantRequirement or nd.isSwitchable
+				or nd.unlockConstraint or nd.isFreeAllocate or nd.ascendancyName
+				or (weaponSets[id] or 0) ~= 0
+			then
+				return false
+			end
+			added[#added + 1] = nd
+		end
+	end
+	-- Apply incremental allocation delta
+	local oldNotable = spec.allocatedNotableCount or 0
+	local oldSmith = spec.allocatedSmithBodyArmourNodeCount or 0
+	for i = 1, #removed do
+		local nd = removed[i]
+		nd.alloc = false
+		nd.allocMode = 0
+		spec.allocNodes[nd.id] = nil
+		if nd.type == "Notable" then
+			spec.allocatedNotableCount = (spec.allocatedNotableCount or 0) - 1
+			if nd.applyToArmour then
+				spec.allocatedSmithBodyArmourNodeCount = (spec.allocatedSmithBodyArmourNodeCount or 0) - 1
+			end
+		end
+	end
+	for i = 1, #added do
+		local nd = added[i]
+		nd.alloc = true
+		nd.allocMode = 0
+		spec.allocNodes[nd.id] = nd
+		if nd.type == "Notable" then
+			spec.allocatedNotableCount = (spec.allocatedNotableCount or 0) + 1
+			if nd.applyToArmour then
+				spec.allocatedSmithBodyArmourNodeCount = (spec.allocatedSmithBodyArmourNodeCount or 0) + 1
+			end
+		end
+	end
+	-- Verify zero orphans via fast O(|allocNodes|) BFS; roll back if any node is disconnected
+	if not allAllocNodesConnected(spec) then
+		for i = 1, #added do
+			local nd = added[i]
+			nd.alloc = false
+			spec.allocNodes[nd.id] = nil
+		end
+		for i = 1, #removed do
+			local nd = removed[i]
+			nd.alloc = true
+			spec.allocNodes[nd.id] = nd
+		end
+		spec.allocatedNotableCount = oldNotable
+		spec.allocatedSmithBodyArmourNodeCount = oldSmith
+		return false
+	end
+	return true, added, removed
+end
+
+local function buildTreeFastCache(calcsMod)
+	local mainEnv = build.calcsTab and build.calcsTab.mainEnv
+	local cachedDBs = mainEnv and mainEnv._engineCachedDBs
+	local seedSpec = cachedDBs and {
+		cachedPlayerDB = cachedDBs[1],
+		cachedEnemyDB = cachedDBs[2],
+		cachedMinionDB = cachedDBs[3],
+	} or nil
+	local env, cP, cE, cM = calcsMod.initEnv(build, "CALCULATOR", {}, seedSpec)
+	cP = cP or (cachedDBs and cachedDBs[1])
+	cE = cE or (cachedDBs and cachedDBs[2])
+	cM = cM or (cachedDBs and cachedDBs[3])
+	local radiusNodeSet = {}
+	for _, rad in ipairs(env.radiusJewelList or {}) do
+		for nid in pairs(rad.nodes or {}) do
+			radiusNodeSet[nid] = true
+		end
+	end
+	local hasItemGrantedLevelSkills = false
+	for _, grp in ipairs(build.skillsTab.socketGroupList or {}) do
+		local g1 = grp.gemList and grp.gemList[1]
+		if g1 and g1.fromItem and g1.sourceLevel then
+			hasItemGrantedLevelSkills = true
+			break
+		end
+	end
+	-- Check if any item directly grants passives via CollectGrantedPassiveNodesFromItems (outside GrantedPassive mods)
+	local hasDirectItemPassives = false
+	if build.spec.CollectGrantedPassiveNodesFromItems then
+		local nodesMods = calcsMod.buildModListForNodeList(env, env.allocNodes, true, true)
+		local granted = build.spec:CollectGrantedPassiveNodesFromItems(build.itemsTab, env.allocNodes, env.configInput.ignoreJewelLimits, {}, nodesMods, env.weaponSet)
+		if granted and next(granted) then
+			hasDirectItemPassives = true
+		end
+	end
+	local hasImpaleChance = env.modDB:HasMod("BASE", nil, "ImpaleChance")
+		or (env.player.mainSkill and env.player.mainSkill.skillModList and env.player.mainSkill.skillModList:HasMod("BASE", env.player.mainSkill.skillCfg, "ImpaleChance"))
+	return {
+		build = build,
+		mainSocketGroup = tonumber(build.mainSocketGroup) or 1,
+		weaponSet = env.weaponSet,
+		env = env,
+		fullEnv = nil,
+		cP = cP,
+		cE = cE,
+		cM = cM,
+		skillPool = { cP = cP, cE = cE, cM = cM, accel = { requirementsItems = true, requirementsGems = true, skills = true }, envs = {} },
+		radiusNodeSet = radiusNodeSet,
+		hasRadiusJewels = #(env.radiusJewelList or {}) > 0,
+		hasWeaponSetEnvs = (env.weaponSetEnvs ~= nil),
+		hasSocketOrGroupProps = env.modDB:HasMod("LIST", nil, "SocketProperty") or env.modDB:HasMod("LIST", nil, "GroupProperty"),
+		hasItemGrantedLevelSkills = hasItemGrantedLevelSkills,
+		hasDirectItemPassives = hasDirectItemPassives,
+		hasImpaleOrParty = (hasImpaleChance == true) or (build.partyTab and build.partyTab.enableExportBuffs == true) or false,
+	}
 end
 
 function ENGINE_EVAL_TREE_FAST(jsonPatch)
@@ -5255,37 +6622,165 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 		addQuestPassives(nodeList)
 		ensureReplacementAscStartNode(classId, ascendId, nodeList)
 		nodeList = filterUnlockedNodeList(classId, ascendId, nodeList)
+		local prevHashOverrides = _skipScreenWork and copyTable(build.spec.hashOverrides or {}, true) or nil
 		local hashOverrides = buildAttributeHashOverrides(patch.attributeChoices, nodeList)
-		build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
-		if patch.activeWeaponSet ~= nil and build.itemsTab and build.itemsTab.activeItemSet then
-			build.itemsTab.activeItemSet.weaponSet = tonumber(patch.activeWeaponSet) or 1
-			build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(patch.activeWeaponSet) == 2)
+
+		local curWs = build.itemsTab and build.itemsTab.activeItemSet and (tonumber(build.itemsTab.activeItemSet.weaponSet) or 1) or 1
+		local reqWs = patch.activeWeaponSet ~= nil and (tonumber(patch.activeWeaponSet) or 1) or curWs
+		local wsChanged = (reqWs ~= curWs)
+
+		local incOk, addedNodes, removedNodes = false, nil, nil
+		if not wsChanged then
+			incOk, addedNodes, removedNodes = tryIncrementalSpecUpdate(classId, ascendId, nodeList, weaponSets, prevHashOverrides, hashOverrides)
 		end
-		syncAllocatedTreeJewels()
-		-- If a spatial radius leap jewel (From Nothing / Controlled Metamorphosis) is socketed
-		-- (either via generated _currentUniqueJewel OR on an imported XML build's sockets),
-		-- re-import the passive node list AFTER socketing so PoB2 retains disconnected radius notables!
-		local hasRadiusLeapJewel = (_currentUniqueJewel and _currentUniqueJewel:lower():find("without being connected", 1, true)) ~= nil
-		if not hasRadiusLeapJewel and build.itemsTab and build.itemsTab.sockets and build.itemsTab.items then
-			for nidSock, sock in pairs(build.itemsTab.sockets) do
-				if sock.selItemId and sock.selItemId > 0 and build.spec.allocNodes and build.spec.allocNodes[nidSock] ~= nil then
-					local jit = build.itemsTab.items[sock.selItemId]
-					if jit and type(jit.raw) == "string" and jit.raw:lower():find("without being connected", 1, true) then
-						hasRadiusLeapJewel = true
-						break
+
+		local group = build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
+		local hasToads = false
+		for _, gem in ipairs(group and group.gemList or {}) do
+			if gem.gemData and gem.gemData.additionalGrantedEffectId1 == TOADS then
+				hasToads = true
+				break
+			end
+		end
+
+		local tab = build.calcsTab
+		local calcsMod = tab and tab.calcs
+		local usedFastCalc = false
+		if incOk and not patch.includeExports and not hasToads and _skipScreenWork
+				and calcsMod and calcsMod.initEnv and calcsMod.perform and calcsMod.calcFullDPS then
+			local cache = _treeFastCache
+			local curMainGrp = tonumber(build.mainSocketGroup) or 1
+			local itemsDirty, skillsDirty = false, false
+			if cache and (cache.build ~= build or cache.mainSocketGroup ~= curMainGrp) then
+				cache = nil
+				_treeFastCache = nil
+			end
+			if cache then
+				if cache.hasDirectItemPassives or cache.hasImpaleOrParty then itemsDirty = true end
+				if cache.hasWeaponSetEnvs or cache.hasSocketOrGroupProps then skillsDirty = true end
+				for _, list in ipairs({ addedNodes, removedNodes }) do
+					for i = 1, #list do
+						local nd = list[i]
+						if cache.radiusNodeSet[nd.id] then
+							itemsDirty, skillsDirty = true, true
+						else
+							local iD, sD, hA = classifyTreeNodeCoupling(nd)
+							if iD then itemsDirty = true end
+							if sD or (hA and cache.hasItemGrantedLevelSkills) then skillsDirty = true end
+						end
+					end
+				end
+			else
+				-- Check coupling on added/removed nodes before deciding whether to initialize cache
+				for _, list in ipairs({ addedNodes, removedNodes }) do
+					for i = 1, #list do
+						local iD, sD = classifyTreeNodeCoupling(list[i])
+						if iD then itemsDirty = true end
+						if sD then skillsDirty = true end
 					end
 				end
 			end
+			if not itemsDirty and not skillsDirty then
+				if not cache then
+					cache = buildTreeFastCache(calcsMod)
+					if cache.hasDirectItemPassives or cache.hasImpaleOrParty or cache.hasWeaponSetEnvs or cache.hasSocketOrGroupProps then
+						cache = nil
+					else
+						_treeFastCache = cache
+						-- Cache init ALREADY called initEnv on the updated spec!
+						cache.env.triggerSourceCache = {}
+						cache.env._engineSkillPool = cache.skillPool
+						calcsMod.perform(cache.env, false)
+					end
+				else
+					cache.env = calcsMod.initEnv(build, "CALCULATOR", {}, {
+						cachedPlayerDB = cache.cP,
+						cachedEnemyDB = cache.cE,
+						cachedMinionDB = cache.cM,
+						env = cache.env,
+						accelerate = { requirementsItems = true, requirementsGems = true, skills = true },
+					})
+					cache.env.triggerSourceCache = {}
+					cache.env._engineSkillPool = cache.skillPool
+					calcsMod.perform(cache.env, false)
+				end
+			end
+			if cache and not itemsDirty and not skillsDirty then
+				local fullDPS, newFullEnv = computeFastFullDPS(calcsMod, build, cache.env, cache.cP, cache.cE, cache.cM, {}, cache.fullEnv)
+				cache.fullEnv = newFullEnv
+				if not fullDPS then
+					fullDPS = calcsMod.calcFullDPS(build, "CALCULATOR", {}, {
+						cachedPlayerDB = cache.cP,
+						cachedEnemyDB = cache.cE,
+						cachedMinionDB = cache.cM,
+						env = nil,
+						triggerSourceCache = cache.env.triggerSourceCache,
+					})
+				end
+				local out = cache.env.player.output
+				-- Remove CalcOffence.lua:7373 CALCULATOR-only WithImpaleDPS init so output & SaveDB match MAIN mode 100%
+				local msFlags = cache.env.player.mainSkill and cache.env.player.mainSkill.skillFlags
+				if not (msFlags and msFlags.impale) then
+					out.WithImpaleDPS = nil
+				end
+				if out.Minion then
+					local minFlags = cache.env.minion and cache.env.minion.mainSkill and cache.env.minion.mainSkill.skillFlags
+					if not (minFlags and minFlags.impale) then
+						out.Minion.WithImpaleDPS = nil
+					end
+				end
+				out.SkillDPS = fullDPS.skills
+				out.FullDPS = fullDPS.combinedDPS
+				out.FullDotDPS = fullDPS.TotalDotDPS
+				out.MinionManaPaidPerSecond = fullDPS.minionManaPaidPerSecond
+				populateMainExtraStats(cache.env)
+				cache.env.multipliersUsed = cache.env.multipliersUsed or {}
+				populateChargeMultipliersUsed(cache.env)
+				cache.env._engineCachedDBs = { cache.cP, cache.cE, cache.cM }
+				cache.env._engineWitnessCache = nil
+				tab.mainEnv = cache.env
+				tab.mainOutput = out
+				deferMiscCalculator()
+				usedFastCalc = true
+			end
 		end
-		if hasRadiusLeapJewel then
-			build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
-			syncAllocatedTreeJewels()
+
+		if not usedFastCalc then
+			invalidateTreeFastCache()
+			if not incOk then
+				build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
+				if patch.activeWeaponSet ~= nil and build.itemsTab and build.itemsTab.activeItemSet then
+					build.itemsTab.activeItemSet.weaponSet = tonumber(patch.activeWeaponSet) or 1
+					build.itemsTab.activeItemSet.useSecondWeaponSet = (tonumber(patch.activeWeaponSet) == 2)
+				end
+				syncAllocatedTreeJewels()
+				-- If a spatial radius leap jewel (From Nothing / Controlled Metamorphosis) is socketed
+				-- (either via generated _currentUniqueJewel OR on an imported XML build's sockets),
+				-- re-import the passive node list AFTER socketing so PoB2 retains disconnected radius notables!
+				local hasRadiusLeapJewel = (_currentUniqueJewel and _currentUniqueJewel:lower():find("without being connected", 1, true)) ~= nil
+				if not hasRadiusLeapJewel and build.itemsTab and build.itemsTab.sockets and build.itemsTab.items then
+					for nidSock, sock in pairs(build.itemsTab.sockets) do
+						if sock.selItemId and sock.selItemId > 0 and build.spec.allocNodes and build.spec.allocNodes[nidSock] ~= nil then
+							local jit = build.itemsTab.items[sock.selItemId]
+							if jit and type(jit.raw) == "string" and jit.raw:lower():find("without being connected", 1, true) then
+								hasRadiusLeapJewel = true
+								break
+							end
+						end
+					end
+				end
+				if hasRadiusLeapJewel then
+					build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
+					syncAllocatedTreeJewels()
+				end
+			end
+			build.buildFlag = true
+			buildPatchOutput(patch)
 		end
-		build.buildFlag = true
-		buildPatchOutput(patch)
 	end)
 	build.itemsTab.previewTree = previous
 	if not ok then
+		invalidateTreeFastCache()
 		return dkjson.encode({ ok = false, error = "Fast tree eval failed: " .. tostring(runErr) })
 	end
 	local exportMeta = nil
@@ -5298,7 +6793,7 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 	end
 	local result = collectBuildMetrics(patch.includeExports == true, exportMeta)
 	if patch.includeGroupWitness == true then
-		result.groupWitnesses = collectGroupWitnesses()
+		result.groupWitnesses = collectGroupWitnesses(patch.witnessGroupIndices)
 	end
 	return dkjson.encode(result)
 end
@@ -5307,6 +6802,7 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 	if not _initialized then
 		ENGINE_INIT()
 	end
+	invalidateTreeFastCache()
 	local patch, pos, err = dkjson.decode(jsonPatch)
 	if not patch then
 		return dkjson.encode({ ok = false, error = "JSON decode failed: " .. tostring(err) })
@@ -5448,23 +6944,192 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 	end
 	local result = collectBuildMetrics(patch.includeExports == true, exportMeta)
 	if patch.includeGroupWitness == true then
-		result.groupWitnesses = collectGroupWitnesses()
+		result.groupWitnesses = collectGroupWitnesses(patch.witnessGroupIndices)
 	end
 	return dkjson.encode(result)
 end
 
-function ENGINE_WITNESS_GROUPS()
+function ENGINE_WITNESS_GROUPS(jsonParams)
 	if not _initialized then
 		ENGINE_INIT()
 	end
+	local targetIndices = nil
+	if type(jsonParams) == "string" and jsonParams:match("^%s*{") then
+		local decoded = dkjson.decode(jsonParams)
+		if type(decoded) == "table" and type(decoded.witnessGroupIndices) == "table" then
+			targetIndices = decoded.witnessGroupIndices
+		end
+	end
 	local witnesses = nil
 	local ok, err = pcall(function()
-		witnesses = collectGroupWitnesses()
+		witnesses = collectGroupWitnesses(targetIndices)
 	end)
 	if not ok then
 		return dkjson.encode({ ok = false, error = "Group witness failed: " .. tostring(err) })
 	end
 	return dkjson.encode({ ok = true, groupWitnesses = witnesses or {} })
+end
+
+-- Direct XML (and optional PoE2 .build JSON) export from the currently loaded build state
+-- WITHOUT re-running CalcsTab:BuildOutput().
+function ENGINE_EXPORT_XML(jsonParams)
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	local params = {}
+	if type(jsonParams) == "string" and jsonParams ~= "" then
+		local decoded = dkjson.decode(jsonParams)
+		if type(decoded) == "table" then
+			params = decoded
+		end
+	end
+	local xmlOut, poe2Json = nil, nil
+	local ok, err = pcall(function()
+		local tab = build and build.calcsTab
+		if not (tab and tab.mainEnv and tab.mainOutput) then
+			build.buildFlag = true
+			build.calcsTab:BuildOutput()
+			tab = build.calcsTab
+		end
+		-- Ensure Spec:*Inc & ExtraPoints exist on mainOutput for Build:Save()
+		if tab.mainOutput["Spec:LifeInc"] == nil and tab.mainEnv and tab.mainEnv.modDB then
+			populateMainExtraStats(tab.mainEnv)
+		end
+		-- Build:Save() only reads BuffList / CombatList / CurseList from calcsOutput.
+		-- Synthesize them directly from mainEnv + mainOutput when calcsOutput was deferred.
+		local prevCalcsOutput = tab.calcsOutput
+		local synthesized = false
+		if not prevCalcsOutput then
+			local mainEnv = tab.mainEnv
+			local mainOut = tab.mainOutput
+			local buffMode = (tab.input and tab.input.misc_buffMode) or "EFFECTIVE"
+			local calcsGrpIdx = math.min(math.max(#(build.skillsTab.socketGroupList or {}), 1), tonumber(tab.input and tab.input.skill_number) or 1)
+			local mainGrpIdx = tonumber(mainEnv.mainSocketGroup) or 1
+			local sameContext = (buffMode == "EFFECTIVE")
+			if sameContext and calcsGrpIdx ~= mainGrpIdx then
+				local calcsGrp = build.skillsTab.socketGroupList[calcsGrpIdx]
+				local calcsWs = build.skillsTab.GetSocketGroupWeaponSet and build.skillsTab:GetSocketGroupWeaponSet(calcsGrp) or mainEnv.weaponSet
+				if calcsWs ~= mainEnv.weaponSet then
+					sameContext = false
+				else
+					-- Check if either skill has Cruelty (which affects CombatList)
+					local mainHasCruelty = mainEnv.player and mainEnv.player.mainSkill and mainEnv.player.mainSkill.baseSkillModList
+						and mainEnv.player.mainSkill.baseSkillModList:Flag(nil, "Cruelty")
+					if mainHasCruelty then
+						sameContext = false
+					else
+						for _, sk in ipairs((mainEnv.player and mainEnv.player.activeSkillList) or {}) do
+							if sk.socketGroup == calcsGrp and sk.baseSkillModList and sk.baseSkillModList:Flag(nil, "Cruelty") then
+								sameContext = false
+								break
+							end
+						end
+					end
+				end
+			end
+			if sameContext then
+				tab.calcsOutput = buildCalcsBuffListsFromMainEnv(mainEnv, mainOut)
+				synthesized = true
+			else
+				tab.calcsEnv = tab.calcs.buildOutput(build, "CALCS")
+				tab.calcsOutput = tab.calcsEnv.player.output
+			end
+		end
+		local savedCalcsFields = nil
+		if synthesized and build.skillsTab and build.skillsTab.socketGroupList then
+			savedCalcsFields = {}
+			local calcsGrpIdx = math.min(math.max(#build.skillsTab.socketGroupList, 1), tonumber(tab.input and tab.input.skill_number) or 1)
+			local calcsGrp = build.skillsTab.socketGroupList[calcsGrpIdx]
+			if calcsGrp and calcsGrp.mainActiveSkillCalcs == nil and calcsGrp.displaySkillList and #calcsGrp.displaySkillList > 0 then
+				savedCalcsFields[#savedCalcsFields + 1] = { calcsGrp, "mainActiveSkillCalcs", nil }
+				calcsGrp.mainActiveSkillCalcs = math.min(#calcsGrp.displaySkillList, calcsGrp.mainActiveSkill or 1)
+			end
+			for _, g in ipairs(build.skillsTab.socketGroupList) do
+				if g and g.enabled ~= false and g.gemList then
+					for _, gm in ipairs(g.gemList) do
+						if gm.enabled ~= false then
+							if gm.skillMinion ~= nil and gm.skillMinionCalcs == nil then
+								savedCalcsFields[#savedCalcsFields + 1] = { gm, "skillMinionCalcs", nil }
+								gm.skillMinionCalcs = gm.skillMinion
+							end
+							if gm.skillMinionSkill ~= nil and gm.skillMinionSkillCalcs == nil then
+								savedCalcsFields[#savedCalcsFields + 1] = { gm, "skillMinionSkillCalcs", nil }
+								gm.skillMinionSkillCalcs = gm.skillMinionSkill
+							end
+						end
+					end
+				end
+			end
+		end
+		local prevWithImpale = nil
+		local clearedWithImpale = false
+		local prevMinionWithImpale = nil
+		local clearedMinionWithImpale = false
+		if tab.mainEnv and tab.mainEnv.mode == "CALCULATOR" and tab.mainOutput then
+			if tab.mainOutput.WithImpaleDPS ~= nil then
+				local msFlags = tab.mainEnv.player and tab.mainEnv.player.mainSkill and tab.mainEnv.player.mainSkill.skillFlags
+				if not (msFlags and msFlags.impale) then
+					prevWithImpale = tab.mainOutput.WithImpaleDPS
+					tab.mainOutput.WithImpaleDPS = nil
+					clearedWithImpale = true
+				end
+			end
+			if tab.mainOutput.Minion and tab.mainOutput.Minion.WithImpaleDPS ~= nil then
+				local minFlags = tab.mainEnv.minion and tab.mainEnv.minion.mainSkill and tab.mainEnv.minion.mainSkill.skillFlags
+				if not (minFlags and minFlags.impale) then
+					prevMinionWithImpale = tab.mainOutput.Minion.WithImpaleDPS
+					tab.mainOutput.Minion.WithImpaleDPS = nil
+					clearedMinionWithImpale = true
+				end
+			end
+		end
+		local okSave, resXml = pcall(build.SaveDB, build, "code")
+		if clearedWithImpale then
+			tab.mainOutput.WithImpaleDPS = prevWithImpale
+		end
+		if clearedMinionWithImpale then
+			tab.mainOutput.Minion.WithImpaleDPS = prevMinionWithImpale
+		end
+		if savedCalcsFields then
+			for i = #savedCalcsFields, 1, -1 do
+				local entry = savedCalcsFields[i]
+				entry[1][entry[2]] = entry[3]
+			end
+		end
+		if synthesized then
+			tab.calcsOutput = prevCalcsOutput
+		end
+		if not okSave then
+			error(resXml, 0)
+		end
+		if type(resXml) ~= "string" or #resXml == 0 then
+			error("SaveDB returned empty XML", 0)
+		end
+		xmlOut = resXml
+		if params.includePoe2BuildJson == true and _BuildExportPoE2 then
+			local meta = params.exportMeta or {
+				name = params.exportName or "PoE2 Engine Build",
+				author = params.exportAuthor or "PoE2 Build Engine",
+				description = params.exportDescription or "",
+			}
+			local okPoe2, resPoe2 = pcall(_BuildExportPoE2.Export, build, meta, {
+				specIndex = build.treeTab.activeSpec,
+				skillSetId = build.skillsTab.activeSkillSetId,
+				itemSetId = build.itemsTab.activeItemSetId,
+			})
+			if okPoe2 and type(resPoe2) == "string" then
+				poe2Json = resPoe2
+			end
+		end
+	end)
+	if not ok then
+		return dkjson.encode({ ok = false, error = "Export XML failed: " .. tostring(err) })
+	end
+	local out = { ok = true, pobXml = xmlOut }
+	if poe2Json ~= nil then
+		out.poe2BuildJson = poe2Json
+	end
+	return dkjson.encode(out)
 end
 
 -- Path of Building raises no error for a build that it cannot open. It keeps the old build, or a half loaded one.
@@ -5488,6 +7153,7 @@ function ENGINE_EVAL_XML(xmlText)
 	if not _initialized then
 		ENGINE_INIT()
 	end
+	invalidateTreeFastCache()
 	local ok, err = pcall(function()
 		if not _pristineDefaultConfig then newBuildWithDefaults() end
 		openBuildXML(xmlText, "Imported Build")
@@ -5587,13 +7253,18 @@ function ENGINE_INSPECT_XML(arg)
 	if not _initialized then
 		ENGINE_INIT()
 	end
+	invalidateTreeFastCache()
 	local xmlText = arg
 	local includeGroupWitness = true
+	local witnessGroupIndices = nil
 	if type(arg) == "string" and arg:match("^%s*{") then
 		local decoded = dkjson.decode(arg)
 		if type(decoded) == "table" and type(decoded.xml) == "string" then
 			xmlText = decoded.xml
 			includeGroupWitness = (decoded.includeGroupWitness ~= false)
+			if type(decoded.witnessGroupIndices) == "table" then
+				witnessGroupIndices = decoded.witnessGroupIndices
+			end
 		end
 	end
 	-- Pre-parse expected equipped slots and passive nodes from raw XML before import so dropped items/nodes are witnessed!
@@ -5623,49 +7294,46 @@ function ENGINE_INSPECT_XML(arg)
 		if GlobalCache and GlobalCache.cachedData then
 			wipeGlobalCache()
 		end
-		local mainOnly = (not includeGroupWitness) and _skipScreenWork
-		if mainOnly then
+		if _skipScreenWork then
+			-- Defer all intermediate BuildAllDependsAndPaths and skip Build:Init's first BuildOutput
+			-- so allocateQuestPassivesOfOldFile() runs BEFORE a single BuildAllDependsAndPaths + single MAIN pass!
 			local calcsCls = common.classes.CalcsTab
 			local origBuildOutput = calcsCls.BuildOutput
+			local origCalcsDraw = calcsCls.Draw
+			local origGetMisc = calcsCls.GetMiscCalculator
 			local origRefresh = build and build.RefreshStatList
-			calcsCls.BuildOutput = function(self, validateWeaponSets)
-				if self.build and self.build.viewMode ~= "CALCS"
-						and self.build.skillsTab and self.build.skillsTab.ReconcileSocketGroupWeaponSets
-						and self.calcs and self.calcs.buildOutput and self.calcs.getMiscCalculator then
-					local prevBuild = build
-					build = self.build
-					probeMainWithCharms(validateWeaponSets)
-					deferMiscCalculator()
-					build = prevBuild
-				else
-					return origBuildOutput(self, validateWeaponSets)
-				end
-			end
-			if origRefresh then
-				build.RefreshStatList = function() end
-			end
+			local origRefreshSkills = build and build.RefreshSkillSelectControls
+			calcsCls.BuildOutput = function() end
+			calcsCls.Draw = function() end
+			calcsCls.GetMiscCalculator = function() end
+			if origRefresh then build.RefreshStatList = function() end end
+			if origRefreshSkills then build.RefreshSkillSelectControls = function() end end
+			_deferDependsDepth = _deferDependsDepth + 1
 			local openOk, openErr = pcall(openBuildXML, xmlText, "Audited Build")
+			_deferDependsDepth = _deferDependsDepth - 1
 			calcsCls.BuildOutput = origBuildOutput
-			if origRefresh then
-				build.RefreshStatList = origRefresh
-			end
+			calcsCls.Draw = origCalcsDraw
+			calcsCls.GetMiscCalculator = origGetMisc
+			if origRefresh then build.RefreshStatList = origRefresh end
+			if origRefreshSkills then build.RefreshSkillSelectControls = origRefreshSkills end
 			if not openOk then error(openErr, 0) end
+
+			-- Run quest passives BEFORE the single BuildAllDependsAndPaths + single BuildOutput!
+			local questChanged = allocateQuestPassivesOfOldFile()
+			if not questChanged and build.spec and build.spec._engineDependsDirty then
+				build.spec:BuildAllDependsAndPaths()
+			end
+			wipeGlobalCache()
+			build.buildFlag = false
+			probeMainWithCharms()
+			deferMiscCalculator()
 		else
 			openBuildXML(xmlText, "Audited Build")
-		end
-		local questChanged = allocateQuestPassivesOfOldFile()
-		local needCalc = questChanged or build.buildFlag
-			or not (build.calcsTab and build.calcsTab.mainOutput)
-			or (includeGroupWitness and not (build.calcsTab and build.calcsTab.calcsOutput))
-		if needCalc then
-			if mainOnly and build.skillsTab and build.skillsTab.ReconcileSocketGroupWeaponSets
-					and build.calcsTab and build.calcsTab.calcs
-					and build.calcsTab.calcs.buildOutput and build.calcsTab.calcs.getMiscCalculator then
-				wipeGlobalCache()
-				build.buildFlag = false
-				probeMainWithCharms()
-				deferMiscCalculator()
-			else
+			local questChanged = allocateQuestPassivesOfOldFile()
+			local needCalc = questChanged or build.buildFlag
+				or not (build.calcsTab and build.calcsTab.mainOutput)
+				or (includeGroupWitness and not (build.calcsTab and build.calcsTab.calcsOutput))
+			if needCalc then
 				build.buildFlag = true
 				local revision = build.outputRevision
 				runCallback("OnFrame")
@@ -5680,7 +7348,7 @@ function ENGINE_INSPECT_XML(arg)
 	end
 	local res = collectBuildMetrics(false, nil)
 	if includeGroupWitness then
-		res.groupWitnesses = collectGroupWitnesses()
+		res.groupWitnesses = collectGroupWitnesses(witnessGroupIndices)
 	else
 		res.groupWitnesses = {}
 	end
@@ -5834,14 +7502,22 @@ function ENGINE_SCORE_NODES(jsonParams)
 	local baseDpsVal = 0
 	local baseEhpVal = 0
 	local ok, err = pcall(function()
-		if not build.calcsTab or not build.calcsTab.miscCalculator then
+		local useFast = (params.fast ~= false)
+		local calcsMod = build.calcsTab and build.calcsTab.calcs
+		local useFastDirect = _skipScreenWork and useFast and calcsMod and calcsMod.initEnv and calcsMod.perform and calcsMod.calcFullDPS and calcsMod.buildModListForNodeList and calcsMod.buildModListForNode
+		local calcFunc, calcBase = nil, nil
+		if not useFastDirect then
+			if not build.calcsTab or not build.calcsTab.miscCalculator then
+				build.calcsTab:BuildOutput()
+			end
+			calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+			if not calcFunc or not calcBase then
+				error("miscCalculator unavailable")
+			end
+		elseif not (build.calcsTab and build.calcsTab.mainOutput) then
 			build.calcsTab:BuildOutput()
 		end
-		local calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
-		if not calcFunc or not calcBase then
-			error("miscCalculator unavailable")
-		end
-		local mainOut = build.calcsTab.mainOutput or calcBase
+		local mainOut = (build.calcsTab and build.calcsTab.mainOutput) or calcBase or {}
 		local useFullDps = params.useFullDps
 		if useFullDps == nil then
 			-- Enable calcFullDPS() when multiple socket groups contribute OR when a single group has count > 1 (e.g. 9x Summon Spectre / 3x Totems)!
@@ -5873,7 +7549,6 @@ function ENGINE_SCORE_NODES(jsonParams)
 		end
 		local includeAllocated = (params.includeAllocated ~= false)
 		local includeKeystones = (params.includeKeystones == true)
-		local useFast = (params.fast ~= false)
 		local nodeFastOpts = useFast and { requirementsItems = true, requirementsGems = true, skills = true } or nil
 		local nodeFastNoEhpOpts = useFast and { requirementsItems = true, requirementsGems = true, skills = true, skipEHP = true } or nil
 		local modFastOpts = useFast and { nodeAlloc = true, requirementsGems = true, skills = true } or nil
@@ -5925,8 +7600,189 @@ function ENGINE_SCORE_NODES(jsonParams)
 			return math.max(1, dps), math.max(1, ehp), math.max(1, pMax), math.max(1, eMax), sp, mr
 		end
 
-		-- Evaluate baseline through calcFunc({}, useFullDps, nodeFastOpts) so baseline & node perturbations are 100% apples-to-apples!
-		local baseEvalOut = calcFunc({}, useFullDps, nodeFastOpts) or calcBase
+		-- Fast Wave-2 node probe evaluator: avoids Calcs.lua:127's calcFullDPS(..., { env = nil }) rebuild
+		-- AND caches the unchanged base allocated nodes' ModList for safe added nodes (0.00e+00 drift!).
+		local nodeFastEnv, nCP, nCE, nCM = nil, nil, nil, nil
+		local fullFallbackEnv = nil
+		local nodeSkillPool = nil
+		local baseNodesWithK, baseNodesNoK = nil, nil
+		local baseSmallPassiveInc = 0
+		local radiusNodeSet = nil
+		local origBuildModList = nil
+		local activeDeltaNode = nil
+		local activeDeltaModList = nil
+		local perEvalWithK = nil
+		local perEvalNoK = nil
+		local reusableDeltaList = nil
+		local deltaNodeSafeCache = nil
+
+		local function isSafeDeltaAddNode(node)
+			if not node or node.type == "Keystone" or node.type == "Socket" or node.containJewelSocket
+				or (node.allocMode or 0) ~= 0 or (radiusNodeSet and radiusNodeSet[node.id]) then
+				return false
+			end
+			if deltaNodeSafeCache[node.id] ~= nil then
+				return deltaNodeSafeCache[node.id]
+			end
+			local iD, sD = classifyTreeNodeCoupling(node)
+			local safe = (not iD) and (not sD)
+			deltaNodeSafeCache[node.id] = safe
+			return safe
+		end
+
+		local function evalNodeDirect(override, skipEhp, deltaAddNode)
+			local acc = override and (skipEhp and nodeFastNoEhpOpts or nodeFastOpts) or nodeFastOpts
+			activeDeltaNode = nil
+			activeDeltaModList = nil
+			perEvalWithK = nil
+			perEvalNoK = nil
+			if deltaAddNode and isSafeDeltaAddNode(deltaAddNode) then
+				activeDeltaNode = deltaAddNode
+				local oneNodeMods = calcsMod.buildModListForNode(nodeFastEnv, deltaAddNode, nil, baseSmallPassiveInc, false)
+				-- Copy baseNodesNoK pointers into reusableDeltaList + append the single node's 1-3 mods
+				local nBase = #baseNodesNoK
+				local dst = reusableDeltaList
+				for i = 1, nBase do
+					dst[i] = baseNodesNoK[i]
+				end
+				for i = #dst, nBase + 1, -1 do
+					dst[i] = nil
+				end
+				for i = 1, #oneNodeMods do
+					dst[nBase + i] = oneNodeMods[i]
+				end
+				activeDeltaModList = dst
+			end
+			nodeFastEnv = calcsMod.initEnv(build, "CALCULATOR", override or {}, {
+				cachedPlayerDB = nCP,
+				cachedEnemyDB = nCE,
+				cachedMinionDB = nCM,
+				env = nodeFastEnv,
+				accelerate = acc,
+			})
+			nodeFastEnv.override = override
+			nodeFastEnv.triggerSourceCache = {}
+			nodeFastEnv._engineSkillPool = nodeSkillPool
+			calcsMod.perform(nodeFastEnv, skipEhp)
+			local out = nodeFastEnv.player.output
+			if useFullDps then
+				local fullDPS = computeFastFullDPS(calcsMod, build, nodeFastEnv, nCP, nCE, nCM, override or {}, nodeFastEnv)
+				if not fullDPS then
+					activeDeltaNode = nil
+					activeDeltaModList = nil
+					perEvalWithK = nil
+					perEvalNoK = nil
+					if not fullFallbackEnv then
+						fullFallbackEnv = calcsMod.initEnv(build, "CALCULATOR", override or {}, {
+							cachedPlayerDB = nCP,
+							cachedEnemyDB = nCE,
+							cachedMinionDB = nCM,
+						})
+					end
+					fullDPS = calcsMod.calcFullDPS(build, "CALCULATOR", override or {}, {
+						cachedPlayerDB = nCP,
+						cachedEnemyDB = nCE,
+						cachedMinionDB = nCM,
+						env = fullFallbackEnv,
+						accelerate = nodeFastOpts,
+						triggerSourceCache = nodeFastEnv.triggerSourceCache,
+					})
+				end
+				out.SkillDPS = fullDPS.skills
+				out.FullDPS = fullDPS.combinedDPS
+				out.FullDotDPS = fullDPS.TotalDotDPS
+				out.MinionManaPaidPerSecond = fullDPS.minionManaPaidPerSecond
+			end
+			activeDeltaNode = nil
+			activeDeltaModList = nil
+			perEvalWithK = nil
+			perEvalNoK = nil
+			return out
+		end
+
+		if useFastDirect then
+			local mainEnv = build.calcsTab and build.calcsTab.mainEnv
+			local cachedDBs = mainEnv and mainEnv._engineCachedDBs
+			local seedSpec = cachedDBs and {
+				cachedPlayerDB = cachedDBs[1],
+				cachedEnemyDB = cachedDBs[2],
+				cachedMinionDB = cachedDBs[3],
+			} or nil
+			nodeFastEnv, nCP, nCE, nCM = calcsMod.initEnv(build, "CALCULATOR", {}, seedSpec)
+			nCP = nCP or (cachedDBs and cachedDBs[1])
+			nCE = nCE or (cachedDBs and cachedDBs[2])
+			nCM = nCM or (cachedDBs and cachedDBs[3])
+			nodeSkillPool = { cP = nCP, cE = nCE, cM = nCM, accel = nodeFastOpts, envs = {} }
+			radiusNodeSet = {}
+			for _, rad in ipairs(nodeFastEnv.radiusJewelList or {}) do
+				for nid in pairs(rad.nodes or {}) do
+					radiusNodeSet[nid] = true
+				end
+			end
+			baseSmallPassiveInc = 0
+			for _, nd in pairs(nodeFastEnv.allocNodes or {}) do
+				baseSmallPassiveInc = baseSmallPassiveInc + nd.modList:Sum("INC", nil, "SmallPassiveSkillEffect")
+			end
+			baseNodesWithK = calcsMod.buildModListForNodeList(nodeFastEnv, nodeFastEnv.allocNodes, true, true)
+			baseNodesNoK = calcsMod.buildModListForNodeList(nodeFastEnv, nodeFastEnv.allocNodes, true, false)
+			reusableDeltaList = new("ModList"):ModList()
+			deltaNodeSafeCache = {}
+			origBuildModList = calcsMod.buildModListForNodeList
+			calcsMod.buildModListForNodeList = function(envArg, nodeListArg, finishJewels, includeKeystoneMods)
+				if envArg and envArg.mode == "CALCULATOR" and nodeListArg == envArg.allocNodes and finishJewels and envArg.weaponSet == nodeFastEnv.weaponSet then
+					if activeDeltaNode then
+						if includeKeystoneMods then
+							return baseNodesWithK
+						else
+							return activeDeltaModList
+						end
+					else
+						if includeKeystoneMods then
+							if perEvalWithK then return perEvalWithK end
+							perEvalWithK = origBuildModList(envArg, nodeListArg, finishJewels, true)
+							return perEvalWithK
+						else
+							if perEvalNoK then return perEvalNoK end
+							perEvalNoK = origBuildModList(envArg, nodeListArg, finishJewels, false)
+							return perEvalNoK
+						end
+					end
+				end
+				return origBuildModList(envArg, nodeListArg, finishJewels, includeKeystoneMods)
+			end
+		end
+
+		local okNodes, errNodes = pcall(function()
+		-- Evaluate baseline through the exact same fast evaluator so baseline & node perturbations are 100% apples-to-apples!
+		local baseEvalOut
+		if useFastDirect then
+			-- nodeFastEnv was just initialized for override={}; run perform + FullDPS on baseline
+			nodeFastEnv.override = {}
+			nodeFastEnv.triggerSourceCache = {}
+			nodeFastEnv._engineSkillPool = nodeSkillPool
+			perEvalWithK, perEvalNoK = baseNodesWithK, baseNodesNoK
+			calcsMod.perform(nodeFastEnv, false)
+			baseEvalOut = nodeFastEnv.player.output
+			if useFullDps then
+				local fullDPS = computeFastFullDPS(calcsMod, build, nodeFastEnv, nCP, nCE, nCM, {}, nodeFastEnv)
+				if not fullDPS then
+					fullDPS = calcsMod.calcFullDPS(build, "CALCULATOR", {}, {
+						cachedPlayerDB = nCP,
+						cachedEnemyDB = nCE,
+						cachedMinionDB = nCM,
+						env = nil,
+						triggerSourceCache = nodeFastEnv.triggerSourceCache,
+					})
+				end
+				baseEvalOut.SkillDPS = fullDPS.skills
+				baseEvalOut.FullDPS = fullDPS.combinedDPS
+				baseEvalOut.FullDotDPS = fullDPS.TotalDotDPS
+				baseEvalOut.MinionManaPaidPerSecond = fullDPS.minionManaPaidPerSecond
+			end
+			perEvalWithK, perEvalNoK = nil, nil
+		else
+			baseEvalOut = calcFunc({}, useFullDps, nodeFastOpts) or calcBase
+		end
 		local bDps, bEhp, bPMax, bEMax, bSp, bMr = extractMetrics(baseEvalOut)
 		baseDpsVal = bDps
 		baseEhpVal = bEhp
@@ -5981,6 +7837,12 @@ function ENGINE_SCORE_NODES(jsonParams)
 				end
 			end
 			if #jMods > 0 then
+				if not calcFunc then
+					if not build.calcsTab or not build.calcsTab.miscCalculator then
+						build.calcsTab:BuildOutput()
+					end
+					calcFunc, calcBase = build.calcsTab:GetMiscCalculator()
+				end
 				local okJ, jOut = pcall(function()
 					local augItem = new("Item"):Item(probeBaseRaw .. "\n" .. table.concat(jMods, "\n"))
 					if augItem and augItem.baseName then
@@ -6032,7 +7894,12 @@ function ENGINE_SCORE_NODES(jsonParams)
 						local vec = remCache[mk]
 						if not vec then
 							local pureOff = useFast and isPureOffenseNode(node)
-							local o = calcFunc({ removeNodes = { [node] = true } }, useFullDps, pureOff and nodeFastNoEhpOpts or nodeFastOpts)
+							local o
+							if useFastDirect then
+								o = evalNodeDirect({ removeNodes = { [node] = true } }, pureOff, nil)
+							else
+								o = calcFunc({ removeNodes = { [node] = true } }, useFullDps, pureOff and nodeFastNoEhpOpts or nodeFastOpts)
+							end
 							uniqueCalls = uniqueCalls + 1
 							local mWithout = { extractMetrics(o) }
 							if pureOff then
@@ -6048,7 +7915,12 @@ function ENGINE_SCORE_NODES(jsonParams)
 					local vec = addCache[mk]
 					if not vec then
 						local pureOff = useFast and isPureOffenseNode(node)
-						local o = calcFunc({ addNodes = { [node] = true } }, useFullDps, pureOff and nodeFastNoEhpOpts or nodeFastOpts)
+						local o
+						if useFastDirect then
+							o = evalNodeDirect({ addNodes = { [node] = true } }, pureOff, node)
+						else
+							o = calcFunc({ addNodes = { [node] = true } }, useFullDps, pureOff and nodeFastNoEhpOpts or nodeFastOpts)
+						end
 						uniqueCalls = uniqueCalls + 1
 						local mWith = { extractMetrics(o) }
 						if pureOff then
@@ -6061,6 +7933,13 @@ function ENGINE_SCORE_NODES(jsonParams)
 					scoredCount = scoredCount + 1
 				end
 			end
+		end
+		end)
+		if origBuildModList and calcsMod then
+			calcsMod.buildModListForNodeList = origBuildModList
+		end
+		if not okNodes then
+			error(errNodes, 0)
 		end
 	end)
 	if not ok then
@@ -6095,7 +7974,7 @@ function ENGINE_SCORE_MODS(jsonParams)
 		if not calcFunc or not calcBase then
 			error("miscCalculator unavailable")
 		end
-		local mainOut = build.calcsTab.mainOutput or calcBase
+		local mainOut = (build.calcsTab and build.calcsTab.mainOutput) or calcBase or {}
 		local useFullDps = params.useFullDps
 		if useFullDps == nil then
 			-- Enable calcFullDPS() when multiple socket groups contribute OR when a single group has count > 1 (e.g. 9x Summon Spectre / 3x Totems)!
@@ -6274,6 +8153,7 @@ function ENGINE_PROBE_SKILL_PROFILE(jsonParams)
 	if not _initialized then
 		ENGINE_INIT()
 	end
+	invalidateTreeFastCache()
 	local params = dkjson.decode(jsonParams or "{}") or {}
 	local t0 = os.clock()
 	local partsOut = {}
@@ -6575,6 +8455,7 @@ function ENGINE_SCORE_ITEMS(jsonParams)
 	if not _initialized then
 		ENGINE_INIT()
 	end
+	invalidateTreeFastCache()
 	local params = dkjson.decode(jsonParams or "{}") or {}
 	local candidates = params.candidates or {}
 	local t0 = os.clock()
@@ -6589,7 +8470,7 @@ function ENGINE_SCORE_ITEMS(jsonParams)
 		if not calcFunc or not calcBase then
 			error("miscCalculator unavailable")
 		end
-		local mainOut = build.calcsTab.mainOutput or calcBase
+		local mainOut = (build.calcsTab and build.calcsTab.mainOutput) or calcBase or {}
 		baseSummary = _packItemEvalSummary(mainOut)
 
 		local useFullDps = params.useFullDps
@@ -6724,10 +8605,145 @@ function ENGINE_SCORE_ITEMS(jsonParams)
 	})
 end
 
+local _SUPPORT_CLASSIFY_CACHE = {}
+local _SUPPORT_FULL_MODS = {
+	ExtraSkill = true, Keystone = true, GemProperty = true, SocketProperty = true,
+	GroupProperty = true, DisableSkill = true, BloodMagic = true, CostLifeInsteadOfMana = true,
+	CanExplode = true, ExplodeMod = true,
+}
+local _SUPPORT_DEFENCE_MOD_PATTERNS = {
+	"ward", "life", "mana", "energyshield", "armour", "evasion", "block", "deflect",
+	"resist", "damagetaken", "damagereduction", "recoup", "guard", "aegis", "fortif",
+	"endurance", "attribute", "spirit", "reserv", "blind", "enfeeble", "maim", "hinder",
+	"suppress", "dodge", "avoid", "sacrifice", "takenfrom", "loyalty",
+}
+local _SUPPORT_GLOBAL_MOD_PATTERNS = {
+	"reserv", "spirit", "aura", "curse", "wither", "exposure", "criticalweakness",
+	"intimidate", "armourbreak", "enemy", "ward", "socket", "group", "gemlevel",
+}
+local _SUPPORT_DEFENCE_VERIFY_KEYS = {
+	"Life", "LifeUnreserved", "Mana", "ManaUnreserved", "EnergyShield", "Ward",
+	"Armour", "Evasion", "EvadeChance", "BlockChance", "SpellBlockChance",
+	"DeflectChance", "DeflectEffect", "FireResist", "ColdResist", "LightningResist",
+	"ChaosResist", "PhysicalDamageReduction", "Spirit", "SpiritUnreserved",
+}
+
+local function classifySupportGem(gid, gd)
+	local cached = _SUPPORT_CLASSIFY_CACHE[gid]
+	if cached then return cached end
+	local ge = gd and gd.grantedEffect
+	local needsFull = false
+	local affectsDefence = false
+	local affectsGlobal = false
+	if not ge then
+		needsFull, affectsDefence, affectsGlobal = true, true, true
+	else
+		-- Color == 4 (Ward / Runic supports like Scouring Flame), Thorns, preDamageFunc, extra active skills -> full pass!
+		if ge.color == 4 or ge.grantsThornsDamage == true or ge.preDamageFunc ~= nil
+			or gd.additionalGrantedEffectId1 ~= nil
+			or (gd.additionalGrantedEffects and #gd.additionalGrantedEffects > 0)
+		then
+			needsFull, affectsDefence, affectsGlobal = true, true, true
+		end
+		if ge.hasGlobalEffect == true then
+			affectsDefence, affectsGlobal = true, true
+		end
+		local function scanModName(nm)
+			if type(nm) ~= "string" or nm == "" then return end
+			if _SUPPORT_FULL_MODS[nm] then
+				needsFull, affectsDefence, affectsGlobal = true, true, true
+				return
+			end
+			if nm == "Str" or nm == "Dex" or nm == "Int" then
+				affectsDefence = true
+				return
+			end
+			local low = nm:lower()
+			if not affectsDefence then
+				for i = 1, #_SUPPORT_DEFENCE_MOD_PATTERNS do
+					if low:find(_SUPPORT_DEFENCE_MOD_PATTERNS[i], 1, true) then
+						affectsDefence = true
+						break
+					end
+				end
+			end
+			if not affectsGlobal then
+				for i = 1, #_SUPPORT_GLOBAL_MOD_PATTERNS do
+					if low:find(_SUPPORT_GLOBAL_MOD_PATTERNS[i], 1, true) then
+						affectsGlobal = true
+						break
+					end
+				end
+			end
+		end
+		local function scanMod(mod)
+			if type(mod) ~= "table" then return end
+			if type(mod.name) == "string" then
+				scanModName(mod.name)
+			end
+			for i = 1, #mod do
+				local tag = mod[i]
+				if type(tag) == "table" then
+					if tag.type == "GlobalEffect" then
+						affectsDefence = true
+						affectsGlobal = true
+					elseif tag.actor == "enemy" then
+						affectsGlobal = true
+					end
+				end
+			end
+		end
+		local function scanStatMapEntry(entry)
+			if type(entry) ~= "table" then return end
+			for _, mod in ipairs(entry) do
+				scanMod(mod)
+			end
+		end
+		for _, lv in pairs(ge.levels or {}) do
+			if type(lv) == "table" then
+				if (lv.spiritReservationFlat and lv.spiritReservationFlat ~= 0)
+					or (lv.spiritReservationPercent and lv.spiritReservationPercent ~= 0)
+					or (lv.manaReservationFlat and lv.manaReservationFlat ~= 0)
+					or (lv.manaReservationPercent and lv.manaReservationPercent ~= 0)
+					or (lv.lifeReservationFlat and lv.lifeReservationFlat ~= 0)
+					or (lv.lifeReservationPercent and lv.lifeReservationPercent ~= 0)
+				then
+					affectsDefence = true
+					affectsGlobal = true
+					break
+				end
+			end
+		end
+		local globalStatMap = data and data.skillStatMap
+		for _, ss in ipairs(ge.statSets or {}) do
+			for _, mod in ipairs(ss.baseMods or {}) do scanMod(mod) end
+			for _, st in ipairs(ss.stats or {}) do
+				local ent = (ss.statMap and ss.statMap[st]) or (globalStatMap and globalStatMap[st])
+				if ent then scanStatMapEntry(ent) end
+			end
+			for _, cs in ipairs(ss.constantStats or {}) do
+				if type(cs) == "table" and cs[1] then
+					local ent = (ss.statMap and ss.statMap[cs[1]]) or (globalStatMap and globalStatMap[cs[1]])
+					if ent then scanStatMapEntry(ent) end
+				end
+			end
+			for _, entry in pairs(ss.statMap or {}) do
+				scanStatMapEntry(entry)
+			end
+		end
+	end
+	local info = { needsFull = needsFull, affectsDefence = affectsDefence, affectsGlobal = affectsGlobal }
+	_SUPPORT_CLASSIFY_CACHE[gid] = info
+	return info
+end
+
+local _SUPPORT_ACCEL_OPTS = { nodeAlloc = true, requirementsItems = true, requirementsGems = true }
+
 function ENGINE_SCORE_SUPPORTS(jsonParams)
 	if not _initialized then
 		ENGINE_INIT()
 	end
+	invalidateTreeFastCache()
 	local params = dkjson.decode(jsonParams or "{}") or {}
 	local grpIdx = tonumber(params.socketGroupIndex) or 1
 	local candIds = params.candidateIds or {}
@@ -6774,7 +8790,272 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 			end
 		end
 
+		local function packSupportScore(gid, gd, o, mdb)
+			local function hf(fn)
+				if not mdb then return false end
+				local okF, v = pcall(mdb.Flag, mdb, nil, fn)
+				return okF and (v == true) or false
+			end
+			local tD, tDot, comb, full = resolveChannelAdjustedDps(o)
+			local minComb = (o.Minion and safeNum(o.Minion.CombinedDPS)) or 0
+			local effDps = math.max(comb, tD + tDot, full, minComb)
+			return {
+				id = gid,
+				name = gd.name,
+				dps = effDps,
+				fullDps = full,
+				ehp = safeNum(o.TotalEHP),
+				manaCost = safeNum(o.ManaCost),
+				lifeCost = safeNum(o.LifeCost),
+				manaPerSecondCost = safeNum(costPerSecond(o, "Mana")),
+				lifePerSecondCost = safeNum(costPerSecond(o, "Life")),
+				speed = safeNum(o.Speed),
+				areaOfEffectMod = safeNum(o.AreaOfEffectMod),
+				projectileCount = safeNum(o.ProjectileCount),
+				projectileSpeedMod = safeNum(o.ProjectileSpeedMod or 1),
+				skillDuration = safeNum(o.Duration),
+				chainCount = safeNum(o.ChainMax),
+				pierceCount = safeNum(o.PierceCount),
+				forkCount = safeNum(o.ForkCountMax),
+				spiritUnreserved = safeNum(o.SpiritUnreserved),
+				freezeBuildupAvg = safeNum(o.FreezeBuildupAvg),
+				shockChance = safeNum(o.ShockChance),
+				igniteChance = safeNum(o.IgniteChancePerHit or o.IgniteChance),
+				poisonChance = safeNum(o.PoisonChance),
+				bleedChance = safeNum(o.BleedChance),
+				canApplyFireExposure = hf("Condition:CanApplyFireExposure"),
+				canApplyColdExposure = hf("Condition:CanApplyColdExposure"),
+				canApplyLightningExposure = hf("Condition:CanApplyLightningExposure"),
+				canApplyCriticalWeakness = hf("ApplyCriticalWeakness") or hf("Condition:ApplyCriticalWeakness"),
+				canCorrode = hf("Condition:CanCorrode"),
+				canArmourBreak = hf("Condition:CanArmourBreak"),
+				minionArmourBreak = safeNum(o.Minion and o.Minion.ArmourBreakPerHit),
+				minionRageOnHit = safeNum(o.Minion and o.Minion.RageOnHit),
+				canParry = hf("CanParry"),
+				armourBreakColdDamageTaken = hf("ArmourBreakColdDamageTaken"),
+				armourBreakLightningDamageTaken = hf("ArmourBreakLightningDamageTaken"),
+				canWither = hf("Condition:CanWither"),
+				canBlind = hf("Condition:CanBlind"),
+				canMaim = hf("Condition:CanMaim"),
+				canImpale = (safeNum(o.ImpaleChance) > 0) or (safeNum(o.ImpaleDPS) > 0),
+			}
+		end
+
+		-- Wave-2 accelerated support scoring: reuse frozen CalcSetup DBs + cached buildModListForNodeList
+		-- + triggerSourceCache + fullDPSCache + skipEHP (with self-verifying defence comparison & full fallback).
+		local calcsMod = build.calcsTab and build.calcsTab.calcs
+		local baseMainEnv = build.calcsTab and build.calcsTab.mainEnv
+		local baseOut = build.calcsTab and build.calcsTab.mainOutput or {}
+		local useAccel = _skipScreenWork and calcsMod and calcsMod.initEnv and calcsMod.perform
+			and calcsMod.calcFullDPS and calcsMod.buildModListForNodeList and baseMainEnv ~= nil
+		-- Disable skipEHP globally on builds that redirect damage to spectres/companions (CalcPerform.lua:3823)
+		local buildHasAllyRedirect = baseMainEnv and baseMainEnv.modDB
+			and baseMainEnv.modDB:HasMod("BASE", nil, "TakenFromSpectresBeforeYou", "TakenFromCompanionBeforeYou", "TakenFromCompanionBeforeYouFromDeflected") or false
+		local baseMainDisableReason = baseMainEnv and baseMainEnv.player and baseMainEnv.player.mainSkill and baseMainEnv.player.mainSkill.disableReason
+		-- If a Toads curse is in the main group, GlobalCache.MAIN must stay fresh via full pass
+		local hasToads = false
+		local mainGrpObj = build.skillsTab.socketGroupList[tonumber(build.mainSocketGroup) or 1]
+		for _, gm in ipairs((mainGrpObj and mainGrpObj.gemList) or {}) do
+			if gm.gemData and gm.gemData.additionalGrantedEffectId1 == TOADS then
+				hasToads = true
+				break
+			end
+		end
+		if hasToads or (baseMainEnv and baseMainEnv.weaponSetEnvs ~= nil) then
+			useAccel = false
+		end
+
+		local sEnv, sFullEnv, sCP, sCE, sCM = nil, nil, nil, nil, nil
+		local supSkillPool = nil
+		local baseTrigCache = nil
+		local fullDPSStore = nil
+		local baseFullSnaps = nil
+		local baseFullOrder = nil
+		local grpIsTriggerSource = false
+		local grpHasGlobalEffect = false
+		local grpHasMultiFullDps = false
+		local grpIsMainGroup = (grp == mainGrpObj)
+		local nodeModsCache = nil
+		local origBuildModList = nil
+
+		if useAccel then
+			-- Detect whether target socket group itself emits any GlobalEffect buff/aura/curse/herald/warcry/offering.
+			-- Pure Meta trigger hosts like Cast on Elemental Ailment have SkillType.Buff for spirit reservation
+			-- without emitting GlobalEffect mods onto other skills (whereas Cast on Critical emits GlobalEffect CritChance).
+			for _, sk in ipairs(baseMainEnv.player.activeSkillList or {}) do
+				if sk.socketGroup == grp then
+					local ge = sk.activeEffect and sk.activeEffect.grantedEffect
+					local st = sk.skillTypes or (ge and ge.skillTypes) or {}
+					local isPureMeta = SkillType and st[SkillType.Meta] == true
+					if SkillType and (st[SkillType.Aura] or st[SkillType.AppliesCurse]
+						or st[SkillType.Herald] or st[SkillType.Guard] or st[SkillType.Warcry] or st[SkillType.Offering])
+					then
+						grpHasGlobalEffect = true
+						break
+					end
+					if not isPureMeta and ((ge and ge.hasGlobalEffect) or (SkillType and st[SkillType.Buff])) then
+						grpHasGlobalEffect = true
+						break
+					end
+					for _, mod in ipairs(sk.baseSkillModList or {}) do
+						for ti = 1, #mod do
+							local tg = mod[ti]
+							if type(tg) == "table" and tg.type == "GlobalEffect" then
+								grpHasGlobalEffect = true
+								break
+							end
+						end
+						if grpHasGlobalEffect then break end
+					end
+					if grpHasGlobalEffect then break end
+				end
+			end
+
+			local cachedDBs = baseMainEnv._engineCachedDBs
+			local seedSpec = cachedDBs and {
+				cachedPlayerDB = cachedDBs[1],
+				cachedEnemyDB = cachedDBs[2],
+				cachedMinionDB = cachedDBs[3],
+			} or nil
+			sEnv, sCP, sCE, sCM = calcsMod.initEnv(build, "CALCULATOR", {}, seedSpec)
+			sCP = sCP or (cachedDBs and cachedDBs[1])
+			sCE = sCE or (cachedDBs and cachedDBs[2])
+			sCM = sCM or (cachedDBs and cachedDBs[3])
+			supSkillPool = { cP = sCP, cE = sCE, cM = sCM, accel = _SUPPORT_ACCEL_OPTS, envs = {} }
+			baseTrigCache = {}
+			sEnv.triggerSourceCache = baseTrigCache
+			sEnv._engineSkillPool = supSkillPool
+			calcsMod.perform(sEnv, true)
+
+			local fullSkillsBase = {}
+			local canFastBaseSnaps = not (sEnv.configInput and sEnv.configInput.impaleSource and sEnv.configInput.impaleSource ~= "")
+				and sEnv.weaponSetEnvs == nil
+				and not (build.partyTab and build.partyTab.enableExportBuffs)
+				and not (sEnv.modDB:HasMod("LIST", nil, "SocketProperty") or sEnv.modDB:HasMod("LIST", nil, "GroupProperty"))
+			for _, sk in ipairs(sEnv.player.activeSkillList or {}) do
+				if sk.socketGroup and sk.socketGroup.includeInFullDPS then
+					fullSkillsBase[#fullSkillsBase + 1] = sk
+					if sk.socketGroup.usingSkillSet ~= sEnv.weaponSet
+						or (sk.skillData and sk.skillData.minionCastsSocketedSpells)
+						or (calcsMod.isLivingLightningSkill and calcsMod.isLivingLightningSkill(sk))
+						or (sk.activeEffect and sk.activeEffect.grantedEffect and sk.activeEffect.grantedEffect.id == "SummonInfernalHoundPlayer")
+						or sk.uniqueBeast
+					then
+						canFastBaseSnaps = false
+					end
+				end
+			end
+			grpHasMultiFullDps = (#fullSkillsBase > 1) or (#fullSkillsBase == 1 and tryFastMainSkillFullDPS(calcsMod, sEnv) == nil)
+			if grpHasMultiFullDps then
+				if canFastBaseSnaps then
+					-- Pre-capture exact baseline FullDPS snapshots for every FullDPS skill NOT in target grp!
+					baseFullOrder = {}
+					baseFullSnaps = {}
+					local workSnapEnv = nil
+					for _, sk in ipairs(fullSkillsBase) do
+						local cnt, enabled = calcsMod.getActiveSkillCount(sk)
+						if sk.socketGroup == grp then
+							if sk == sEnv.player.mainSkill or not isZeroDpsMetaHost(sk) then
+								baseFullOrder[#baseFullOrder + 1] = { isTarget = true, isMain = (sk == sEnv.player.mainSkill), srcInstance = sk.activeEffect.srcInstance, geId = sk.activeEffect.grantedEffect.id }
+							end
+						elseif enabled and not isZeroDpsMetaHost(sk) then
+							local rec = { isTarget = false, sk = sk, cnt = cnt }
+							if sk == sEnv.player.mainSkill then
+								rec.playerOut = captureFullDPSFields(sEnv.player.output)
+								if sk.minion or sEnv.minion then
+									rec.minionOut = captureFullDPSFields(sEnv.minion.output)
+									rec.minionName = (sk.minion and sk.minion.minionData.name) or (sEnv.minion and sEnv.minion.minionData.name) or ""
+								end
+								rec.absolutionOnce = sk.activeEffect.grantedEffect.name == "Absolution"
+									and sEnv.modDB:Flag(false, "Condition:AbsolutionSkillDamageCountedOnce") or false
+							else
+								local reused = nil
+								if baseTrigCache and not sk.triggeredBy and not (sk.skillData and sk.skillData.triggered)
+										and not sk.minion and not (sk.skillModList and sk.skillModList:HasMod("BASE", sk.skillCfg, "ImpaleChance")) then
+									local cached = baseTrigCache[cacheSkillUUID(sk, sEnv)]
+									if cached and cached.Env and cached.ActiveSkill == cached.Env.player.mainSkill
+											and not cached.Env.minion and cached.ActiveSkill.socketGroup == sk.socketGroup then
+										reused = cached
+									end
+								end
+								if reused then
+									rec.sk = reused.ActiveSkill
+									rec.playerOut = captureFullDPSFields(reused.Env.player.output)
+									rec.absolutionOnce = reused.ActiveSkill.activeEffect.grantedEffect.name == "Absolution"
+										and reused.Env.modDB:Flag(false, "Condition:AbsolutionSkillDamageCountedOnce") or false
+								else
+									workSnapEnv = calcsMod.initEnv(build, "CALCULATOR", {}, {
+										cachedPlayerDB = sCP,
+										cachedEnemyDB = sCE,
+										cachedMinionDB = sCM,
+										env = workSnapEnv,
+										accelerate = workSnapEnv and _WITNESS_ACCEL_ALL or nil,
+									})
+									local envSk = sk
+									for _, candSk in ipairs(workSnapEnv.player.activeSkillList or {}) do
+										if candSk.socketGroup == sk.socketGroup
+											and candSk.activeEffect.srcInstance == sk.activeEffect.srcInstance
+											and candSk.activeEffect.grantedEffect.id == sk.activeEffect.grantedEffect.id
+										then
+											envSk = candSk
+											break
+										end
+									end
+									workSnapEnv.player.mainSkill = envSk
+									workSnapEnv.triggerSourceCache = baseTrigCache
+									workSnapEnv._engineSkillPool = supSkillPool
+									calcsMod.perform(workSnapEnv, true)
+									rec.sk = envSk
+									rec.playerOut = captureFullDPSFields(workSnapEnv.player.output)
+									if envSk.minion or workSnapEnv.minion then
+										rec.minionOut = captureFullDPSFields(workSnapEnv.minion.output)
+										rec.minionName = (envSk.minion and envSk.minion.minionData.name) or (workSnapEnv.minion and workSnapEnv.minion.minionData.name) or ""
+									end
+									rec.absolutionOnce = envSk.activeEffect.grantedEffect.name == "Absolution"
+										and workSnapEnv.modDB:Flag(false, "Condition:AbsolutionSkillDamageCountedOnce") or false
+								end
+							end
+							baseFullOrder[#baseFullOrder + 1] = rec
+						end
+					end
+				else
+					fullDPSStore = {}
+					calcsMod.calcFullDPS(build, "CALCULATOR", {}, {
+						cachedPlayerDB = sCP,
+						cachedEnemyDB = sCE,
+						cachedMinionDB = sCM,
+						env = nil,
+						fullDPSCache = { store = fullDPSStore, capture = true },
+						triggerSourceCache = baseTrigCache,
+					})
+				end
+			end
+			for _, cached in pairs(baseTrigCache) do
+				if type(cached) == "table" and cached.ActiveSkill and cached.ActiveSkill.socketGroup == grp then
+					grpIsTriggerSource = true
+					break
+				end
+			end
+
+			nodeModsCache = {}
+			origBuildModList = calcsMod.buildModListForNodeList
+			calcsMod.buildModListForNodeList = function(envArg, nodeListArg, finishJewels, includeKeystoneMods)
+				if envArg and envArg.mode == "CALCULATOR" and nodeListArg == envArg.allocNodes and finishJewels then
+					local key = tostring(envArg.weaponSet or 0) .. (includeKeystoneMods and ":K" or ":N")
+					local hit = nodeModsCache[key]
+					if hit then
+						return hit
+					end
+					local res = origBuildModList(envArg, nodeListArg, finishJewels, includeKeystoneMods)
+					nodeModsCache[key] = res
+					return res
+				end
+				return origBuildModList(envArg, nodeListArg, finishJewels, includeKeystoneMods)
+			end
+		end
+
 		local insertPos = #grp.gemList + 1
+		local okLoop, loopErr = pcall(function()
 		for _, cid in ipairs(candIds) do
 			local gid = tostring(cid or "")
 			local gd = data.gems and data.gems[gid]
@@ -6812,7 +9093,7 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 					end
 				end
 				if canSup then
-					grp.gemList[insertPos] = {
+					local candGem = {
 						enabled = true,
 						enableGlobal1 = true,
 						enableGlobal2 = true,
@@ -6824,74 +9105,161 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 						quality = supQual,
 						count = 1,
 					}
+					grp.gemList[insertPos] = candGem
 					if build.skillsTab.ProcessSocketGroup then
-						pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+						pcall(build.skillsTab.ProcessSocketGroup, build.skillsTab, grp)
 					end
-					build.buildFlag = true
-					local okB = pcall(probeCandidateOutput)
-					if okB then
-						local o = build.calcsTab.mainOutput or {}
-						local mdb = build.calcsTab.mainEnv and build.calcsTab.mainEnv.modDB
-						local function hf(fn)
-							if not mdb then return false end
-							local okF, v = pcall(function() return mdb:Flag(nil, fn) == true end)
-							return okF and v or false
+					local info = useAccel and classifySupportGem(gid, gd) or nil
+					local ranFast = false
+					if useAccel and info and not info.needsFull then
+						-- Populate supportEffect so CalcSetup.lua:2741 counts R/G/B support colors identically to MAIN!
+						candGem.supportEffect = { grantedEffect = gd.grantedEffect }
+						local okFast = pcall(function()
+							local localOnly = (not grpIsTriggerSource) and (not grpHasGlobalEffect) and (not info.affectsGlobal)
+							local canSkipEhp = (not info.affectsDefence) and (not grpHasGlobalEffect) and (not buildHasAllyRedirect)
+							local trigCache = {}
+							if localOnly then
+								for k, v in pairs(baseTrigCache) do
+									trigCache[k] = v
+								end
+							end
+							sEnv = calcsMod.initEnv(build, "CALCULATOR", {}, {
+								cachedPlayerDB = sCP,
+								cachedEnemyDB = sCE,
+								cachedMinionDB = sCM,
+								env = sEnv,
+								accelerate = _SUPPORT_ACCEL_OPTS,
+							})
+							sEnv.triggerSourceCache = trigCache
+							sEnv._engineSkillPool = supSkillPool
+							calcsMod.perform(sEnv, canSkipEhp)
+
+							-- If mainSkill disable status changed (weapon-set reconcile could fire), fall back to full pass
+							local curDisable = sEnv.player and sEnv.player.mainSkill and sEnv.player.mainSkill.disableReason
+							if curDisable ~= baseMainDisableReason then
+								return
+							end
+
+							local o = sEnv.player.output
+							if canSkipEhp then
+								-- Self-verifying EHP guard: if ANY live defence output changed, compute exact buildDefenceEstimations!
+								local defChanged = false
+								for i = 1, #_SUPPORT_DEFENCE_VERIFY_KEYS do
+									local dk = _SUPPORT_DEFENCE_VERIFY_KEYS[i]
+									if safeNum(o[dk]) ~= safeNum(baseOut[dk]) then
+										defChanged = true
+										break
+									end
+								end
+								if defChanged then
+									calcsMod.buildDefenceEstimations(sEnv, sEnv.player)
+								else
+									o.TotalEHP = baseOut.TotalEHP
+								end
+							end
+
+							local fullDPS = tryFastMainSkillFullDPS(calcsMod, sEnv)
+							if not fullDPS and localOnly and baseFullOrder then
+								-- Fast O(1) FullDPS merge: reuse sEnv.player.output for target mainSkill + cached baseline snapshots for all unchanged FullDPS skills!
+								local allResolved = true
+								local accFull = newFullDPSAccum()
+								local curMainSk = sEnv.player.mainSkill
+								for i = 1, #baseFullOrder do
+									local entry = baseFullOrder[i]
+									if entry then
+										if entry.isTarget then
+											if entry.isMain and curMainSk and curMainSk.socketGroup == grp then
+												local cnt, enabled = calcsMod.getActiveSkillCount(curMainSk)
+												if enabled then
+													mergeSkillEnvIntoFullDPS(calcsMod, accFull, curMainSk, sEnv, cnt)
+												end
+											else
+												allResolved = false
+												break
+											end
+										else
+											local sk = entry.sk
+											local cnt = entry.cnt
+											local skillName = calcsMod.getActiveSkillDisplayName(sk)
+											local dotCanStack = sk.activeEffect.statSet.skillFlags.DotCanStack
+											if entry.minionOut then
+												local prefix = (entry.minionName and entry.minionName ~= "") and (entry.minionName .. ": ") or ""
+												mergeActorOutputIntoFullDPS(accFull, entry.minionOut, skillName, cnt, sk.infoTrigger, prefix .. sk.skillPartName, skillName, 1)
+												if entry.absolutionOnce then
+													cnt = 1
+													sk.infoMessage2 = "Skill Damage"
+												end
+											end
+											local minionContributed = entry.minionOut and entry.minionOut.TotalDPS and entry.minionOut.TotalDPS > 0
+											mergeActorOutputIntoFullDPS(accFull, entry.playerOut, skillName, cnt, sk.infoTrigger, minionContributed and sk.infoMessage2 or sk.skillPartName, skillName, dotCanStack and cnt or 1)
+										end
+									end
+								end
+								if allResolved then
+									fullDPS = finalizeFullDPSAccum(accFull)
+								end
+							end
+							if not fullDPS then
+								-- Reuse sEnv.player.output + triggerSourceCache (e.g. Spark on spark_coea_g2_spark!) in-place!
+								fullDPS = computeFastFullDPS(calcsMod, build, sEnv, sCP, sCE, sCM, {}, sEnv)
+							end
+							if not fullDPS then
+								local fOpts = {
+									cachedPlayerDB = sCP,
+									cachedEnemyDB = sCE,
+									cachedMinionDB = sCM,
+									env = sFullEnv,
+									accelerate = sFullEnv and _SUPPORT_ACCEL_OPTS or nil,
+									fullDPSCache = fullDPSStore and { store = fullDPSStore } or nil,
+									triggerSourceCache = trigCache,
+								}
+								if not sFullEnv then
+									sFullEnv = calcsMod.initEnv(build, "CALCULATOR", {}, {
+										cachedPlayerDB = sCP,
+										cachedEnemyDB = sCE,
+										cachedMinionDB = sCM,
+									})
+									fOpts.env = sFullEnv
+									fOpts.accelerate = _SUPPORT_ACCEL_OPTS
+								end
+								fullDPS = calcsMod.calcFullDPS(build, "CALCULATOR", {}, fOpts)
+							end
+							o.SkillDPS = fullDPS.skills
+							o.FullDPS = fullDPS.combinedDPS
+							o.FullDotDPS = fullDPS.TotalDotDPS
+							o.MinionManaPaidPerSecond = fullDPS.minionManaPaidPerSecond
+							resultsOut[gid] = packSupportScore(gid, gd, o, sEnv.modDB)
+							ranFast = true
+						end)
+						if not okFast then
+							ranFast = false
 						end
-						local tD, tDot, comb, full = resolveChannelAdjustedDps(o)
-						local minComb = (o.Minion and safeNum(o.Minion.CombinedDPS)) or 0
-						local effDps = math.max(comb, tD + tDot, full, minComb)
-						resultsOut[gid] = {
-							id = gid,
-							name = gd.name,
-							dps = effDps,
-							fullDps = full,
-							ehp = safeNum(o.TotalEHP),
-							manaCost = safeNum(o.ManaCost),
-							lifeCost = safeNum(o.LifeCost),
-							manaPerSecondCost = safeNum(costPerSecond(o, "Mana")),
-							lifePerSecondCost = safeNum(costPerSecond(o, "Life")),
-							speed = safeNum(o.Speed),
-							areaOfEffectMod = safeNum(o.AreaOfEffectMod),
-							projectileCount = safeNum(o.ProjectileCount),
-							projectileSpeedMod = safeNum(o.ProjectileSpeedMod or 1),
-							skillDuration = safeNum(o.Duration),
-							chainCount = safeNum(o.ChainMax),
-							pierceCount = safeNum(o.PierceCount),
-							forkCount = safeNum(o.ForkCountMax),
-							spiritUnreserved = safeNum(o.SpiritUnreserved),
-							freezeBuildupAvg = safeNum(o.FreezeBuildupAvg),
-							shockChance = safeNum(o.ShockChance),
-							igniteChance = safeNum(o.IgniteChancePerHit or o.IgniteChance),
-							poisonChance = safeNum(o.PoisonChance),
-							bleedChance = safeNum(o.BleedChance),
-							canApplyFireExposure = hf("Condition:CanApplyFireExposure"),
-							canApplyColdExposure = hf("Condition:CanApplyColdExposure"),
-							canApplyLightningExposure = hf("Condition:CanApplyLightningExposure"),
-							canApplyCriticalWeakness = hf("ApplyCriticalWeakness") or hf("Condition:ApplyCriticalWeakness"),
-							canCorrode = hf("Condition:CanCorrode"),
-							canArmourBreak = hf("Condition:CanArmourBreak"),
-							minionArmourBreak = safeNum(o.Minion and o.Minion.ArmourBreakPerHit),
-							minionRageOnHit = safeNum(o.Minion and o.Minion.RageOnHit),
-							canParry = hf("CanParry"),
-							armourBreakColdDamageTaken = hf("ArmourBreakColdDamageTaken"),
-							armourBreakLightningDamageTaken = hf("ArmourBreakLightningDamageTaken"),
-							canWither = hf("Condition:CanWither"),
-							canBlind = hf("Condition:CanBlind"),
-							canMaim = hf("Condition:CanMaim"),
-							canImpale = (safeNum(o.ImpaleChance) > 0) or (safeNum(o.ImpaleDPS) > 0),
-						}
+					end
+					if not ranFast then
+						build.buildFlag = true
+						local okB = pcall(probeCandidateOutput)
+						if okB then
+							resultsOut[gid] = packSupportScore(gid, gd, build.calcsTab.mainOutput or {}, build.calcsTab.mainEnv and build.calcsTab.mainEnv.modDB)
+						end
 					end
 					grp.gemList[insertPos] = nil
 				end
 			end
 		end
+		end)
+		if origBuildModList and calcsMod then
+			calcsMod.buildModListForNodeList = origBuildModList
+		end
 
 		grp.gemList[insertPos] = nil
 		if build.skillsTab.ProcessSocketGroup then
-			pcall(function() build.skillsTab:ProcessSocketGroup(grp) end)
+			pcall(build.skillsTab.ProcessSocketGroup, build.skillsTab, grp)
 		end
 		build.buildFlag = true
 		buildMainOutputDeferred()
+		if not okLoop then
+			error(loopErr, 0)
+		end
 	end)
 
 	if not ok then
@@ -6909,6 +9277,7 @@ function ENGINE_RANK_CAPTURED_MINIONS(jsonParams)
 	if not _initialized then
 		ENGINE_INIT()
 	end
+	invalidateTreeFastCache()
 	local params = dkjson.decode(jsonParams or "{}") or {}
 	local grpIdx = tonumber(params.socketGroupIndex) or 1
 	local candIds = params.candidateIds or {}

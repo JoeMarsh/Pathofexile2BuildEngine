@@ -1,14 +1,163 @@
 """Repair stranded passive components and equipped-weapon dependencies without a donor tree."""
 from __future__ import annotations
 
+from collections import deque
 from copy import deepcopy
 from dataclasses import dataclass
+from heapq import heappop, heappush
+from itertools import count
 from math import ceil
 import re
+from typing import Any
+import weakref
 
 import networkx as nx
+from networkx.classes.filters import no_filter as _NX_NO_FILTER, show_nodes as _NX_SHOW_NODES
 
 from .tree_optimizer import ascendancy_point_bonuses
+
+
+_ADJ_CACHE: dict[int, tuple[weakref.ref[Any], int, dict[Any, Any], dict[int, tuple[int, ...]]]] = {}
+_ADJ_VER_KEY = "_poe2_recovery_adj_ver"
+_ADJ_VER_COUNTER = count(1)
+
+
+def _adj_map(graph: nx.Graph) -> dict[int, tuple[int, ...]]:
+    """Return a cached `{node: (neighbor, ...)}` adjacency-tuple map for `graph`.
+
+    Preserves exact NetworkX neighbor iteration order for 100% bit-exact parity.
+    Uses `weakref` eviction + NetworkX's `__networkx_cache__` mutation-invalidation
+    dict so lookups stay O(1), never leak memory or collide on reused `id()`, and
+    automatically rebuild if the graph (or a SubGraph's base graph) is mutated.
+    """
+    base: Any = graph
+    is_view = False
+    while hasattr(base, "_graph"):
+        is_view = True
+        node_ok = getattr(base, "_NODE_OK", None)
+        edge_ok = getattr(base, "_EDGE_OK", None)
+        if not (
+            (node_ok is None or node_ok is _NX_NO_FILTER or isinstance(node_ok, _NX_SHOW_NODES))
+            and (edge_ok is None or edge_ok is _NX_NO_FILTER)
+        ):
+            return {u: tuple(nbrs) for u, nbrs in graph._adj.items()}
+        base = base._graph
+
+    nx_cache = getattr(base, "__networkx_cache__", None)
+    if not isinstance(nx_cache, dict):
+        return {u: tuple(graph.neighbors(u)) for u in graph}
+
+    gid = id(graph)
+    ver = nx_cache.get(_ADJ_VER_KEY)
+    entry = _ADJ_CACHE.get(gid)
+    if entry is not None and entry[0]() is graph and ver is not None and entry[1] == ver and entry[2] is nx_cache:
+        return entry[3]
+
+    if ver is None:
+        ver = next(_ADJ_VER_COUNTER)
+        nx_cache[_ADJ_VER_KEY] = ver
+
+    if (
+        is_view
+        and getattr(graph, "_graph", None) is base
+        and isinstance(getattr(graph, "_NODE_OK", None), _NX_SHOW_NODES)
+        and getattr(graph, "_EDGE_OK", None) is _NX_NO_FILTER
+    ):
+        keep = graph._NODE_OK.nodes
+        base_adj = _adj_map(base)
+        adj: dict[int, tuple[int, ...]] = {
+            u: tuple(v for v in nbrs if v in keep)
+            for u, nbrs in base_adj.items()
+            if u in keep
+        }
+    else:
+        adj = {u: tuple(nbrs) for u, nbrs in graph._adj.items()}
+
+    def _evict(_ref: Any, _gid: int = gid) -> None:
+        cur = _ADJ_CACHE.get(_gid)
+        if cur is not None and cur[0] is _ref:
+            _ADJ_CACHE.pop(_gid, None)
+
+    try:
+        ref = weakref.ref(graph, _evict)
+    except TypeError:
+        return adj
+    _ADJ_CACHE[gid] = (ref, ver, nx_cache, adj)
+    return adj
+
+
+def _is_connected_in(adj: dict[int, tuple[int, ...]], nodes: set[int]) -> bool:
+    """Return True iff `nodes` (subset of `adj`) induces a connected subgraph."""
+    if len(nodes) <= 1:
+        return True
+    start = next(iter(nodes))
+    seen = {start}
+    seen_add = seen.add
+    stack = [start]
+    stack_append = stack.append
+    stack_pop = stack.pop
+    while stack:
+        u = stack_pop()
+        for v in adj[u]:
+            if v in nodes and v not in seen:
+                seen_add(v)
+                stack_append(v)
+    return len(seen) == len(nodes)
+
+
+def _connected_component_in(adj: dict[int, tuple[int, ...]], allowed: set[int], start: int) -> set[int]:
+    """Return the connected component of `start` within `allowed` (subset of `adj`)."""
+    seen = {start}
+    seen_add = seen.add
+    stack = [start]
+    stack_append = stack.append
+    stack_pop = stack.pop
+    while stack:
+        u = stack_pop()
+        for v in adj[u]:
+            if v in allowed and v not in seen:
+                seen_add(v)
+                stack_append(v)
+    return seen
+
+
+def _fast_copy(obj: Any) -> Any:
+    """Fast deep copy for JSON-shaped build spec dicts/lists with deepcopy fallback."""
+    t = type(obj)
+    if t is dict:
+        return {k: _fast_copy(v) for k, v in obj.items()}
+    if t is list:
+        return [_fast_copy(v) for v in obj]
+    if t is str or t is int or t is float or t is bool or obj is None:
+        return obj
+    return deepcopy(obj)
+
+
+def _copy_spec_without_nodes(spec: dict) -> dict:
+    """Deep-copy `spec` while skipping `nodes` (which the caller immediately replaces)."""
+    return {k: (_fast_copy(v) if k != "nodes" else None) for k, v in spec.items()}
+
+
+def _bfs_distances(adj: dict[int, tuple[int, ...]], sources, cutoff: int | None) -> dict[int, int]:
+    """Multi-source BFS shortest-path hop distances up to `cutoff` over `adj`."""
+    dists: dict[int, int] = {}
+    frontier: list[int] = []
+    for s in sources:
+        if s in adj and s not in dists:
+            dists[s] = 0
+            frontier.append(s)
+    depth = 0
+    while frontier and (cutoff is None or depth < cutoff):
+        depth += 1
+        next_frontier: list[int] = []
+        next_append = next_frontier.append
+        for u in frontier:
+            for v in adj[u]:
+                if v not in dists:
+                    dists[v] = depth
+                    next_append(v)
+        frontier = next_frontier
+    return dists
 
 
 @dataclass
@@ -69,28 +218,41 @@ def _budget(gd, spec, max_passives):
 def tree_issues(gd, spec, *, max_passives=None):
     errors = weapon_requirement_issues(gd, spec)
     graph, root = _graph(gd, spec)
-    bound = {int(n): i for n, i in spec.get("weaponSets", {}).items()}
-    used = (set(map(int, spec["nodes"])) & set(graph)) - {root}
-    core = used - bound.keys()
+    adj = _adj_map(graph)
+    raw_bindings = spec.get("weaponSets")
+    bound = {int(n): i for n, i in raw_bindings.items()} if raw_bindings else {}
+    used = {n for n in map(int, spec["nodes"]) if n in adj and n != root}
+    core = used - bound.keys() if bound else used
     budget = _budget(gd, spec, max_passives)
     _, converted = ascendancy_point_bonuses(gd, spec["nodes"], spec.get("attributeChoices"))
     weapon_cap = gd.constants.get("maxWeaponSetPoints", 24) + converted
+    root_set = {root} if root in adj else set()
+    core_connected: bool | None = None
     for i in (0, *SETS):
-        branch = {n for n in used if bound.get(n) == i}
-        active = core | branch
+        branch = {n for n in used if bound.get(n) == i} if (bound and i) else set()
+        active = core | branch if branch else core
         if len(branch) > weapon_cap:
             errors.append(f"weapon_set_budget:set{i}")
         if len(active) > budget:
             errors.append(f"passive_budget:set{i}")
-        if not nx.is_connected(graph.subgraph(active | {root})):
+        if not branch:
+            if core_connected is None:
+                core_connected = _is_connected_in(adj, core | root_set)
+            connected = core_connected
+        else:
+            connected = _is_connected_in(adj, active | root_set)
+        if not connected:
             errors.append(f"stranded_passives:set{i}")
     return errors
 
 
 def _connect(gd, spec, blocked):
     graph, root = _graph(gd, spec)
-    used = set(map(int, spec["nodes"])) & set(graph)
-    bound = {int(n): i for n, i in spec.get("weaponSets", {}).items()}
+    adj = _adj_map(graph)
+    nodes_meta = gd.nodes
+    used = {n for n in map(int, spec["nodes"]) if n in adj}
+    raw_bindings = spec.get("weaponSets")
+    bound = {int(n): i for n, i in raw_bindings.items()} if raw_bindings else {}
     core = (used - bound.keys()) | {root}
     targets = set()
     for active, providers in _requirements(gd, spec):
@@ -101,33 +263,69 @@ def _connect(gd, spec, blocked):
             return "weapon_permission_unavailable"
         targets.update(available)
     core.update(targets)
-    safe = {n for n in graph if n in core or not any(gd.nodes[n].get(k)
-            for k in ("isClassStart", "isKeystone", "isMultipleChoiceOption"))}
+    safe = {
+        n for n in adj
+        if n in core or not (
+            nodes_meta[n].get("isClassStart")
+            or nodes_meta[n].get("isKeystone")
+            or nodes_meta[n].get("isMultipleChoiceOption")
+        )
+    }
     # Reconnect the core first. A shared passive must never depend on a set-specific bridge.
+    base_allowed = safe - bound.keys() - blocked
     for active in (0, *SETS):
-        branch = {n for n in used if bound.get(n) == active}
+        branch = {n for n in used if bound.get(n) == active} if (bound and active) else set()
         if active and not branch:
             continue
-        sub = graph.subgraph((safe - bound.keys() - blocked) | branch)
+        allowed = base_allowed | branch if branch else base_allowed
         while True:
             selected = core | branch
-            reached = nx.node_connected_component(sub.subgraph(selected), root)
+            sub_selected = selected & allowed
+            if root not in sub_selected:
+                return "unreachable_passives"
+            reached = _connected_component_in(adj, sub_selected, root)
             loose = selected - reached
             if not loose:
                 break
-            # Missing vertices cost one. Prefer the cheapest reconnection to any
+            # Missing vertices cost 10000. Prefer the cheapest reconnection to any
             # retained component, with a secondary preference for shorter routes.
-            distances, paths = nx.multi_source_dijkstra(
-                sub, sorted(reached), weight=lambda a, b, data: 1 if b in selected else 10000)
-            options = loose & distances.keys()
+            # Bit-exact equivalent to nx.multi_source_dijkstra(sub, sorted(reached), weight=...).
+            dist: dict[int, int] = {}
+            seen_d: dict[int, int] = {}
+            pred: dict[int, int] = {}
+            c = count()
+            fringe: list[tuple[int, int, int]] = []
+            for s in sorted(reached):
+                seen_d[s] = 0
+                heappush(fringe, (0, next(c), s))
+            while fringe:
+                dist_v, _, v = heappop(fringe)
+                if v in dist:
+                    continue
+                dist[v] = dist_v
+                for u in adj[v]:
+                    if u not in allowed or u in dist:
+                        continue
+                    vu_dist = dist_v + (1 if u in selected else 10000)
+                    prev_d = seen_d.get(u)
+                    if prev_d is None or vu_dist < prev_d:
+                        seen_d[u] = vu_dist
+                        heappush(fringe, (vu_dist, next(c), u))
+                        pred[u] = v
+            options = loose & dist.keys()
             if not options:
                 return "unreachable_passives"
-            endpoint = min(options, key=lambda n: (distances[n], n))
-            core.update(set(paths[endpoint]) - branch)
+            endpoint = min(options, key=lambda n: (dist[n], n))
+            path_nodes = {endpoint}
+            p = endpoint
+            while (prev_p := pred.get(p)) is not None:
+                path_nodes.add(prev_p)
+                p = prev_p
+            core.update(path_nodes - branch)
     added = sorted(core - used - {root})
     spec["nodes"].extend(added)
     for n in added:
-        if gd.nodes[n].get("isAttribute"):
+        if nodes_meta[n].get("isAttribute"):
             spec.setdefault("attributeChoices", {})[str(n)] = 1
     return ""
 
@@ -193,45 +391,168 @@ def repair_tree(worker, gd, spec, *, max_passives=None, blocked=()):
 def exchange_path(gd, spec, target, *, locked=(), max_passives=None, max_hops=None, value=None):
     """Exchange shared leaves for a connected path. Never sacrifice a socket, set branch or anchor."""
     graph, root = _graph(gd, spec)
-    bindings = {int(k): int(v) for k, v in spec.get("weaponSets", {}).items()}
-    used = set(map(int, spec["nodes"])) & set(graph)
-    bound = used.intersection(bindings)
+    adj = _adj_map(graph)
+    nodes_meta = gd.nodes
+    raw_bindings = spec.get("weaponSets")
+    bindings = {int(k): int(v) for k, v in raw_bindings.items()} if raw_bindings else {}
+    used = {n for n in map(int, spec["nodes"]) if n in adj}
+    if target in used or target not in adj:
+        return None
+    bound = used.intersection(bindings) if bindings else set()
     core = (used - bound) | {root}
-    if target in used or target not in graph:
+    if root in bound or root not in adj:
         return None
-    safe = graph.subgraph(n for n in graph if n not in bound and (
-        n in core or n == target or not any(gd.nodes[n].get(k) for k in
-        ("isClassStart", "isKeystone", "isMultipleChoiceOption", "isJewelSocket"))))
-    try:
-        _, path = nx.multi_source_dijkstra(safe, sorted(core), target=target, cutoff=max_hops)
-    except (nx.NetworkXNoPath, nx.NodeNotFound):
-        return None
-    add = path[1:]
-    largest = max((sum(bindings[n] == i for n in bound) for i in SETS), default=0)
-    trim = len(add) + len(core) - 1 + largest - _budget(gd, spec, max_passives)
-    remove = set()
-    keep = set(path) | {root} | set(map(int, locked))
-    for n in used | set(add):
-        constraint = gd.nodes[n].get("unlockConstraint")
-        if isinstance(constraint, dict):
-            keep.update(map(int, constraint.get("nodes", ())))
-    for _ in range(trim):
-        sub = graph.subgraph((used | {root}) - remove)
-        leaves = [n for n in core - keep - remove if sub.degree(n) == 1
-                  and not any(gd.nodes[n].get(k) for k in
-                              ("isKeystone", "isJewelSocket", "isAttribute", "containJewelSocket"))]
-        if not leaves:
+
+    # Bit-exact equivalent of nx.multi_source_dijkstra(safe, sorted(core), target=target, cutoff=max_hops):
+    # Reverse BFS from single `target` stops at the minimum hop distance `d` to `core`,
+    # then forward DAG tie-breaking from `sorted(core_hits)` preserves the exact NetworkX path.
+    if target in core:
+        path = [target]
+    else:
+        if max_hops is not None and max_hops <= 0:
             return None
-        remove.add(min(leaves, key=lambda n: (value(n) if value else 0, bool(gd.nodes[n].get("isNotable")),
-                                               len(gd.nodes[n].get("stats", ())), n)))
-    result = deepcopy(spec)
+        rdist: dict[int, int] = {target: 0}
+        frontier = [target]
+        core_hits: list[int] = []
+        step = 0
+        while frontier and (max_hops is None or step < max_hops):
+            step += 1
+            last_step = max_hops is not None and step == max_hops
+            next_frontier: list[int] = []
+            next_append = next_frontier.append
+            for v in frontier:
+                for u in adj[v]:
+                    if u in rdist or u in bound:
+                        continue
+                    if u in core:
+                        rdist[u] = step
+                        core_hits.append(u)
+                        continue
+                    if core_hits or last_step:
+                        continue
+                    meta = nodes_meta[u]
+                    if (
+                        meta.get("isClassStart")
+                        or meta.get("isKeystone")
+                        or meta.get("isMultipleChoiceOption")
+                        or meta.get("isJewelSocket")
+                    ):
+                        rdist[u] = -1
+                        continue
+                    rdist[u] = step
+                    next_append(u)
+            if core_hits:
+                break
+            frontier = next_frontier
+        if not core_hits:
+            return None
+        if step == 1:
+            path = [min(core_hits), target]
+        else:
+            f_level = sorted(core_hits)
+            pred: dict[int, int] = {}
+            rdist_get = rdist.get
+            for rem_d in range(step - 1, -1, -1):
+                next_f: list[int] = []
+                next_f_append = next_f.append
+                for v in f_level:
+                    for u in adj[v]:
+                        if rdist_get(u) == rem_d and u not in pred:
+                            pred[u] = v
+                            if u == target:
+                                break
+                            next_f_append(u)
+                    if target in pred:
+                        break
+                if target in pred:
+                    break
+                f_level = next_f
+            path = [target]
+            p = target
+            while (prev := pred.get(p)) is not None:
+                path.append(prev)
+                p = prev
+            path.reverse()
+
+    add = path[1:]
+    largest = max((sum(bindings[n] == i for n in bound) for i in SETS), default=0) if bound else 0
+    trim = len(add) + len(core) - 1 + largest - _budget(gd, spec, max_passives)
+    remove: set[int] = set()
+    if trim > 0:
+        keep = set(path) | {root} | set(map(int, locked))
+        for n in used:
+            constraint = nodes_meta[n].get("unlockConstraint")
+            if isinstance(constraint, dict):
+                keep.update(map(int, constraint.get("nodes", ())))
+        for n in add:
+            constraint = nodes_meta[n].get("unlockConstraint")
+            if isinstance(constraint, dict):
+                keep.update(map(int, constraint.get("nodes", ())))
+
+        active = used | {root}
+        deg: dict[int, int] = {}
+        leaves: set[int] = set()
+        for n in core:
+            if n in keep:
+                continue
+            meta = nodes_meta[n]
+            if (
+                meta.get("isKeystone")
+                or meta.get("isJewelSocket")
+                or meta.get("isAttribute")
+                or meta.get("containJewelSocket")
+            ):
+                continue
+            d = 0
+            for nb in adj[n]:
+                if nb in active:
+                    d += 1
+            deg[n] = d
+            if d == 1:
+                leaves.add(n)
+
+        leaf_keys: dict[int, tuple] = {}
+        for _ in range(trim):
+            if not leaves:
+                return None
+            best_n: int | None = None
+            best_key: tuple | None = None
+            for n in leaves:
+                k = leaf_keys.get(n)
+                if k is None:
+                    meta = nodes_meta[n]
+                    k = (
+                        value(n) if value else 0,
+                        bool(meta.get("isNotable")),
+                        len(meta.get("stats", ())),
+                        n,
+                    )
+                    leaf_keys[n] = k
+                if best_key is None or k < best_key:
+                    best_key = k
+                    best_n = n
+            assert best_n is not None
+            remove.add(best_n)
+            leaves.remove(best_n)
+            active.remove(best_n)
+            del deg[best_n]
+            for nb in adj[best_n]:
+                if nb in deg:
+                    nd = deg[nb] - 1
+                    deg[nb] = nd
+                    if nd == 1:
+                        leaves.add(nb)
+                    elif nd == 0:
+                        leaves.discard(nb)
+
+    result = _copy_spec_without_nodes(spec)
     result["nodes"] = [n for n in spec["nodes"] if int(n) not in remove] + add
     attrs = result.setdefault("attributeChoices", {})
     for n in remove:
         attrs.pop(str(n), None)
         attrs.pop(n, None)
     for n in add:
-        if gd.nodes[n].get("isAttribute"):
+        if nodes_meta[n].get("isAttribute"):
             attrs[str(n)] = 1
     return result, add, sorted(remove)
 
@@ -248,9 +569,10 @@ def try_capacity_path(worker, gd, spec, gem, tier, baseline, log, *, locked=(), 
             or trace.get("gain", 0) <= trace.get("spent", 0) or baseline.witnessed_effective_dps <= 0):
         return None
     graph, root = _graph(gd, spec)
+    adj = _adj_map(graph)
     used = set(map(int, spec["nodes"]))
-    core = ((used & set(graph)) - set(map(int, spec.get("weaponSets", {})))) | {root}
-    distances = nx.multi_source_dijkstra_path_length(graph, sorted(core), cutoff=5)
+    core = ({n for n in used if n in adj} - set(map(int, spec.get("weaponSets", {})))) | {root}
+    distances = _bfs_distances(adj, sorted(core), cutoff=5)
     candidates = []
     for node, distance in distances.items():
         meta = gd.nodes[node]
@@ -306,50 +628,147 @@ def exchange_main_set_path(gd, spec, target, *, locked=(), max_passives=None, ma
 
     if spec.get("activeWeaponSet", 1) != 1 or spec.get("one_button"):
         return None
-    graph, root = _graph(gd, spec)
-    bindings = {int(k): int(v) for k, v in spec.get("weaponSets", {}).items()}
-    allocated = set(map(int, spec["nodes"]))
-    used = allocated.intersection(graph) - {root}
-    branch = {n for n in used if bindings.get(n) == 1}
-    core = (used - bindings.keys()) | {root}
-    if not branch or target in allocated or target not in graph or not gd.nodes[target].get("isNotable"):
+    raw_bindings = spec.get("weaponSets")
+    if not raw_bindings:
         return None
+    graph, root = _graph(gd, spec)
+    adj = _adj_map(graph)
+    bindings = {int(k): int(v) for k, v in raw_bindings.items()}
+    allocated = set(map(int, spec["nodes"]))
+    nodes_meta = gd.nodes
+    if target in allocated or target not in adj or not nodes_meta[target].get("isNotable"):
+        return None
+    used = {n for n in allocated if n in adj and n != root}
+    branch = {n for n in used if bindings.get(n) == 1}
+    if not branch:
+        return None
+    core = (used - bindings.keys()) | {root}
 
     def available(n):
         if n in branch:
             return True
-        meta = gd.nodes[n]
+        meta = nodes_meta[n]
         if n in core or n in bindings or meta.get("isAttribute") or meta.get("isMultipleChoiceOption"):
             return False
         return not is_trunk_protected_node(meta, allow_attribute_bridge=n == target)
 
     if not available(target):
         return None
-    safe = nx.subgraph_view(graph, filter_node=available)
-    try:
-        _, path = nx.multi_source_dijkstra(safe, sorted(branch), target=target, cutoff=max_hops)
-    except (nx.NetworkXNoPath, nx.NodeNotFound):
+    if max_hops is not None and max_hops <= 0:
         return None
+    rdist: dict[int, int] = {target: 0}
+    frontier = [target]
+    branch_hits: list[int] = []
+    step = 0
+    while frontier and (max_hops is None or step < max_hops):
+        step += 1
+        last_step = max_hops is not None and step == max_hops
+        next_frontier: list[int] = []
+        next_append = next_frontier.append
+        for v in frontier:
+            for u in adj[v]:
+                if u in rdist:
+                    continue
+                if u in branch:
+                    rdist[u] = step
+                    branch_hits.append(u)
+                    continue
+                if branch_hits or last_step:
+                    continue
+                if not available(u):
+                    rdist[u] = -1
+                    continue
+                rdist[u] = step
+                next_append(u)
+        if branch_hits:
+            break
+        frontier = next_frontier
+    if not branch_hits:
+        return None
+    if step == 1:
+        path = [min(branch_hits), target]
+    else:
+        f_level = sorted(branch_hits)
+        pred: dict[int, int] = {}
+        rdist_get = rdist.get
+        for rem_d in range(step - 1, -1, -1):
+            next_f: list[int] = []
+            next_f_append = next_f.append
+            for v in f_level:
+                for u in adj[v]:
+                    if rdist_get(u) == rem_d and u not in pred:
+                        pred[u] = v
+                        if u == target:
+                            break
+                        next_f_append(u)
+                if target in pred:
+                    break
+            if target in pred:
+                break
+            f_level = next_f
+        path = [target]
+        p = target
+        while (prev := pred.get(p)) is not None:
+            path.append(prev)
+            p = prev
+        path.reverse()
+
     add = path[1:]
     _, converted = ascendancy_point_bonuses(gd, allocated, spec.get("attributeChoices"))
     cap = min(gd.constants.get("maxWeaponSetPoints", 24) + converted,
               _budget(gd, spec, max_passives) - len(core) + 1)
     trim = max(0, len(branch) + len(add) - cap)
-    keep = set(path) | set(map(int, locked))
-    for n in allocated | set(add):
-        constraint = gd.nodes.get(n, {}).get("unlockConstraint")
-        if isinstance(constraint, dict):
-            keep.update(map(int, constraint.get("nodes", ())))
-    remove = set()
-    for _ in range(trim):
-        sub = graph.subgraph((core | branch) - remove)
-        leaves = [n for n in branch - keep - remove if sub.degree(n) == 1
-                  and not is_trunk_protected_node(gd.nodes[n]) and not gd.nodes[n].get("isMultipleChoiceOption")]
-        if not leaves:
-            return None
-        remove.add(min(leaves, key=lambda n: (bool(gd.nodes[n].get("isNotable")),
-                                             len(gd.nodes[n].get("stats", ())), n)))
-    result = deepcopy(spec)
+    remove: set[int] = set()
+    if trim > 0:
+        keep = set(path) | set(map(int, locked))
+        for n in allocated:
+            constraint = nodes_meta.get(n, {}).get("unlockConstraint")
+            if isinstance(constraint, dict):
+                keep.update(map(int, constraint.get("nodes", ())))
+        for n in add:
+            constraint = nodes_meta.get(n, {}).get("unlockConstraint")
+            if isinstance(constraint, dict):
+                keep.update(map(int, constraint.get("nodes", ())))
+        active = (core | branch) if root in adj else ((core | branch) & adj.keys())
+        deg: dict[int, int] = {}
+        leaves: set[int] = set()
+        for n in branch:
+            if n in keep:
+                continue
+            meta = nodes_meta[n]
+            if is_trunk_protected_node(meta) or meta.get("isMultipleChoiceOption"):
+                continue
+            d = 0
+            for nb in adj[n]:
+                if nb in active:
+                    d += 1
+            deg[n] = d
+            if d == 1:
+                leaves.add(n)
+        for _ in range(trim):
+            if not leaves:
+                return None
+            chosen = min(
+                leaves,
+                key=lambda n: (
+                    bool(nodes_meta[n].get("isNotable")),
+                    len(nodes_meta[n].get("stats", ())),
+                    n,
+                ),
+            )
+            remove.add(chosen)
+            leaves.remove(chosen)
+            active.remove(chosen)
+            del deg[chosen]
+            for nb in adj[chosen]:
+                if nb in deg:
+                    nd = deg[nb] - 1
+                    deg[nb] = nd
+                    if nd == 1:
+                        leaves.add(nb)
+                    elif nd == 0:
+                        leaves.discard(nb)
+    result = _copy_spec_without_nodes(spec)
     result["nodes"] = [n for n in spec["nodes"] if int(n) not in remove] + add
     attrs = result.get("attributeChoices", {})
     for n in remove:
@@ -372,13 +791,14 @@ def challenge_nearby_notables(worker, gd, spec, gem, tier, baseline, log, *, lim
     if needs_payment and not baseline.charge_payment:
         return None
     graph, root = _graph(gd, spec)
+    adj = _adj_map(graph)
     used = set(map(int, spec["nodes"]))
-    core = ((used & set(graph)) - set(map(int, spec.get("weaponSets", {})))) | {root}
+    core = ({n for n in used if n in adj} - set(map(int, spec.get("weaponSets", {})))) | {root}
     reach = radius+4 if layout else radius
-    paths = nx.multi_source_dijkstra_path_length(graph, sorted(core), cutoff=reach)
+    paths = _bfs_distances(adj, sorted(core), cutoff=reach)
     branch = {int(n) for n, mode in spec.get("weaponSets", {}).items()
-              if int(mode) == 1 and int(n) in graph and int(n) in used}
-    alternate = nx.multi_source_dijkstra_path_length(graph, sorted(branch), cutoff=reach) if branch else {}
+              if int(mode) == 1 and int(n) in adj and int(n) in used}
+    alternate = _bfs_distances(adj, sorted(branch), cutoff=reach) if branch else {}
     value = None
     if layout:
         from .tree_optimizer import _keywords_for_skill, score_node_relevance, _excluded_node_phrases
