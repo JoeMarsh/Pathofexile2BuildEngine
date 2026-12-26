@@ -513,3 +513,28 @@ def test_batch_trainer_multi_lane_endgame_and_hc_zero_downgrades_and_skip_rate(g
     assert arch_sc_after.archetypes["Stormweaver::Arc"].fitness >= sc_fit_before - 1e-9
     if hc_fit_before is not None:
         assert arch_hc_after.archetypes["Stormweaver::Arc"].fitness >= hc_fit_before - 1e-9
+
+
+def test_xml_to_funnel_spec_handles_lua_nil_attributes(gd):
+    """PoB2 XML exports `mainActiveSkill='nil'` and `skillMinion='nil'` on some minion/granted groups."""
+    import xml.etree.ElementTree as ET
+    from poe2_engine.pob_optimizer import _parse_xml_tree_and_skills
+
+    xml_text = (
+        '<PathOfBuilding><Build mainSocketGroup="1" level="95"/>'
+        '<Tree activeSpec="1"><Spec nodes="54447"/></Tree>'
+        '<Skills activeSkillSet="1"><SkillSet id="1">'
+        '<Skill mainActiveSkill="nil" enabled="true" label="Swarm">'
+        '<Gem nameSpec="Ravenous Swarm" level="20" quality="20" skillMinion="nil" enabled="true"/>'
+        '</Skill></SkillSet></Skills>'
+        '<Items activeItemSet="1"><ItemSet id="1"/></Items>'
+        '<Config activeConfigSet="1"><ConfigSet id="1"/></Config>'
+        '</PathOfBuilding>'
+    )
+    parsed = _parse_xml_tree_and_skills(xml_text, gd)
+    cls = gd.find_class("Witch")
+    asc = gd.find_ascendancy(cls, "Infernalist")
+    gem = gd.find_gem("Ravenous Swarm")
+    spec = nf.xml_to_funnel_spec(xml_text, parsed, gd, cls, asc, gem, 95)
+    assert spec["skills"][0]["mainActiveSkill"] == 1
+    assert "skillMinion" not in spec["skills"][0]["gems"][0]

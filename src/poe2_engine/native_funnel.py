@@ -2721,14 +2721,18 @@ def xml_to_funnel_spec(
                 "enabled": str(g.attrib.get("enabled", "true")).lower() != "false",
             }
             minion = str(g.attrib.get("skillMinion") or "").strip()
-            if minion:
+            if minion and minion.lower() != "nil":
                 gd_item["skillMinion"] = minion
             gems_out.append(gd_item)
+        try:
+            mas = int(grp.attrib.get("mainActiveSkill") or 1)
+        except (ValueError, TypeError):
+            mas = 1
         skills_list.append({
             "label": str(grp.attrib.get("label") or ""),
             "enabled": str(grp.attrib.get("enabled", "true")).lower() != "false",
             "includeInFullDPS": str(grp.attrib.get("includeInFullDPS", "false")).lower() == "true",
-            "mainActiveSkill": int(grp.attrib.get("mainActiveSkill") or 1),
+            "mainActiveSkill": max(1, mas),
             "gems": gems_out,
         })
 
