@@ -34,7 +34,11 @@ import os
 import random
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+try:
+    from concurrent.futures import ProcessPoolExecutor, as_completed
+except Exception:  # pragma: no cover - Pyodide / Emscripten has no _multiprocessing
+    ProcessPoolExecutor = None  # type: ignore[assignment,misc]
+    as_completed = None  # type: ignore[assignment]
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -1074,7 +1078,7 @@ class BatchNativeTrainer:
 
         single_worker: PoBWorker | None = None
         executor: ProcessPoolExecutor | None = None
-        if self.workers <= 1:
+        if self.workers <= 1 or ProcessPoolExecutor is None:
             single_worker = PoBWorker()
         else:
             executor = ProcessPoolExecutor(max_workers=self.workers)
