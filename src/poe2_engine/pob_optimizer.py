@@ -211,6 +211,7 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
     class_start_ids = {c.start_node_id for c in gd.classes.values()}
     main_nodes: list[int] = []
     active_main_nodes: list[int] = []
+    quest_reward_nodes: list[int] = []
     unknown_nodes: list[int] = []
     asc_nodes: list[int] = []
     spent_asc_points = 0
@@ -230,6 +231,12 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
                 asc_nodes.append(nid)
                 if not nd.get("isAscendancyStart") and not nd.get("isFreeAllocate"):
                     spent_asc_points += 1
+        elif nd.get("isQuestReward") or (nd.get("isFreeAllocate") and not (nd.get("linked") or ())):
+            # PoE2 1.0+ detached Campaign Quest Reward nodes (e.g. Gemrot Skull +30 Spirit,
+            # Head of the Winter Wolf +10% Cold Res, Venom Draught, Tattoos): cost 0 passive points
+            # and must stay preserved without inflating main passive counts or entering graph search.
+            quest_reward_nodes.append(nid)
+            continue
         else:
             main_nodes.append(nid)
             # Exclude 0-cost class start root and inactive Weapon Set branches from spent passive count
@@ -282,6 +289,7 @@ def _parse_xml_tree_and_skills(xml_text: str, gd: GameData) -> dict[str, Any]:
         "all_nodes": all_nodes,
         "main_nodes": main_nodes,
         "active_main_nodes": active_main_nodes,
+        "quest_reward_nodes": quest_reward_nodes,
         "unknown_nodes": unknown_nodes,
         "ws1_nodes": sorted(ws1_nodes),
         "ws2_nodes": sorted(ws2_nodes),
@@ -1473,7 +1481,8 @@ class _ImportedLoadout:
         if config.get("enemyIsBoss") == "None":  # the file names the resistances of its boss
             config = {k: v for k, v in config.items() if not (k.startswith("enemy") and k.endswith("Resist"))}
         text = _upsert_xml_config_inputs(ET.tostring(root, encoding="unicode"), config)
-        part = lead["gems"][resolve_main_gem_index(dict(skills=[lead]), self.gd)].get("statSet")
+        lead_gems = lead.get("gems") or []
+        part = lead_gems[resolve_main_gem_index(dict(skills=[lead]), self.gd)].get("statSet") if lead_gems else None
         if part:
             text = _set_main_gem_stat_set_index(text, main, part)
         raw = self.worker.inspect_xml(text)
@@ -4798,7 +4807,9 @@ def optimize_pob_xml(
                             )
                             if top1_xml != working_xml:
                                 opt_xml = top1_xml
-                        _ran_rust_funnel_fast_path = True
+                        # When an under-geared / campaign build (best_score < 0) yields no Tier-B combat-sim winner,
+                        # allow the live PoB2 passes to optimize resists/DPS instead of stopping early at 0 changes.
+                        _ran_rust_funnel_fast_path = bool(opt_xml != working_xml or best_score >= 0.0)
                         _tier_c_t0_opt = time.perf_counter()
                         rust_funnel_opt_meta = {
                             **f_res_opt.telemetry_dict(),
@@ -5309,7 +5320,11 @@ def optimize_pob_xml(
                     # Enforce exact passive point cap (never spend more than the original build's legal passive points)
                     sol_main = [n for n in tree_sol.main_nodes if n != cls.start_node_id][:max_passives]
                     sol_set = set(sol_main) | set(tree_sol.ascendancy_nodes)
-                    cand_nodes = list(dict.fromkeys([*sol_main, *tree_sol.ascendancy_nodes]))
+                    cand_nodes = list(dict.fromkeys([
+                        *sol_main,
+                        *tree_sol.ascendancy_nodes,
+                        *(orig_parsed.get("quest_reward_nodes") or ()),
+                    ]))
                     export_ws_payload: dict[str, int] | None = None
                     if inactive_ws_list and inactive_ws_map:
                         active_ws_idx = int(orig_parsed.get("active_weapon_set", 1))
@@ -5737,13 +5752,16 @@ def optimize_pob_xml(
                 if _oa:
                     opt_anoint_n = _oa
 
-                # If the imported character is still leveling (e.g. Lv 55 with ~55 passives), project a zero-respec
-                # Lv 95 Endgame tree anchored strictly on the optimized current-level tree so post-level stages
+                # If the imported character is still leveling (e.g. Lv 56 with ~73 passives), extend a
+                # Lv 95 Endgame roadmap tree onward from the optimized current-level tree so post-level stages
                 # (Act 5 -> Act 6 -> Starter -> Mid -> BiS) show full passive & ascendancy pathing beyond current level!
-                roadmap_main_nodes = list(opt_parsed["active_main_nodes"])
-                roadmap_asc_nodes = list(opt_parsed["asc_nodes"])
+                anchor_main_nodes = list(opt_parsed["active_main_nodes"])
+                anchor_asc_nodes = list(opt_parsed["asc_nodes"])
+                anchor_char_lvl = int(ev_opt.character_level or tier.character_level)
+                roadmap_main_nodes = list(anchor_main_nodes)
+                roadmap_asc_nodes = list(anchor_asc_nodes)
                 roadmap_attr_choices = dict(opt_parsed.get("attribute_choices") or {})
-                roadmap_char_lvl = int(ev_opt.character_level or tier.character_level)
+                roadmap_char_lvl = anchor_char_lvl
                 target_endgame_pts = min(117, max(95, int(tier.character_level or 95) + 22))
                 cur_asc_cost_rm = _asc_point_cost(gd, roadmap_asc_nodes)
                 projected_endgame = False
@@ -5753,8 +5771,8 @@ def optimize_pob_xml(
                     and not (cancel_fn and cancel_fn())
                 ):
                     try:
-                        _emit(f"Projecting zero-respec Lv {roadmap_char_lvl} → Lv 95 roadmap tree ({target_endgame_pts} pts)…")
-                        # Load opt_xml in worker so node-power evaluates against the optimized character
+                        _emit(f"Extending optimized Lv {roadmap_char_lvl} tree onward to Lv 95 ({target_endgame_pts} pts)…")
+                        # Load opt_xml in worker so tree extension evaluates against the optimized character
                         w.evaluate_xml(opt_xml)
                         proj_sol = optimize_passive_tree(
                             worker=w,
@@ -5771,6 +5789,7 @@ def optimize_pob_xml(
                             iterations=12,
                             seed_nodes=list(roadmap_main_nodes) if roadmap_main_nodes else None,
                             seed_asc_nodes=None,
+                            locked_asc_nodes=list(roadmap_asc_nodes) if cur_asc_cost_rm > 0 else None,
                             seed_attr_choices=dict(roadmap_attr_choices) if roadmap_attr_choices else None,
                             preserve_seed_start=False,
                             extra_protected_nodes=list(roadmap_main_nodes),
@@ -5913,7 +5932,17 @@ def optimize_pob_xml(
                     playstyle=eff_ps,
                 )
                 rebuilt_stgs = _build_leveling_roadmap(
-                    gd, opt_cls, opt_asc, main_gem, opt_entry, eff_budget, opt_final_skills, econ=econ,
+                    gd,
+                    opt_cls,
+                    opt_asc,
+                    main_gem,
+                    opt_entry,
+                    eff_budget,
+                    opt_final_skills,
+                    econ=econ,
+                    anchor_main_nodes=anchor_main_nodes if projected_endgame else None,
+                    anchor_asc_nodes=anchor_asc_nodes if projected_endgame else None,
+                    anchor_level=anchor_char_lvl if projected_endgame else None,
                 )
                 for stg_r in rebuilt_stgs:
                     st_asc_ids = [

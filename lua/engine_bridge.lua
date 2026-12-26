@@ -2145,6 +2145,7 @@ function ENGINE_EXTRACT_DATA(cacheDir)
 				isMultipleChoiceOption = node.isMultipleChoiceOption == true,
 				isMultipleChoiceVariant = node.isMultipleChoiceVariant == true,
 				isFreeAllocate = node.isFreeAllocate == true,
+				isQuestReward = node.isQuestReward == true,
 				isSwitchable = node.isSwitchable == true,
 				containJewelSocket = node.containJewelSocket == true,
 				stats = stats,
@@ -5566,11 +5567,37 @@ local function allocateQuestPassives()
 	spec:BuildAllDependsAndPaths()
 end
 
+-- Sync currently allocated PoE2 1.0+ quest-reward passives (and their VariantOverride choices)
+-- from the loaded tree so subsequent ENGINE_EVAL_TREE_FAST trials preserve them instead of
+-- wiping +Spirit / +Res / +Life / Tattoo campaign rewards off the build.
+local function syncQuestPassivesFromTree()
+	local spec = build and build.spec
+	if not spec or not spec.tree or not spec.allocNodes then return false end
+	local chosen = {}
+	local found = false
+	for _, id in pairs(questNodesOf(spec.tree)) do
+		if spec.allocNodes[id] then
+			found = true
+			local ov = spec.hashOverrides and spec.hashOverrides[id]
+			if type(ov) == "table" and tonumber(ov.variantEffectId or ov.effectId) then
+				chosen[id] = tonumber(ov.variantEffectId or ov.effectId)
+			elseif tonumber(ov) then
+				chosen[id] = tonumber(ov)
+			else
+				chosen[id] = true
+			end
+		end
+	end
+	if found then
+		_questPassives = chosen
+		_questRefused = {}
+	end
+	return found
+end
+
 -- A file from before the change carries no such passive. Until now it had the rewards unless it switched them off.
 local function allocateQuestPassivesOfOldFile()
-	for _, id in pairs(questNodesOf(build.spec.tree)) do
-		if build.spec.allocNodes[id] then return false end
-	end
+	if syncQuestPassivesFromTree() then return false end
 	if takeQuestPassives(build.configTab.input) or next(_questPassives) then
 		allocateQuestPassives()
 		return true

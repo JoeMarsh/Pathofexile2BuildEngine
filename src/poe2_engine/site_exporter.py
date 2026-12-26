@@ -531,6 +531,11 @@ def build_tree_topology(
             if cnode.get("isMultipleChoiceOption") or cnode.get("isFreeAllocate") or cnode.get("isAscendancyStart"):
                 entry["free"] = 1
             asc_pts.setdefault(asc_name, []).append((x, y, int(nid_str)))
+        elif cnode.get("isQuestReward") or rnode.get("isQuestReward") or (
+            cnode.get("isFreeAllocate") and not (cnode.get("linked") or ())
+        ):
+            entry["free"] = 1
+            entry["quest"] = 1
         else:
             main_xs.append(x)
             main_ys.append(y)
@@ -1778,6 +1783,9 @@ def _build_leveling_roadmap(
     endgame_gear_slots: list[dict[str, Any]] | None = None,
     checkpoints: tuple[Any, ...] | list[Any] = UNIFIED_LIFECYCLE_CHECKPOINTS,
     econ: EconomySnapshot | None = None,
+    anchor_main_nodes: list[int] | None = None,
+    anchor_asc_nodes: list[int] | None = None,
+    anchor_level: int | None = None,
 ) -> list[dict[str, Any]]:
     """Construct a deterministic 0-respec 7-stage Act 1 -> Starter/SSF -> Mid-Game -> Endgame BiS roadmap."""
     tier_cfg = _resolve_tier_with_level(
@@ -1882,6 +1890,7 @@ def _build_leveling_roadmap(
                 skill_minion_id=entry_sm_id,
                 skill_minion_name=entry_sm_name,
             )
+            use_anchor = bool(anchor_main_nodes and anchor_level is not None)
             if asc_graph is not None and asc_start is not None and cp.ascendancy_points > 0:
                 # If the build's main skill is granted by an Ascendancy notable, route the first Ascendancy points
                 # directly to that notable so it unlocks as early as legally possible!
@@ -1897,7 +1906,44 @@ def _build_leveling_roadmap(
                                 seed_asc = p_req
                         except nx.NetworkXNoPath:
                             seed_asc = []
-                bfs_asc = _bfs_connected_prefix(asc_graph, asc_start, list(entry.ascendancy_nodes), cp.ascendancy_points)
+                if use_anchor and anchor_asc_nodes:
+                    anc_asc_cost = sum(
+                        1 for x in anchor_asc_nodes
+                        if not gd.nodes.get(x, {}).get("isMultipleChoiceOption")
+                        and not gd.nodes.get(x, {}).get("isAscendancyStart")
+                        and not gd.nodes.get(x, {}).get("isFreeAllocate")
+                    )
+                    if cp.level <= int(anchor_level):
+                        bfs_asc = _bfs_connected_prefix(asc_graph, asc_start, list(anchor_asc_nodes), cp.ascendancy_points)
+                    else:
+                        # Keep 100% of current-level ascendancy nodes and expand outward up to max(cp, current)
+                        base_asc = _bfs_connected_prefix(asc_graph, asc_start, list(anchor_asc_nodes), max(cp.ascendancy_points, anc_asc_cost))
+                        eff_asc_cap = max(cp.ascendancy_points, anc_asc_cost)
+                        full_asc = _bfs_connected_prefix(asc_graph, asc_start, list(entry.ascendancy_nodes), max(8, eff_asc_cap))
+                        bfs_asc = list(base_asc)
+                        used_a = sum(
+                            1 for x in bfs_asc
+                            if not gd.nodes.get(x, {}).get("isMultipleChoiceOption")
+                            and not gd.nodes.get(x, {}).get("isAscendancyStart")
+                            and not gd.nodes.get(x, {}).get("isFreeAllocate")
+                        )
+                        for n_a in full_asc:
+                            if n_a in bfs_asc:
+                                continue
+                            is_free_a = bool(
+                                gd.nodes.get(n_a, {}).get("isMultipleChoiceOption")
+                                or gd.nodes.get(n_a, {}).get("isFreeAllocate")
+                            )
+                            if is_free_a:
+                                linked_a = {int(x) for x in (gd.nodes.get(n_a, {}).get("linked") or ())}
+                                if linked_a & set(bfs_asc):
+                                    bfs_asc.append(n_a)
+                                continue
+                            if used_a + 1 <= eff_asc_cap:
+                                bfs_asc.append(n_a)
+                                used_a += 1
+                else:
+                    bfs_asc = _bfs_connected_prefix(asc_graph, asc_start, list(entry.ascendancy_nodes), cp.ascendancy_points)
                 if seed_asc:
                     merged_asc = list(seed_asc)
                     used_pts = sum(1 for x in merged_asc if not gd.nodes.get(x, {}).get("isMultipleChoiceOption"))
@@ -1919,12 +1965,40 @@ def _build_leveling_roadmap(
             else:
                 asc_nodes = []
             stage_main_graph = gd.main_graph_for(entry.ascendancy_name, asc_nodes)
-            cand_main_pool = (
-                [n for n in clean_target_m if n != 56349]
-                if cp.level <= 65
-                else list(clean_target_m)
-            )
-            main_nodes = _bfs_connected_prefix(stage_main_graph, cls.start_node_id, cand_main_pool, cp.passive_points)
+            if use_anchor:
+                anc_pool = [n for n in anchor_main_nodes if n != 56349] if cp.level <= 65 else list(anchor_main_nodes)
+                if cp.level <= int(anchor_level):
+                    main_nodes = _bfs_connected_prefix(stage_main_graph, cls.start_node_id, anc_pool, cp.passive_points)
+                else:
+                    # Keep 100% of current-level main nodes, then expand outward via BFS into projected Lv 95 nodes!
+                    base_main = _bfs_connected_prefix(stage_main_graph, cls.start_node_id, anc_pool, len(anc_pool))
+                    eff_pts_cap = max(cp.passive_points, len(base_main))
+                    cand_main_pool = (
+                        [n for n in clean_target_m if n != 56349]
+                        if cp.level <= 65
+                        else list(clean_target_m)
+                    )
+                    allowed_ext = {cls.start_node_id} | {n for n in base_main if n in stage_main_graph} | {n for n in cand_main_pool if n in stage_main_graph}
+                    sub_ext = stage_main_graph.subgraph(allowed_ext)
+                    main_nodes = list(base_main)
+                    vis_ext = {cls.start_node_id} | set(main_nodes)
+                    q_ext = [cls.start_node_id, *main_nodes]
+                    while q_ext and len(main_nodes) < eff_pts_cap:
+                        u_e = q_ext.pop(0)
+                        if u_e not in sub_ext:
+                            continue
+                        for v_e in sub_ext.neighbors(u_e):
+                            if v_e not in vis_ext and len(main_nodes) < eff_pts_cap:
+                                vis_ext.add(v_e)
+                                main_nodes.append(v_e)
+                                q_ext.append(v_e)
+            else:
+                cand_main_pool = (
+                    [n for n in clean_target_m if n != 56349]
+                    if cp.level <= 65
+                    else list(clean_target_m)
+                )
+                main_nodes = _bfs_connected_prefix(stage_main_graph, cls.start_node_id, cand_main_pool, cp.passive_points)
             ws1_nodes = []
             ws2_nodes = []
             if gd.is_skill_unlocked(

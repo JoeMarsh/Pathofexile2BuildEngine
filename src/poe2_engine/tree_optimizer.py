@@ -957,6 +957,7 @@ def optimize_ascendancy_nodes_live(
     giants_blood_shield: bool = False,
     dual_wield: bool = False,
     weapon_type: str = "",
+    locked_asc_nodes: list[int] | None = None,
 ) -> tuple[list[int], EvaluationResult, BuildScore, float]:
     """Live PoB2-evaluated greedy ascendancy branch selection.
 
@@ -1409,9 +1410,30 @@ def optimize_ascendancy_nodes_live(
                 allocated.add(nid)
                 chosen.append(nid)
 
+    locked_asc_set: set[int] = set()
+    if locked_asc_nodes:
+        # Preserve already-allocated ascendancy nodes (e.g. extending a Lv 56 character's 4 asc pts -> 8)
+        # via BFS from ascendancy start so input order never drops connected nodes.
+        allowed_lock = {root} | {int(n) for n in locked_asc_nodes if int(n) in g}
+        sub_lock = g.subgraph(allowed_lock)
+        if root in sub_lock:
+            q_lock = [root]
+            seen_lock = {root}
+            lock_ordered: list[int] = []
+            while q_lock:
+                u_l = q_lock.pop(0)
+                for v_l in sub_lock.neighbors(u_l):
+                    if v_l not in seen_lock:
+                        seen_lock.add(v_l)
+                        lock_ordered.append(v_l)
+                        q_lock.append(v_l)
+            if _asc_point_cost(game_data, lock_ordered) <= max_points:
+                _add(lock_ordered)
+                locked_asc_set = set(lock_ordered)
+
     if required_node_id is not None and required_node_id in g and nx.has_path(g, root, required_node_id):
         req_path = [n for n in nx.shortest_path(g, root, required_node_id) if n != root]
-        if _asc_point_cost(game_data, req_path) <= max_points:
+        if _asc_point_cost(game_data, chosen + [n for n in req_path if n not in allocated]) <= max_points:
             _add(req_path)
 
     for _step in range(max_points + 4):
@@ -1742,9 +1764,12 @@ def optimize_ascendancy_nodes_live(
         bonus_diff += _static_set_adj(chosen) - _static_set_adj(best_asc)
         chosen_notables = _asc_notable_count(chosen)
         init_notables = _asc_notable_count(best_asc)
-        # Prefer full ascendancy allocation & higher notable count (never let a 3-notable + 2-stub init_asc beat 4 notables!)
+        init_missing_locked = bool(locked_asc_set and not locked_asc_set.issubset(set(best_asc)))
+        # Prefer full ascendancy allocation & higher notable count (never let a 3-notable + 2-stub init_asc beat 4 notables!),
+        # and always honor locked_asc_nodes when extending an existing character's ascendancy!
         if (
-            (chosen_pts > init_pts and (obj_f + bonus_diff) >= best_obj - 6.0)
+            (init_missing_locked and locked_asc_set.issubset(set(chosen)))
+            or (chosen_pts > init_pts and (obj_f + bonus_diff) >= best_obj - 6.0)
             or (chosen_pts >= init_pts and chosen_notables > init_notables and (obj_f + bonus_diff) >= best_obj - 6.0)
             or (chosen_pts >= init_pts and (obj_f + bonus_diff) >= best_obj - 0.05)
             or (obj_f + bonus_diff) > best_obj
@@ -2395,14 +2420,20 @@ def build_initial_connected_tree(
     allocated: set[int] = {root}
     ordered: list[int] = []
 
-    # Optionally seed from a previous leveling checkpoint tree (minimizes respecs!)
+    # Optionally seed from a previous leveling checkpoint tree (minimizes respecs!).
+    # Use BFS from root over `seed_nodes` so numerical XML node order never drops connected branches!
     if seed_nodes:
-        for nid in seed_nodes:
-            if nid in g and nid != root and nid not in allocated and len(ordered) < max_passives:
-                # Ensure connectivity to currently allocated set
-                if any(nb in allocated for nb in g.neighbors(nid)):
-                    allocated.add(nid)
-                    ordered.append(nid)
+        seed_allowed = {root} | {int(n) for n in seed_nodes if int(n) in g}
+        sub_seed = g.subgraph(seed_allowed)
+        if root in sub_seed:
+            q_seed = [root]
+            while q_seed and len(ordered) < max_passives:
+                u_s = q_seed.pop(0)
+                for v_s in sub_seed.neighbors(u_s):
+                    if v_s not in allocated and len(ordered) < max_passives:
+                        allocated.add(v_s)
+                        ordered.append(v_s)
+                        q_seed.append(v_s)
 
     # Greedily add highest-value connected notables using multi-source BFS
     while len(ordered) < max_passives and top_targets:
@@ -2645,6 +2676,7 @@ def optimize_passive_tree(
     step_cb: Any | None = None,
     cancel_fn: Any | None = None,
     seed_asc_nodes: list[int] | None = None,
+    locked_asc_nodes: list[int] | None = None,
     seed_attr_choices: dict[str, int] | None = None,
     preserve_seed_start: bool = False,
     extra_protected_nodes: list[int] | set[int] | None = None,
@@ -2925,6 +2957,7 @@ def optimize_passive_tree(
             giants_blood_shield=giants_blood_shield,
             dual_wield=dual_wield,
             weapon_type=weapon_type,
+            locked_asc_nodes=locked_asc_nodes,
         )
         best_attr, best_eval, best_score, best_obj = optimize_variant_choices_live(
             game_data=game_data,
