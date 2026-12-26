@@ -433,6 +433,13 @@ def _bfs_distances(
     return dists
 
 
+class _TopoOnlyGameData:
+    nodes: dict[int, dict[str, Any]] = {}
+
+
+_TOPO_ONLY_GD = _TopoOnlyGameData()
+
+
 def solve_mwcs_steiner(
     g: nx.Graph,
     root: int,
@@ -441,14 +448,39 @@ def solve_mwcs_steiner(
     protected_nodes: set[int] | None = None,
     max_hop: int = 14,
     two_opt_rounds: int = 16,
+    game_data: Any | None = None,
 ) -> tuple[list[int], float, float]:
     """Solve Budgeted Rooted MWCS via Multi-Source Steiner Fill + Subtree 2-Opt Swap.
 
     Returns `(ordered_main_nodes_excluding_root, total_weight, solve_seconds)`.
     """
     t0 = time.perf_counter()
+    if max_passives <= 0 or root not in g or g.number_of_nodes() == 0:
+        return [], 0.0, time.perf_counter() - t0
+    try:
+        from poe2_engine import native_accel
+
+        if native_accel.is_available():
+            gd_ref = game_data if game_data is not None else _TOPO_ONLY_GD
+            if g.number_of_nodes() < 64:
+                csr = native_accel.RustCsrGraph.from_nx_graph(gd_ref, g)
+            else:
+                csr = native_accel.get_csr_graph(gd_ref, g)
+            if csr is not None:
+                prot_ids = [int(n) for n in (protected_nodes or ()) if n in g and int(n) >= 0]
+                ordered, cur_val = csr.solve_mwcs_steiner(
+                    int(root),
+                    int(max_passives),
+                    {int(k): float(v) for k, v in node_weights.items() if k in g and int(k) >= 0},
+                    protected_ids=prot_ids,
+                    max_hop=int(max_hop),
+                    two_opt_rounds=int(two_opt_rounds),
+                )
+                return ordered[:max_passives], cur_val, time.perf_counter() - t0
+    except Exception:
+        pass
     adj, idx_to_id, id_to_idx, adj_i = _adj_indexed(g)
-    if root not in adj or max_passives <= 0:
+    if root not in adj:
         return [], 0.0, time.perf_counter() - t0
     prot = {n for n in (protected_nodes or set()) if n in adj} | {root}
 

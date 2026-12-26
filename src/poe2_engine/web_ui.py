@@ -1683,6 +1683,9 @@ def launch_web_ui(
     """Start Uvicorn locally and optionally open the default web browser."""
     import uvicorn
 
+    from poe2_engine.cli import _maybe_emit_portable_accel_notice
+
+    _maybe_emit_portable_accel_notice()
     url = f"http://{host}:{port}"
     if open_browser:
         def _open() -> None:

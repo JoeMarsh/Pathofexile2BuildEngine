@@ -1,0 +1,15 @@
+[package]
+name = "poe2_search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+std = []
+
+[dependencies]
+poe2_graph = { path = "../poe2_graph" }
+poe2_sim = { path = "../poe2_sim" }
+poe2_moddb = { path = "../poe2_moddb" }
+poe2_calcs = { path = "../poe2_calcs" }

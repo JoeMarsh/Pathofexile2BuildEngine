@@ -388,6 +388,21 @@ def repair_tree(worker, gd, spec, *, max_passives=None, blocked=()):
     return TreeRepair(None, changes, "attribute_recheck_failed")
 
 
+def _get_csr(gd, graph):
+    try:
+        from . import native_accel
+
+        if not native_accel.is_available():
+            return None
+        # Small graphs (e.g. unit-test fixtures) may be mutated in place without changing
+        # node/edge counts; build fresh CSR to avoid stale flag caches.
+        if graph.number_of_nodes() < 64:
+            return native_accel.RustCsrGraph.from_nx_graph(gd, graph)
+        return native_accel.get_csr_graph(gd, graph)
+    except Exception:
+        return None
+
+
 def exchange_path(gd, spec, target, *, locked=(), max_passives=None, max_hops=None, value=None):
     """Exchange shared leaves for a connected path. Never sacrifice a socket, set branch or anchor."""
     graph, root = _graph(gd, spec)
@@ -402,7 +417,48 @@ def exchange_path(gd, spec, target, *, locked=(), max_passives=None, max_hops=No
     core = (used - bound) | {root}
     if root in bound or root not in adj:
         return None
+    largest = max((sum(bindings[n] == i for n in bound) for i in SETS), default=0) if bound else 0
+    budget = _budget(gd, spec, max_passives)
+    csr = _get_csr(gd, graph)
+    if csr is not None and budget >= 0 and int(root) >= 0 and int(target) >= 0:
+        try:
+            locked_ids = [int(n) for n in locked if int(n) in adj and int(n) >= 0]
+            node_values = None
+            if value is not None:
+                locked_set = set(locked_ids)
+                node_values = {
+                    n: float(value(n))
+                    for n in core
+                    if n != root and n not in locked_set
+                    and not (
+                        nodes_meta[n].get("isKeystone")
+                        or nodes_meta[n].get("isJewelSocket")
+                        or nodes_meta[n].get("isAttribute")
+                        or nodes_meta[n].get("containJewelSocket")
+                    )
+                }
+            ans = csr.exchange_path(
+                sorted(used), sorted(bound), int(root), int(target),
+                locked_ids, int(budget), int(largest), max_hops, node_values,
+            )
+            if ans is None:
+                return None
+            add, removed_sorted = ans
+            remove = set(removed_sorted)
+            result = _copy_spec_without_nodes(spec)
+            result["nodes"] = [n for n in spec["nodes"] if int(n) not in remove] + add
+            attrs = result.setdefault("attributeChoices", {})
+            for n in remove:
+                attrs.pop(str(n), None)
+                attrs.pop(n, None)
+            for n in add:
+                if nodes_meta[n].get("isAttribute"):
+                    attrs[str(n)] = 1
+            return result, add, removed_sorted
+        except Exception:
+            pass
 
+    # Pure-Python Wave-2 fallback (Pyodide / WASM or when Rust accelerator is disabled):
     # Bit-exact equivalent of nx.multi_source_dijkstra(safe, sorted(core), target=target, cutoff=max_hops):
     # Reverse BFS from single `target` stops at the minimum hop distance `d` to `core`,
     # then forward DAG tie-breaking from `sorted(core_hits)` preserves the exact NetworkX path.
@@ -475,8 +531,7 @@ def exchange_path(gd, spec, target, *, locked=(), max_passives=None, max_hops=No
             path.reverse()
 
     add = path[1:]
-    largest = max((sum(bindings[n] == i for n in bound) for i in SETS), default=0) if bound else 0
-    trim = len(add) + len(core) - 1 + largest - _budget(gd, spec, max_passives)
+    trim = len(add) + len(core) - 1 + largest - budget
     remove: set[int] = set()
     if trim > 0:
         keep = set(path) | {root} | set(map(int, locked))
@@ -656,6 +711,42 @@ def exchange_main_set_path(gd, spec, target, *, locked=(), max_passives=None, ma
         return None
     if max_hops is not None and max_hops <= 0:
         return None
+    csr = _get_csr(gd, graph)
+    if csr is not None and int(root) >= 0 and int(target) >= 0:
+        try:
+            _, converted = ascendancy_point_bonuses(gd, allocated, spec.get("attributeChoices"))
+            budget = _budget(gd, spec, max_passives)
+            ws_cap = gd.constants.get("maxWeaponSetPoints", 24) + converted
+            if budget >= 0 and ws_cap >= 0:
+                locked_set = {int(n) for n in locked if int(n) in adj and int(n) >= 0}
+                for n in allocated - adj.keys():
+                    constraint = nodes_meta.get(n, {}).get("unlockConstraint")
+                    if isinstance(constraint, dict):
+                        locked_set.update(int(d) for d in constraint.get("nodes", ()) if int(d) in adj and int(d) >= 0)
+                ans = csr.exchange_main_set_path(
+                    sorted(allocated & adj.keys()),
+                    {k: v for k, v in bindings.items() if k in adj and k >= 0},
+                    int(root), int(target),
+                    sorted(locked_set),
+                    int(budget), int(ws_cap), max_hops,
+                )
+                if ans is None:
+                    return None
+                add, removed_sorted = ans
+                remove = set(removed_sorted)
+                result = _copy_spec_without_nodes(spec)
+                result["nodes"] = [n for n in spec["nodes"] if int(n) not in remove] + add
+                attrs = result.get("attributeChoices", {})
+                for n in remove:
+                    for table in (result["weaponSets"], attrs):
+                        table.pop(str(n), None)
+                        table.pop(n, None)
+                result["weaponSets"].update({str(n): 1 for n in add})
+                if tree_issues(gd, result, max_passives=max_passives):
+                    return None
+                return result, add, removed_sorted
+        except Exception:
+            pass
     rdist: dict[int, int] = {target: 0}
     frontier = [target]
     branch_hits: list[int] = []

@@ -1,0 +1,9 @@
+[package]
+name = "poe2_moddb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+std = []

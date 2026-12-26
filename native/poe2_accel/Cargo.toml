@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/poe2_graph",
+    "crates/poe2_sim",
+    "crates/poe2_moddb",
+    "crates/poe2_calcs",
+    "crates/poe2_search",
+    "crates/poe2_accel_ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.78"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "unwind"

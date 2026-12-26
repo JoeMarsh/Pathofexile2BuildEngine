@@ -1,0 +1,15 @@
+[package]
+name = "poe2_accel_ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "poe2_accel"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+poe2_graph = { path = "../poe2_graph" }
+poe2_sim = { path = "../poe2_sim" }
+poe2_moddb = { path = "../poe2_moddb" }
+poe2_search = { path = "../poe2_search" }

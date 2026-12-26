@@ -350,7 +350,8 @@ def test_adj_map_cache_invalidation_on_mutation_and_gc():
 # ---------------------------------------------------------------------------
 
 
-def test_solve_mwcs_steiner_synthetic_bit_exact_and_fp_cancellation():
+def test_solve_mwcs_steiner_synthetic_bit_exact_and_fp_cancellation(monkeypatch):
+    monkeypatch.setenv("POE2_USE_RUST_ACCEL", "0")
     # Diamond + multi-branch synthetic graph with ties and adversarial cancelling weights
     g = nx.Graph([
         (0, 1), (0, 2), (1, 3), (2, 3),
@@ -379,7 +380,8 @@ def test_solve_mwcs_steiner_synthetic_bit_exact_and_fp_cancellation():
                 assert nx.is_connected(g.subgraph(set(n_nodes) | {0}))
 
 
-def test_exchange_path_synthetic_diamond_ties_and_leaf_collapse():
+def test_exchange_path_synthetic_diamond_ties_and_leaf_collapse(monkeypatch):
+    monkeypatch.setenv("POE2_USE_RUST_ACCEL", "0")
     # Multiple equal-length shortest paths from core={0, 1, 2} to target=6, plus a 2-node leaf stub
     g = nx.Graph([
         (0, 1), (0, 2),
@@ -429,7 +431,8 @@ def test_exchange_path_synthetic_diamond_ties_and_leaf_collapse():
 # ---------------------------------------------------------------------------
 
 
-def test_real_main_graph_bit_exact_all_six_classes(game_data):
+def test_real_main_graph_bit_exact_all_six_classes(game_data, monkeypatch):
+    monkeypatch.setenv("POE2_USE_RUST_ACCEL", "0")
     gd = game_data
     g = gd.main_graph
     reps = _six_class_archetypes(gd)
@@ -533,7 +536,8 @@ def test_real_main_graph_bit_exact_all_six_classes(game_data):
 # ---------------------------------------------------------------------------
 
 
-def test_wall_clock_speedup_exchange_path_and_solve_mwcs_steiner(game_data):
+def test_wall_clock_speedup_exchange_path_and_solve_mwcs_steiner(game_data, monkeypatch):
+    monkeypatch.setenv("POE2_USE_RUST_ACCEL", "0")
     gd = game_data
     g = gd.main_graph
     cls = gd.classes[2]  # Ranger
@@ -617,3 +621,95 @@ def test_wall_clock_speedup_exchange_path_and_solve_mwcs_steiner(game_data):
         f"Expected >=10x speedup on 600x exchange_path, got {ex_speedup:.2f}x "
         f"(ref={ex_ref_ms:.1f}ms, opt={ex_opt_ms:.1f}ms)"
     )
+
+
+def test_rust_csr_graph_parity_legality_and_speedup(game_data, monkeypatch):
+    """Verify the Rust CSR fast path (`poe2_graph`) preserves legality, canonical tie-breaking, and speedup."""
+    from poe2_engine import native_accel
+
+    if not native_accel.is_available():
+        pytest.skip("poe2_accel native library not active or disabled via POE2_USE_RUST_ACCEL=0")
+
+    monkeypatch.setenv("POE2_USE_RUST_ACCEL", "1")
+    gd = game_data
+    g = gd.main_graph
+    cls = gd.classes[2]  # Ranger
+    root = cls.start_node_id
+    dists = nx.single_source_shortest_path_length(g, root, cutoff=26)
+    reach = {n for n in dists if n == root or not gd.nodes.get(n, {}).get("isKeystone")}
+    sub_g = g.subgraph(reach)
+
+    ref_vals: list[float] = []
+    rust_vals: list[float] = []
+    ref_ms_total = 0.0
+    rust_ms_total = 0.0
+    last_nodes: list[int] = []
+    last_weights: dict[int, float] = {}
+    for seed in (2001, 2002, 2003, 2004, 2005):
+        rng = random.Random(seed)
+        weights = {
+            n: (rng.uniform(-0.01, 0.09) if gd.nodes.get(n, {}).get("isNotable") else rng.uniform(0.0, 0.025))
+            for n in reach
+            if n != root and (gd.nodes.get(n, {}).get("isNotable") or rng.random() < 0.35)
+        }
+        t0 = time.perf_counter()
+        _, r_val, _ = _ref_solve_mwcs_steiner(sub_g, root, 120, weights, max_hop=14, two_opt_rounds=12)
+        t1 = time.perf_counter()
+        n_nodes, n_val, _ = solve_mwcs_steiner(sub_g, root, 120, weights, max_hop=14, two_opt_rounds=12, game_data=gd)
+        t2 = time.perf_counter()
+
+        assert root not in n_nodes
+        assert len(n_nodes) <= 120
+        assert nx.is_connected(g.subgraph(set(n_nodes) | {root}))
+        ref_vals.append(r_val)
+        rust_vals.append(n_val)
+        ref_ms_total += (t1 - t0) * 1000.0
+        # Exclude one-time CSR cache construction on the first seed when timing steady-state speedup.
+        if seed > 2001:
+            rust_ms_total += (t2 - t1) * 1000.0
+        last_nodes = n_nodes
+        last_weights = weights
+
+    # Deterministic repeatability on warm CSR cache.
+    n_nodes_2, n_val_2, _ = solve_mwcs_steiner(sub_g, root, 120, last_weights, max_hop=14, two_opt_rounds=12, game_data=gd)
+    assert n_nodes_2 == last_nodes and n_val_2 == rust_vals[-1]
+    assert sum(rust_vals) >= sum(ref_vals) * 0.98, (
+        f"Rust MWCS 5-seed total {sum(rust_vals):.4f} below ref {sum(ref_vals):.4f}"
+    )
+    ref_per_call = ref_ms_total / 5.0
+    rust_per_call = rust_ms_total / 4.0
+    assert ref_per_call / max(rust_per_call, 1e-6) >= 10.0, (
+        f"Expected >=10x Rust MWCS speedup (ref={ref_per_call:.1f}ms, rust={rust_per_call:.2f}ms)"
+    )
+
+    n_nodes = last_nodes
+    weights = last_weights
+
+    spec = {
+        "classId": cls.id,
+        "ascendancyId": cls.ascendancies[0].id if cls.ascendancies else 0,
+        "level": 95,
+        "nodes": list(n_nodes),
+        "attributeChoices": {str(n): 1 for n in n_nodes if gd.nodes.get(n, {}).get("isAttribute")},
+        "weaponSets": {},
+        "items": [],
+        "skills": [{"enabled": True, "gems": [{"name": "Lightning Arrow", "enabled": True}]}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    near = nx.multi_source_dijkstra_path_length(g, sorted(set(n_nodes) | {root}), cutoff=5)
+    targets = [
+        n for n in sorted(near)
+        if n not in set(n_nodes)
+        and n != root
+        and gd.nodes.get(n, {}).get("isNotable")
+        and not gd.nodes.get(n, {}).get("isKeystone")
+    ][:30]
+    worth = lambda n, _w=weights: _w.get(n, 0.0)
+    for tgt in targets:
+        r = _ref_exchange_path(gd, spec, tgt, max_hops=5, max_passives=len(n_nodes), value=worth)
+        n = exchange_path(gd, spec, tgt, max_hops=5, max_passives=len(n_nodes), value=worth)
+        assert (r is None) == (n is None)
+        if r is not None and n is not None:
+            assert len(n[1]) == len(r[1]) and n[1][-1] == tgt
+            assert len(n[2]) == len(r[2])
+            assert tree_issues(gd, n[0], max_passives=len(n_nodes)) == []

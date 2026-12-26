@@ -1155,6 +1155,102 @@ STRIKES_PER_USE = {
 _DLL_FOLDERS: dict[str, Any] = {}  # folders on the DLL search path of this process
 
 
+class TreeFfiOut(ctypes.Structure):
+    """Zero-JSON C struct output matching `PoE2TreeFfiOut` in `lua/engine_bridge.lua`."""
+
+    _fields_ = [
+        ("ok", ctypes.c_int32),
+        ("active_weapon_set", ctypes.c_int32),
+        ("total_dps", ctypes.c_double),
+        ("total_dot", ctypes.c_double),
+        ("combined_dps", ctypes.c_double),
+        ("full_dps", ctypes.c_double),
+        ("total_ehp", ctypes.c_double),
+        ("phys_max_hit", ctypes.c_double),
+        ("fire_max_hit", ctypes.c_double),
+        ("cold_max_hit", ctypes.c_double),
+        ("lightning_max_hit", ctypes.c_double),
+        ("chaos_max_hit", ctypes.c_double),
+        ("life", ctypes.c_double),
+        ("mana", ctypes.c_double),
+        ("es", ctypes.c_double),
+        ("spirit", ctypes.c_double),
+        ("spirit_unreserved", ctypes.c_double),
+        ("armour", ctypes.c_double),
+        ("evasion", ctypes.c_double),
+        ("str_val", ctypes.c_double),
+        ("dex_val", ctypes.c_double),
+        ("int_val", ctypes.c_double),
+        ("req_str", ctypes.c_double),
+        ("req_dex", ctypes.c_double),
+        ("req_int", ctypes.c_double),
+        ("speed", ctypes.c_double),
+        ("crit_chance", ctypes.c_double),
+        ("crit_mult", ctypes.c_double),
+        ("hit_chance", ctypes.c_double),
+        ("mana_regen", ctypes.c_double),
+        ("mana_cost", ctypes.c_double),
+        ("disabled_slots", ctypes.c_int32),
+        ("_pad", ctypes.c_int32),
+    ]
+
+    @classmethod
+    def from_evaluation(cls, ev: "EvaluationResult") -> "TreeFfiOut":
+        st = ev.stats
+        return cls(
+            ok=1 if ev.ok else 0,
+            active_weapon_set=int(ev.active_weapon_set),
+            total_dps=float(st.total_dps),
+            total_dot=float(st.total_dot_dps),
+            combined_dps=float(st.combined_dps),
+            full_dps=float(st.full_dps),
+            total_ehp=float(st.total_ehp),
+            phys_max_hit=float(st.phys_max_hit),
+            fire_max_hit=float(st.fire_max_hit),
+            cold_max_hit=float(st.cold_max_hit),
+            lightning_max_hit=float(st.lightning_max_hit),
+            chaos_max_hit=float(st.chaos_max_hit),
+            life=float(st.life),
+            mana=float(st.mana),
+            es=float(st.energy_shield),
+            spirit=float(st.spirit),
+            spirit_unreserved=float(st.spirit_unreserved),
+            armour=float(st.armour),
+            evasion=float(st.evasion),
+            str_val=float(st.str_val),
+            dex_val=float(st.dex_val),
+            int_val=float(st.int_val),
+            req_str=float(st.req_str),
+            req_dex=float(st.req_dex),
+            req_int=float(st.req_int),
+            speed=float(st.speed),
+            crit_chance=float(st.crit_chance),
+            crit_mult=float(st.crit_multiplier),
+            hit_chance=float(st.hit_chance),
+            mana_regen=float(st.mana_regen),
+            mana_cost=float(st.mana_cost),
+            disabled_slots=len(st.disabled_item_slots),
+            _pad=0,
+        )
+
+
+class _TreeFfiReq(ctypes.Structure):
+    """Zero-JSON C struct request matching `PoE2TreeFfiReq` in `lua/engine_bridge.lua`."""
+
+    _fields_ = [
+        ("class_id", ctypes.c_int32),
+        ("ascendancy_id", ctypes.c_int32),
+        ("active_weapon_set", ctypes.c_int32),
+        ("node_count", ctypes.c_int32),
+        ("nodes", ctypes.POINTER(ctypes.c_int32)),
+        ("attr_count", ctypes.c_int32),
+        ("ws_count", ctypes.c_int32),
+        ("attr_pairs", ctypes.POINTER(ctypes.c_int32)),
+        ("ws_pairs", ctypes.POINTER(ctypes.c_int32)),
+        ("out", ctypes.POINTER(TreeFfiOut)),
+    ]
+
+
 class PoBWorker:
     """In-process warm Path of Building 2 LuaJIT (or browser WASM) evaluator."""
 
@@ -1170,6 +1266,7 @@ class PoBWorker:
         self._dll: ctypes.CDLL | None = None
         self._L: int | None = None
         self._use_wasm: bool = _WASM_BRIDGE is not None
+        self._ffi_enabled: bool = not self._use_wasm
         self._strikes_open = ""
         self._curse_share = 1.0
         self._has_export_xml_fast: bool | None = None
@@ -1357,6 +1454,107 @@ class PoBWorker:
                 payload["exportName"] = export_name
         raw = self._call_json("ENGINE_EVAL_TREE_FAST", json.dumps(payload))
         return EvaluationResult.from_raw(raw)
+
+    def _call_raw_str(self, fn_name: str, arg: str) -> str:
+        assert self._dll is not None and self._L is not None
+        dll = self._dll
+        L = self._L
+        dll.lua_settop(L, 0)
+        dll.lua_getfield(L, LUA_GLOBALSINDEX, fn_name.encode("utf-8"))
+        encoded = arg.encode("ascii")
+        dll.lua_pushlstring(L, encoded, len(encoded))
+        rc = dll.lua_pcall(L, 1, 1, 0)
+        raw_str = self._pop_string()
+        if rc != 0:
+            raise PoBRuntimeError(f"Lua error in {fn_name}: {raw_str}")
+        return raw_str
+
+    def evaluate_tree_fast_ffi(
+        self,
+        class_id: int | None,
+        ascendancy_id: int | None,
+        nodes: list[int],
+        attribute_choices: dict[str, int] | None = None,
+        weapon_sets: dict[str, int] | None = None,
+        active_weapon_set: int | None = None,
+    ) -> TreeFfiOut:
+        """Evaluate a passive tree swap via zero-JSON LuaJIT C-FFI, falling back to JSON seamlessly."""
+        if (
+            self._ffi_enabled
+            and not self._use_wasm
+            and self._dll is not None
+            and self._L is not None
+        ):
+            try:
+                node_vals = [int(n) for n in nodes]
+                n_nodes = len(node_vals)
+                nodes_buf = (ctypes.c_int32 * n_nodes)(*node_vals) if n_nodes else None
+
+                attr_flat: list[int] = []
+                if attribute_choices:
+                    for k, v in attribute_choices.items():
+                        attr_flat.append(int(k))
+                        attr_flat.append(int(v))
+                n_attr = len(attr_flat) // 2
+                attr_buf = (ctypes.c_int32 * len(attr_flat))(*attr_flat) if n_attr else None
+
+                ws_flat: list[int] = []
+                if weapon_sets:
+                    for k, v in weapon_sets.items():
+                        ws_flat.append(int(k))
+                        ws_flat.append(int(v))
+                n_ws = len(ws_flat) // 2
+                ws_buf = (ctypes.c_int32 * len(ws_flat))(*ws_flat) if n_ws else None
+
+                out = TreeFfiOut()
+                req = _TreeFfiReq(
+                    class_id=-1 if class_id is None else int(class_id),
+                    ascendancy_id=-1 if ascendancy_id is None else int(ascendancy_id),
+                    active_weapon_set=-1 if active_weapon_set is None else int(active_weapon_set),
+                    node_count=n_nodes,
+                    nodes=nodes_buf,
+                    attr_count=n_attr,
+                    ws_count=n_ws,
+                    attr_pairs=attr_buf,
+                    ws_pairs=ws_buf,
+                    out=ctypes.pointer(out),
+                )
+                addr = ctypes.addressof(req)
+                status = self._call_raw_str("ENGINE_EVAL_TREE_FAST_FFI", f"{addr >> 32}:{addr & 0xFFFFFFFF}")
+                if status == "1" and out.ok == 1:
+                    return out
+                if status == "no_ffi":
+                    self._ffi_enabled = False
+            except Exception:
+                pass
+
+        ev = self.evaluate_tree_fast(
+            class_id=0 if class_id is None else class_id,
+            ascendancy_id=0 if ascendancy_id is None else ascendancy_id,
+            nodes=nodes,
+            attribute_choices=attribute_choices,
+            weapon_sets=weapon_sets,
+            active_weapon_set=active_weapon_set,
+        )
+        return TreeFfiOut.from_evaluation(ev)
+
+    def export_moddb_snapshot(
+        self,
+        include_nodes: list[int] | str | None = None,
+        include_candidate_mod_lines: list[str] | None = None,
+        use_calculator_env: bool = False,
+    ) -> dict[str, Any]:
+        """Export a read-only ModDB snapshot for the optional Rust incremental delta engine."""
+        payload: dict[str, Any] = {}
+        if include_nodes is not None:
+            payload["includeNodes"] = (
+                "all" if include_nodes == "all" else [int(n) for n in include_nodes]
+            )
+        if include_candidate_mod_lines is not None:
+            payload["includeCandidateModLines"] = [str(m) for m in include_candidate_mod_lines]
+        if use_calculator_env:
+            payload["useCalculatorEnv"] = True
+        return self._call_json("ENGINE_EXPORT_MODDB_SNAPSHOT", json.dumps(payload))
 
     def evaluate_skills_fast(
         self,
