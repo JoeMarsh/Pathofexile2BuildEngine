@@ -2912,6 +2912,1017 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
     )
 
 
+def _certify_funnel_candidate_tier_c(
+    worker: PoBWorker,
+    game_data: GameData,
+    economy: EconomySnapshot,
+    *,
+    cls: ClassInfo,
+    asc: AscendancyInfo,
+    gem: GemInfo,
+    tier: Any,
+    budget_name: str,
+    eff_max_div: float,
+    playstyle: str,
+    one_button: bool,
+    mode: str,
+    arm_key: str,
+    ep_idx: int,
+    task: dict[str, Any],
+    gear: Any,
+    supports: list[GemInfo],
+    spirit_gems: list[GemInfo],
+    utility_groups: list[dict[str, Any]],
+    combo_pair: Any,
+    main_nodes: list[int],
+    asc_nodes: list[int],
+    attribute_choices: dict[str, int],
+    main_count: int,
+    stat_axis: str = "",
+    locked_uniques_set: set[str] | None = None,
+    base_synth_slot_raws: dict[str, str] | None = None,
+    funnel_telemetry: dict[str, Any] | None = None,
+    blueprint: dict[str, Any] | None = None,
+    enable_weapon_sets: bool = False,
+) -> dict[str, Any]:
+    """Tier-C authoritative live LuaJIT PoB2 certification for ONE winning Stage-2/3 Funnel candidate.
+
+    Runs live PoB2 `verify_build_spec(..., inspect_roundtrip_xml=True)` (`0.00%` XML drift),
+    official `price_encounter` + `run_episode_trials` + `joint_fitness`, and `#8` HC adversarial
+    stress gating on `endgame_hc` winners. Shared cleanly by `_run_loadout` and `batch_trainer.py`.
+    """
+    from .economy import equipped_lineage_cost
+    from .gear import prune_dead_gear_slots
+    from .mark_search import suspend_mark_buffs
+    from .pob_runtime import BuildStats
+    from .rare_affix_optimizer import RARE_ROLLS
+    from .scoring import joint_fitness as selection_fitness
+    from .tree_optimizer import TreeSolution
+
+    t_c0 = time.perf_counter()
+    saved_custom_rare_items: dict[str, str] = {}
+    base_raws = base_synth_slot_raws or {}
+    all_nodes = list(dict.fromkeys([*main_nodes, *asc_nodes]))
+    gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, all_nodes, supports=supports)
+    gear.searched_payoff = None
+
+    earned_cfg = infer_earned_config(
+        HONEST_BOSS_CONFIG,
+        gem,
+        spirit_gems,
+        utility_groups,
+        main_count=main_count,
+        one_button=one_button,
+        combo_pair=combo_pair,
+        supports=supports,
+        gear=gear,
+    )
+    final_spec = _build_spec_dict(
+        cls,
+        asc,
+        tier.character_level,
+        gem,
+        supports,
+        spirit_gems,
+        gear,
+        all_nodes,
+        dict(attribute_choices),
+        tier.gem_level,
+        tier.gem_quality,
+        earned_cfg,
+        weapon_sets=None,
+        active_weapon_set=1,
+        utility_groups=utility_groups,
+        game_data=game_data,
+        main_count=main_count,
+        one_button=one_button,
+    )
+    sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
+    final_spec["includeGroupWitness"] = True
+    ev_fin = worker.evaluate_spec(final_spec)
+
+    if ev_fin.ok:
+        pruned_fin_items = prune_dead_gear_slots(
+            gear.items,
+            allocated_node_ids=all_nodes,
+            blood_magic=bool(getattr(ev_fin.stats, "blood_magic", False)),
+            chaos_immune=bool(getattr(ev_fin.stats, "chaos_immune", False)),
+            defense_profile=gear.defense_profile,
+        )
+        if len(pruned_fin_items) != len(gear.items):
+            gear.items = pruned_fin_items
+            final_spec["items"] = pruned_fin_items
+            ev_p = worker.evaluate_spec(final_spec)
+            if ev_p.ok:
+                ev_fin = ev_p
+
+        if "totem" in gem.tags:
+            tot_lim = resolve_totem_limit(
+                game_data, gem, ev_fin.stats, all_nodes, spirit_gems, utility_groups, items=gear.items
+            )
+            if tot_lim != main_count:
+                main_count = tot_lim
+                set_main_skill_count(final_spec, main_count, game_data=game_data)
+                ev_t = worker.evaluate_spec(final_spec)
+                if ev_t.ok:
+                    ev_fin = ev_t
+        elif "minion" in gem.tags and gem.spirit_cost > 0:
+            probe_m = copy.deepcopy(final_spec)
+            set_main_skill_count(probe_m, 1, game_data=game_data)
+            new_mc = _solve_exact_minion_count(worker, probe_m)
+            if new_mc != main_count:
+                main_count = new_mc
+                set_main_skill_count(final_spec, main_count, game_data=game_data)
+                ev_m = worker.evaluate_spec(final_spec)
+                if ev_m.ok:
+                    ev_fin = ev_m
+
+        # Only run attribute / off-attr gem repair if a requirement deficit exists
+        st_f = ev_fin.stats
+        if (
+            st_f.req_str > st_f.str_val + 1e-4
+            or st_f.req_dex > st_f.dex_val + 1e-4
+            or st_f.req_int > st_f.int_val + 1e-4
+        ):
+            rep_attr, rep_ev = repair_attribute_choices(
+                worker,
+                game_data,
+                cls,
+                asc,
+                gem,
+                list(main_nodes),
+                list(asc_nodes),
+                current_choices=attribute_choices,
+                eval_result=ev_fin,
+                stat_axis=stat_axis,
+            )
+            if rep_ev.ok:
+                attribute_choices = rep_attr
+                final_spec["attributeChoices"] = rep_attr
+                ev_fin = rep_ev
+            st_f = ev_fin.stats
+            if (
+                st_f.req_str > st_f.str_val + 1e-4
+                or st_f.req_dex > st_f.dex_val + 1e-4
+                or st_f.req_int > st_f.int_val + 1e-4
+            ):
+                final_spec, ev_fin, attr_mod_slots = repair_rare_item_attributes(
+                    worker,
+                    game_data,
+                    final_spec,
+                    ev_fin,
+                    rare_tier=tier.rare_tier,
+                    target_ele_res=tier.target_min_ele_res,
+                    locked_uniques=locked_uniques_set,
+                )
+                if attr_mod_slots:
+                    gear.items = list(final_spec.get("items") or gear.items)
+                    saved_custom_rare_items.update(attr_mod_slots)
+            final_spec, ev_fin, dropped_gem_names = fit_off_attribute_gem_levels(
+                worker, game_data, final_spec, ev_fin
+            )
+            if dropped_gem_names:
+                spirit_gems = [sg for sg in spirit_gems if sg.name.lower() not in dropped_gem_names]
+                utility_groups = [
+                    grp
+                    for grp in utility_groups
+                    if not grp.get("gems") or str(grp["gems"][0].get("name", "")).lower() not in dropped_gem_names
+                ]
+
+        # Trim Spirit reservations if unreserved Spirit dipped negative
+        while ev_fin.ok and ev_fin.stats.spirit_unreserved < -1e-4 and spirit_gems:
+            spirit_gems.pop()
+            final_spec = _build_spec_dict(
+                cls,
+                asc,
+                tier.character_level,
+                gem,
+                supports,
+                spirit_gems,
+                gear,
+                all_nodes,
+                dict(attribute_choices),
+                tier.gem_level,
+                tier.gem_quality,
+                earned_cfg,
+                weapon_sets=None,
+                active_weapon_set=1,
+                utility_groups=utility_groups,
+                game_data=game_data,
+                main_count=main_count,
+                one_button=one_button,
+            )
+            sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
+            final_spec["includeGroupWitness"] = True
+            ev_fin = worker.evaluate_spec(final_spec)
+
+        # Evict any unique that leaves an unfixable requirement/spirit deficit or disabled item slot
+        if ev_fin.ok and gear.equipped_uniques and (
+            ev_fin.stats.req_str > ev_fin.stats.str_val + 1e-4
+            or ev_fin.stats.req_dex > ev_fin.stats.dex_val + 1e-4
+            or ev_fin.stats.req_int > ev_fin.stats.int_val + 1e-4
+            or ev_fin.stats.spirit_unreserved < -1e-4
+            or bool(ev_fin.stats.disabled_item_slots)
+        ):
+            locked_low = {str(x).strip().lower() for x in (locked_uniques_set or ())}
+            evict_list = [u for u in gear.equipped_uniques if str(u.get("name", "")).strip().lower() not in locked_low]
+            for u_bad in evict_list:
+                u_sl = str(u_bad.get("slot", ""))
+                gear.equipped_uniques = [u for u in gear.equipped_uniques if str(u.get("slot", "")) != u_sl]
+                if u_sl in base_raws:
+                    gear.items = _replace_slot_item(gear.items, u_sl, base_raws[u_sl])
+                    saved_custom_rare_items.pop(u_sl, None)
+            final_spec = _build_spec_dict(
+                cls,
+                asc,
+                tier.character_level,
+                gem,
+                supports,
+                spirit_gems,
+                gear,
+                all_nodes,
+                dict(attribute_choices),
+                tier.gem_level,
+                tier.gem_quality,
+                earned_cfg,
+                weapon_sets=None,
+                active_weapon_set=1,
+                utility_groups=utility_groups,
+                game_data=game_data,
+                main_count=main_count,
+                one_button=one_button,
+            )
+            sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
+            final_spec["includeGroupWitness"] = True
+            ev_fin = worker.evaluate_spec(final_spec)
+
+        # Infer witnessed earned config & prune unwitnessed utilities
+        _gw_spec = copy.deepcopy(final_spec)
+        _gw_spec["includeGroupWitness"] = True
+        suspend_mark_buffs(_gw_spec.get("skills") or [])
+        ev_gw = worker.evaluate_spec(_gw_spec)
+        ev_for_infer = ev_gw if ev_gw.ok else ev_fin
+        earned_cfg = infer_earned_config(
+            HONEST_BOSS_CONFIG,
+            gem,
+            spirit_gems,
+            utility_groups,
+            eval_stats=ev_for_infer.stats if ev_for_infer.ok else None,
+            main_count=main_count,
+            one_button=one_button,
+            combo_pair=combo_pair,
+            supports=supports,
+            gear=gear,
+            group_witnesses=ev_for_infer.group_witnesses,
+        )
+        utility_groups = prune_unwitnessed_utility_groups(
+            utility_groups,
+            earned_cfg,
+            damage_shares=ev_fin.stats.damage_shares() if ev_fin.ok else None,
+            game_data=game_data,
+            has_rakiatas_flow=any(s.name.lower() == "rakiata's flow" for s in supports),
+        )
+        final_spec = _build_spec_dict(
+            cls,
+            asc,
+            tier.character_level,
+            gem,
+            supports,
+            spirit_gems,
+            gear,
+            all_nodes,
+            dict(attribute_choices),
+            tier.gem_level,
+            tier.gem_quality,
+            earned_cfg,
+            weapon_sets=None,
+            active_weapon_set=1,
+            utility_groups=utility_groups,
+            game_data=game_data,
+            main_count=main_count,
+            one_button=one_button,
+        )
+        sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
+
+    # Authoritative PoB2 Verification + XML Round-Trip Drift Check (0.00% drift invariant!)
+    insp_evidence: dict[str, Any] = {}
+    ver_rep = verify_build_spec(
+        worker,
+        game_data,
+        final_spec,
+        gem,
+        tier=tier,
+        one_button=one_button,
+        run_partner_ablation=bool(not one_button and combo_pair is not None),
+        inspect_roundtrip_xml=True,
+        inspection_evidence=insp_evidence,
+    )
+    if (
+        not ver_rep.valid
+        and ver_rep.witnessed_config
+        and ver_rep.hard_violations
+        and all(v.startswith("unearned_condition:") for v in ver_rep.hard_violations)
+    ):
+        earned_cfg = dict(ver_rep.witnessed_config)
+        final_spec["config"] = earned_cfg
+        sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
+        insp_evidence.clear()
+        ver_rep = verify_build_spec(
+            worker,
+            game_data,
+            final_spec,
+            gem,
+            tier=tier,
+            one_button=one_button,
+            run_partner_ablation=bool(not one_button and combo_pair is not None),
+            inspect_roundtrip_xml=True,
+            inspection_evidence=insp_evidence,
+        )
+
+    # Optional mismatched curse repair (exact same logic as legacy _run_loadout)
+    if (
+        ver_rep.mismatched_curses
+        and final_spec.get("mainSocketGroup", 1) == 1
+        and (not combo_pair or combo_pair.partner_skill.lower() not in ver_rep.mismatched_curses)
+        and all(v.startswith("mismatched_curse:") for v in ver_rep.hard_violations)
+    ):
+        rejected_c = set(ver_rep.mismatched_curses)
+
+        def _ret_c(group: dict[str, Any]) -> bool:
+            links = group.get("gems") or []
+            return (
+                not links
+                or not group.get("enabled", True)
+                or not links[0].get("enabled", True)
+                or links[0].get("name", "").strip().lower() not in rejected_c
+            )
+
+        prop_c = copy.deepcopy(final_spec)
+        prop_c["skills"][1:] = [g for g in prop_c["skills"][1:] if _ret_c(g)]
+        ev_c_insp: dict[str, Any] = {}
+        cont_c = verify_build_spec(
+            worker,
+            game_data,
+            prop_c,
+            gem,
+            tier=tier,
+            one_button=one_button,
+            run_partner_ablation=bool(combo_pair),
+            inspect_roundtrip_xml=True,
+            inspection_evidence=ev_c_insp,
+        )
+        if cont_c.valid and cont_c.xml_roundtrip_ok:
+            final_spec, ver_rep = prop_c, cont_c
+            insp_evidence = ev_c_insp
+            utility_groups = [g for g in utility_groups or [] if _ret_c(g)]
+
+    # Strict budget cap check (including lineage support costs)
+    if not tier.is_ssf:
+        gear.estimated_divines = round(
+            float(gear.estimated_divines) + equipped_lineage_cost(game_data, final_spec, economy), 6
+        )
+        if eff_max_div <= 0 or gear.estimated_divines > eff_max_div + 1e-8:
+            ver_rep.valid = False
+            ver_rep.hard_violations.append(f"budget_exceeded:{gear.estimated_divines:g}>{eff_max_div:g}")
+
+    earned_cfg = dict(ver_rep.witnessed_config) if ver_rep.witnessed_config else earned_cfg
+    final_spec["config"] = earned_cfg
+    sync_main_skill_stat_set(final_spec, gem, gear.offense_profile, game_data=game_data)
+    eff_combo_mult = ver_rep.freeze_duty_cycle.duty_cycle_mult
+    if ver_rep.detonation_part:
+        final_spec["skills"][0]["gems"][0]["statSet"] = ver_rep.detonation_part
+    has_melee_setup = bool(
+        earned_cfg.get("conditionUsedSkillFromReadyStanceRecently")
+        or earned_cfg.get("conditionEnemySunderedArmour")
+    )
+    final_spec["includeGroupWitness"] = True
+    silence_buffs(final_spec.get("skills", []), ver_rep.suppressed_mark_buffs)
+    select_bell_shockwaves(final_spec.get("skills", [])[1:])
+    ev_fin2 = worker.evaluate_spec(final_spec)
+
+    if playstyle == "hardcore" and spirit_gems and ver_rep.valid and ev_fin2.ok:
+        repair_hc = _repair_hc_reservations(
+            worker,
+            game_data,
+            final_spec,
+            gem,
+            tier,
+            one_button,
+            gear.offense_profile,
+            spirit_gems,
+            [],
+            ev_fin2.stats,
+        )
+        if repair_hc:
+            removed_sp, final_spec, ver_rep = repair_hc
+            spirit_gems = [sg for sg in spirit_gems if sg.name.lower() != removed_sp]
+            earned_cfg = final_spec["config"]
+            eff_combo_mult = ver_rep.freeze_duty_cycle.duty_cycle_mult
+            ev_fin2 = worker.evaluate_spec(final_spec)
+
+    # Compute exact XML round-trip drift % from inspection_evidence
+    max_xml_drift_pct = 0.0
+    if insp_evidence.get("stats") and ev_fin2.ok:
+        x_st = BuildStats.from_dict(insp_evidence["stats"])
+        if ver_rep.raw_pob_dps > 1.0:
+            d_dps = abs(x_st.effective_dps - ver_rep.raw_pob_dps) / max(1.0, abs(ver_rep.raw_pob_dps)) * 100.0
+            max_xml_drift_pct = max(max_xml_drift_pct, d_dps)
+        if ver_rep.total_ehp > 1.0:
+            d_ehp = abs(x_st.total_ehp - ver_rep.total_ehp) / max(1.0, abs(ver_rep.total_ehp)) * 100.0
+            max_xml_drift_pct = max(max_xml_drift_pct, d_ehp)
+
+    # Build TreeSolution & score with official scoring.py + encounter simulator
+    scored_ev, scored_mult = scored_evaluation(ev_fin2, ver_rep, eff_combo_mult)
+    sc_fin = score_evaluation(
+        scored_ev, tier, gem, gear.estimated_divines, combo_rotation_mult=scored_mult, playstyle=playstyle
+    )
+    tree_sol = TreeSolution(
+        main_nodes=list(main_nodes),
+        ascendancy_nodes=list(asc_nodes),
+        attribute_choices=dict(attribute_choices),
+        evaluation=ev_fin2,
+        score=sc_fin,
+    )
+
+    for it_fin in gear.items:
+        sl_fin = str(it_fin.get("slot", ""))
+        raw_fin = str(it_fin.get("raw", ""))
+        if not sl_fin or "Swap" in sl_fin or "Rarity: UNIQUE" in raw_fin:
+            continue
+        if raw_fin and raw_fin != base_raws.get(sl_fin, ""):
+            saved_custom_rare_items[sl_fin] = raw_fin
+
+    encounter = price_encounter(
+        worker,
+        game_data,
+        cls,
+        asc,
+        tier,
+        gem,
+        supports,
+        spirit_gems,
+        gear,
+        tree_sol,
+        earned_cfg,
+        one_button=one_button,
+        enable_weapon_sets=False,
+        combo_pair=combo_pair,
+        pruned_partner_name="",
+        ver_rep=ver_rep,
+        final_spec=final_spec,
+        has_melee_setup=has_melee_setup,
+        eff_combo_mult=eff_combo_mult,
+        playstyle=playstyle,
+        budget_name=budget_name,
+        is_stage1_screen=False,
+    )
+    active_clear_gem = encounter.active_clear_gem
+    if encounter.granted is not None:
+        scored_ev, scored_mult = scored_evaluation(encounter.granted, ver_rep, eff_combo_mult)
+        tree_sol.score = score_evaluation(
+            scored_ev, tier, gem, gear.estimated_divines, combo_rotation_mult=scored_mult, playstyle=playstyle
+        )
+    eff_combo_mult = encounter.eff_combo_mult
+    sim_rep, screen, trials = run_episode_trials(
+        encounter, task, ep_idx=ep_idx, is_stage1_screen=False, valid=bool(ver_rep.valid)
+    )
+    joint_fit = selection_fitness(tree_sol.score.overall, sim_rep.combined_sim_score, valid=ver_rep.valid)
+    cell = _behavior_cell(sim_rep)
+    st = tree_sol.evaluation.stats
+    ks_names = [
+        str(game_data.nodes[nid]["name"])
+        for nid in tree_sol.main_nodes
+        if game_data.nodes.get(nid, {}).get("isKeystone")
+    ]
+    honest_realized_dps = (
+        ver_rep.witnessed_effective_dps if ver_rep.witnessed_effective_dps > 0.0 else st.effective_dps
+    )
+
+    entry = ArchiveEntry(
+        archetype_key=arm_key,
+        behavior_cell=cell,
+        class_id=cls.id,
+        class_name=cls.name,
+        ascendancy_id=asc.id,
+        ascendancy_name=asc.name,
+        main_skill=gem.name,
+        supports=[g.name for g in supports],
+        spirit_gems=[g.name for g in spirit_gems],
+        main_nodes=list(tree_sol.main_nodes),
+        ascendancy_nodes=list(tree_sol.ascendancy_nodes),
+        attribute_choices=dict(tree_sol.attribute_choices),
+        budget_tier=budget_name,
+        estimated_divines=gear.estimated_divines,
+        pob_score=tree_sol.score.overall,
+        sim_combined=sim_rep.combined_sim_score,
+        sim_bosser=sim_rep.bosser_sim_score,
+        sim_mapper=sim_rep.mapper_sim_score,
+        sim_tank=sim_rep.tank_sim_score,
+        effective_dps=honest_realized_dps,
+        total_ehp=st.total_ehp,
+        pinnacle_ttk=sim_rep.pinnacle_boss.avg_ttk_seconds,
+        pinnacle_kill_rate=sim_rep.pinnacle_boss.kill_rate,
+        maps_per_hour=sim_rep.t15_map.maps_per_hour,
+        map_survival_rate=sim_rep.t15_map.survival_rate,
+        fitness=joint_fit,
+        equipped_uniques=list(gear.equipped_uniques),
+        weapon_set1_nodes=[],
+        weapon_set2_nodes=[],
+        mana_uptime=sim_rep.pinnacle_boss.mana_uptime,
+        deflect_chance=st.deflect_chance,
+        keystones=ks_names,
+        anoint_notable=gear.anoint_notable,
+        defense_profile=gear.defense_profile,
+        offense_profile=gear.offense_profile,
+        clear_skill=active_clear_gem.name if active_clear_gem is not None and active_clear_gem != gem else "",
+        combo_partner=combo_pair.partner_skill if combo_pair is not None else "",
+        combo_mechanic=combo_pair.mechanic if combo_pair is not None else "",
+        partner_supports=[],
+        one_button=one_button,
+        button_count=1 if one_button else (2 if combo_pair is not None else max(1, min(3, 1 + len(utility_groups)))),
+        playstyle=playstyle,
+        character_level=tier.character_level,
+        empty_offhand=bool(gear.empty_offhand),
+        giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
+        dual_wield=bool(getattr(gear, "dual_wield", False)),
+        weapon_family=gear.weapon_type if gear.weapon_type == "Staff" else "",
+        stat_axis=stat_axis,
+        custom_rare_items=saved_custom_rare_items,
+        skill_minion_id=str(getattr(gear, "skill_minion_id", "") or ""),
+        skill_minion_name=(
+            game_data.captured_minions_by_id[gear.skill_minion_id].name
+            if getattr(gear, "skill_minion_id", "") in game_data.captured_minions_by_id
+            else ""
+        ),
+        main_count=int(main_count),
+        verified=bool(ver_rep.valid and ver_rep.xml_roundtrip_ok),
+        verification_violations=list(ver_rep.hard_violations),
+        partner_lift_pct=ver_rep.partner_lift_pct,
+        freeze_duty_cycle_mult=round(float(eff_combo_mult), 4),
+        rare_tier=tier.rare_tier,
+        pinnacle_first_attempt_rate=float(sim_rep.pinnacle_boss.first_attempt_rate),
+        pinnacle_deathless_rate=float(sim_rep.pinnacle_boss.deathless_rate),
+        pinnacle_kills_per_hour=float(sim_rep.pinnacle_boss.kills_per_hour),
+        map_xp_efficiency=float(sim_rep.t15_map.xp_efficiency_factor),
+        hc_stress_passed=bool(sim_rep.hc_stress.passed) if sim_rep.hc_stress is not None else False,
+        hc_stress_margin=float(sim_rep.hc_stress.margin_score) if sim_rep.hc_stress is not None else 0.0,
+        fork_source=str(task.get("fork_source") or ""),
+    )
+
+    # #8 Hardcore / Top-Tier SC Finalist Adversarial Stress Gate
+    adv_stress: dict[str, Any] | None = None
+    if entry.verified is True and _should_gate_episode_adversarial_stress(entry, task):
+        from .tune_search import run_finalist_adversarial_stress_gate
+
+        adv_stress = run_finalist_adversarial_stress_gate(encounter, playstyle=entry.playstyle)
+        if adv_stress.get("ran"):
+            trials["adversarial_stress"] = adv_stress
+            if not adv_stress.get("passed", True) and entry.playstyle == "hardcore":
+                entry.hc_stress_passed = False
+
+    tier_c_ms = round((time.perf_counter() - t_c0) * 1000.0, 2)
+    rf_meta = dict(funnel_telemetry or {})
+    rf_meta.update({
+        "tier_c_ms": tier_c_ms,
+        "certified": bool(ver_rep.valid and ver_rep.xml_roundtrip_ok),
+        "skipped_by_gate": False,
+        "xml_roundtrip_ok": bool(ver_rep.xml_roundtrip_ok),
+        "max_xml_drift_pct": round(float(max_xml_drift_pct), 6),
+    })
+    trials["rust_funnel"] = rf_meta
+    entry.trial_account = trials
+    entry.inputs = task.get("run_identity")
+
+    final_spec["rareRolls"] = RARE_ROLLS
+    preserve_verified_loadout(entry, final_spec)
+
+    from .discovery_review import observed_loadout
+
+    observed = observed_loadout(
+        game_data,
+        final_spec,
+        getattr(ev_fin2, "group_witnesses", ()) or (),
+        entry.equipped_uniques,
+        entry.ascendancy_name,
+        "",
+    )
+    observed["conditions"] = {
+        k: v
+        for k, v in (final_spec.get("config") or {}).items()
+        if isinstance(v, (int, float, bool, str)) and v
+    }
+    observed["xml_checked"] = bool(ver_rep.xml_roundtrip_checked)
+    observed["xml_ok"] = bool(ver_rep.xml_roundtrip_ok)
+    bp_tag = f" ⚡{blueprint.get('label', 'Combo')}" if blueprint else ""
+
+    return {
+        "observed_loadout": observed,
+        "partner_screen": [],
+        "partner_swap": [],
+        "_displaced_slots": [],
+        "entry": entry.to_dict(),
+        "sim": sim_rep.to_dict(),
+        "trials": trials,
+        **({"candidate_spec": final_spec} if task.get("capture_candidate") and entry.verified else {}),
+        "label": f"[{mode}/funnel] {cls.name}/{asc.name} — {gem.name}{bp_tag}",
+        "blueprint_id": str(blueprint.get("id") or "") if blueprint else "",
+        "max_xml_drift_pct": round(float(max_xml_drift_pct), 6),
+        "adversarial_stress": adv_stress,
+        "verification": {
+            "valid": bool(ver_rep.valid),
+            "rage": ver_rep.rage_price,
+            "charge_payment": ver_rep.charge_payment,
+            "paid_supports": [],
+            "hard_violations": list(ver_rep.hard_violations),
+            "warnings": list(ver_rep.warnings),
+            "repair_hints": list(ver_rep.repair_hints),
+            "partner_lift_pct": ver_rep.partner_lift_pct,
+            "duty_cycle_mult": float(eff_combo_mult),
+            "pruned_partner": "",
+            "requested_uniques": [],
+            "requested_keystones": [],
+        },
+    }
+
+
+def _run_loadout_stage2_funnel(
+    worker: PoBWorker,
+    game_data: GameData,
+    economy: EconomySnapshot,
+    task: dict[str, Any],
+    *,
+    cls: ClassInfo,
+    asc: AscendancyInfo,
+    gem: GemInfo,
+    tier: Any,
+    budget_name: str,
+    eff_max_div: float,
+    max_passives: int,
+    playstyle: str,
+    one_button: bool,
+    mode: str,
+    arm_key: str,
+    ep_idx: int,
+    seed: int,
+    rng: random.Random,
+    gear: Any,
+    spirit_gems: list[GemInfo],
+    utility_groups: list[dict[str, Any]],
+    combo_pair: Any,
+    main_count: int,
+    earned_cfg: dict[str, Any],
+    seed_nodes: list[int] | None,
+    req_asc_nid: int | None,
+    package_asc: list[int] | None,
+    parent_dict: dict[str, Any] | None,
+    warm_start: dict[str, Any] | None,
+    enable_uniques: bool,
+    stat_axis: str,
+    bp_locked_keystones: list[str],
+    bp_locked_supports: list[str],
+    locked_uniques_set: set[str] | None,
+    base_synth_slot_raws: dict[str, str],
+    blueprint: dict[str, Any] | None,
+    task_backend: str,
+) -> dict[str, Any]:
+    """Stage 2 Zero-Lua 3-Tier Rust/GPU Funnel inside `_run_loadout` (replaces inner LuaJIT loops!)."""
+    from . import native_funnel as _nf
+    from .economy import equipped_lineage_cost
+    from .site_exporter import _reconstruct_spec_and_gear
+
+    pd = _nf.get_shared_patch_data()
+    if pd is None:
+        raise RuntimeError("poe2_patch_data.bin unavailable for Stage 2 funnel")
+
+    # 1. Zero-Lua starting supports (parent/warm-start or zero-Lua legal picker)
+    reserved_u = 0.0 if tier.is_ssf else equipped_lineage_cost(game_data, {"skills": utility_groups or []}, economy)
+    sup_allow = None if tier.is_ssf else max(0.0, eff_max_div - float(gear.estimated_divines) - reserved_u)
+    pref_sups: list[str] = []
+    if parent_dict and parent_dict.get("budget_tier") == budget_name and parent_dict.get("supports"):
+        pref_sups = [str(s) for s in parent_dict["supports"]]
+    elif warm_start and warm_start.get("supports"):
+        pref_sups = [str(s) for s in warm_start["supports"]]
+
+    supports = _nf.pick_zero_lua_supports(
+        game_data,
+        gem,
+        tier,
+        offense_profile=gear.offense_profile,
+        defense_profile=gear.defense_profile,
+        economy=economy,
+        support_allowance=sup_allow,
+        locked_supports=bp_locked_supports,
+        preferred_supports=pref_sups,
+        rng=rng,
+    )
+    if any(s.name.lower() == "rakiata's flow" for s in supports):
+        utility_groups = strip_rakiata_conflicting_utilities(utility_groups)
+
+    # 2. Zero-Lua starting passive + ascendancy tree (parent/warm-start or Rust MWCS-Steiner)
+    has_shield_w2 = any(
+        str(it.get("slot", "")) == "Weapon 2"
+        and any(tok in str(it.get("raw", "")).lower() for tok in ("shield", "buckler", "targe"))
+        for it in gear.items
+    )
+    if seed_nodes and len(seed_nodes) >= 15:
+        start_main_nodes = [int(n) for n in seed_nodes if int(n) != int(cls.start_node_id)][:max_passives]
+        if package_asc:
+            start_asc_nodes = [int(n) for n in package_asc]
+        elif parent_dict and parent_dict.get("ascendancy_nodes"):
+            start_asc_nodes = [int(n) for n in parent_dict["ascendancy_nodes"]]
+        else:
+            from .tree_optimizer import _keywords_for_skill, choose_ascendancy_nodes
+
+            kws_a = _keywords_for_skill(
+                gem, gear.weapon_type, gear.defense_profile, offense_profile=gear.offense_profile, stat_axis=stat_axis
+            )
+            start_asc_nodes = list(
+                choose_ascendancy_nodes(game_data, asc, tier.ascendancy_points, kws_a, required_node_id=req_asc_nid)
+            )
+        start_attr_choices = _nf._default_attr_choices_for_nodes(
+            game_data,
+            cls,
+            gem,
+            start_main_nodes,
+            existing=(parent_dict or {}).get("attribute_choices"),
+            stat_axis=stat_axis,
+        )
+    else:
+        start_main_nodes, start_asc_nodes, start_attr_choices = _nf.build_zero_lua_seed_tree(
+            game_data,
+            cls,
+            asc,
+            gem,
+            gear.weapon_type,
+            gear.defense_profile,
+            tier,
+            max_passives=max_passives,
+            offense_profile=gear.offense_profile,
+            playstyle=playstyle,
+            stat_axis=stat_axis,
+            extra_keywords=extract_unique_tree_keywords(gear),
+            locked_keystones=bp_locked_keystones,
+            required_asc_node_id=req_asc_nid,
+            seed_asc_nodes=package_asc,
+            empty_offhand=gear.empty_offhand,
+            giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
+            dual_wield=bool(getattr(gear, "dual_wield", False)),
+            has_shield=has_shield_w2,
+        )
+
+    start_all_nodes = list(dict.fromkeys([*start_main_nodes, *start_asc_nodes]))
+    base_spec = _build_spec_dict(
+        cls,
+        asc,
+        tier.character_level,
+        gem,
+        supports,
+        spirit_gems,
+        gear,
+        start_all_nodes,
+        start_attr_choices,
+        tier.gem_level,
+        tier.gem_quality,
+        earned_cfg,
+        utility_groups=utility_groups,
+        game_data=game_data,
+        main_count=main_count,
+        one_button=one_button,
+    )
+    if parent_dict is None:
+        opt_zero_sups = _nf.optimize_supports_zero_lua(
+            pd,
+            game_data,
+            base_spec,
+            gem,
+            tier,
+            offense_profile=gear.offense_profile,
+            defense_profile=gear.defense_profile,
+            economy=economy,
+            support_allowance=sup_allow,
+            locked_supports=bp_locked_supports,
+        )
+        if opt_zero_sups:
+            supports = opt_zero_sups
+            if any(s.name.lower() == "rakiata's flow" for s in supports):
+                utility_groups = strip_rakiata_conflicting_utilities(utility_groups)
+            base_spec = _build_spec_dict(
+                cls,
+                asc,
+                tier.character_level,
+                gem,
+                supports,
+                spirit_gems,
+                gear,
+                start_all_nodes,
+                start_attr_choices,
+                tier.gem_level,
+                tier.gem_quality,
+                earned_cfg,
+                utility_groups=utility_groups,
+                game_data=game_data,
+                main_count=main_count,
+                one_button=one_button,
+            )
+
+    # 3. Same-Scale Tier-B Incumbent Evaluation via `FunnelIncumbentCache` (0 Lua calls!)
+    tier_b_boss_runs = int(task.get("funnel_tier_b_boss_runs", _nf.DEFAULT_TIER_B_BOSS_RUNS))
+    tier_b_map_runs = int(task.get("funnel_tier_b_map_runs", _nf.DEFAULT_TIER_B_MAP_RUNS))
+    tier_b_seed = int(task.get("funnel_tier_b_seed", _nf.DEFAULT_TIER_B_SEED))
+    gate_margin = float(task.get("funnel_gate_margin", _nf.DEFAULT_GATE_MARGIN))
+    incumbent_tier_b: float | None = None
+    frozen_exotic_dps = 0.0
+    hc_needs_pass = False
+
+    if (
+        parent_dict is not None
+        and parent_dict.get("verified") is True
+        and parent_dict.get("budget_tier") == budget_name
+    ):
+        parent_entry = ArchiveEntry.from_dict(parent_dict)
+        hc_needs_pass = playstyle == "hardcore" and not bool(parent_entry.hc_stress_passed)
+        frozen_exotic_dps = float(parent_entry.effective_dps or 0.0)
+        inc_spec = saved_priced_spec(parent_entry)
+        if inc_spec is None:
+            try:
+                inc_spec, _, _, _ = _reconstruct_spec_and_gear(
+                    game_data, economy, parent_entry, budget_name, one_button, include_exports=False
+                )
+            except Exception:
+                inc_spec = base_spec
+        inc_meta = _nf.build_verified_skill_meta(inc_spec, game_data, gem)
+        inc_tb = _nf.get_shared_incumbent_cache().score_incumbent_tier_b(
+            pd,
+            inc_spec,
+            archetype_key=arm_key,
+            playstyle=playstyle,
+            budget_tier=budget_name,
+            fingerprint=_nf.incumbent_fingerprint(parent_dict),
+            verified_meta=inc_meta,
+            frozen_exotic_dps=frozen_exotic_dps,
+            boss_runs=tier_b_boss_runs,
+            map_runs=tier_b_map_runs,
+            seed=tier_b_seed,
+        )
+        if inc_tb.get("ok") is not False:
+            incumbent_tier_b = float(inc_tb["tier_b_fitness"])
+
+    # 4. Build Coupled Search Space & Execute Zero-Lua Tier A -> Tier B -> Archive Gate!
+    rem_div = 0.0 if tier.is_ssf else max(0.0, eff_max_div - float(gear.estimated_divines))
+    space = _nf.build_coupled_search_space(
+        pd,
+        game_data,
+        economy,
+        base_spec,
+        cls=cls,
+        asc=asc,
+        gem=gem,
+        gear=gear,
+        tier=tier,
+        playstyle=playstyle,
+        max_passives=max_passives,
+        remaining_divines=rem_div,
+        enable_uniques=enable_uniques and tier.allow_uniques and not tier.is_ssf,
+        enable_tree=True,
+        enable_supports=True,
+        enable_affixes=True,
+        enable_runes=True,
+        enable_anoints=True,
+        enable_defense_profiles=(parent_dict is None),
+        locked_keystones=bp_locked_keystones,
+        locked_uniques=list(locked_uniques_set or ()),
+        locked_supports=bp_locked_supports,
+        stat_axis=stat_axis,
+        frozen_exotic_dps=frozen_exotic_dps,
+        max_candidates=int(task.get("funnel_max_candidates", 192)),
+        rng_seed=seed,
+    )
+    calib_every = int(task.get("funnel_calibration_interval", 20))
+    is_calib = bool(calib_every > 0 and ep_idx > 0 and (ep_idx % calib_every == 0))
+    funnel_res = _nf.run_three_tier_funnel(
+        pd,
+        space,
+        backend=task_backend,
+        playstyle=playstyle,
+        top_k_tier_b=int(task.get("funnel_top_k_tier_b", _nf.DEFAULT_TOP_K_TIER_B)),
+        tier_b_boss_runs=tier_b_boss_runs,
+        tier_b_map_runs=tier_b_map_runs,
+        seed=tier_b_seed,
+        incumbent_tier_b=incumbent_tier_b,
+        gate_margin=gate_margin,
+        force_certify=bool(task.get("force_certify", False)),
+        is_calibration_probe=is_calib,
+        hc_needs_pass=hc_needs_pass,
+    )
+
+    # 5a. Skipped by Same-Scale Tier-B Archive Gate -> 0 LuaJIT Calls!
+    if funnel_res.skipped_by_gate and parent_dict is not None:
+        rf_tel = funnel_res.telemetry_dict()
+        skip_entry = ArchiveEntry.from_dict(copy.deepcopy(parent_dict))
+        skip_entry.verified = False
+        skip_entry.verification_violations = ["skipped_by_tier_b_gate"]
+        skip_trials = {
+            "kind": "rust_funnel_skipped",
+            "seed": seed,
+            "requested": {"boss": 0, "map": 0},
+            "completed": {"boss": 0, "map": 0},
+            "screen": {"promoted": False, "score": funnel_res.winner_tier_b, "seed": tier_b_seed},
+            "rust_funnel": rf_tel,
+        }
+        skip_entry.trial_account = skip_trials
+        skip_entry.inputs = task.get("run_identity")
+        return {
+            "observed_loadout": {"xml_checked": False, "xml_ok": False, "conditions": {}},
+            "partner_screen": [],
+            "partner_swap": [],
+            "_displaced_slots": [],
+            "entry": skip_entry.to_dict(),
+            "sim": {
+                "pinnacle_boss": {
+                    "kill_rate": skip_entry.pinnacle_kill_rate,
+                    "first_attempt_rate": skip_entry.pinnacle_first_attempt_rate,
+                    "deathless_rate": skip_entry.pinnacle_deathless_rate,
+                    "kills_per_hour": skip_entry.pinnacle_kills_per_hour,
+                    "avg_ttk_s": skip_entry.pinnacle_ttk,
+                    "mana_uptime": skip_entry.mana_uptime,
+                },
+                "t15_map": {
+                    "maps_per_hour": skip_entry.maps_per_hour,
+                    "survival_rate": skip_entry.map_survival_rate,
+                    "deathless_rate": skip_entry.map_survival_rate,
+                    "xp_efficiency_factor": skip_entry.map_xp_efficiency,
+                },
+                "combined_sim_score": skip_entry.sim_combined,
+                "bosser_sim_score": skip_entry.sim_bosser,
+                "mapper_sim_score": skip_entry.sim_mapper,
+                "tank_sim_score": skip_entry.sim_tank,
+            },
+            "trials": skip_trials,
+            "label": f"[{mode}/funnel-skip] {cls.name}/{asc.name} — {gem.name}",
+            "blueprint_id": str(blueprint.get("id") or "") if blueprint else "",
+            "skipped_by_gate": True,
+            "verification": {
+                "valid": False,
+                "hard_violations": ["skipped_by_tier_b_gate"],
+                "warnings": [],
+                "repair_hints": [],
+                "partner_lift_pct": None,
+                "duty_cycle_mult": 1.0,
+                "pruned_partner": "",
+                "requested_uniques": [],
+                "requested_keystones": [],
+            },
+        }
+
+    # 5b. Archive Gate Passed (or New Archetype / Calibration Probe) -> Materialize & Run Tier C ONCE!
+    mat = _nf.materialize_funnel_winner(
+        space,
+        funnel_res.winner_candidate,
+        game_data=game_data,
+        economy=economy,
+        cls=cls,
+        asc=asc,
+        gem=gem,
+        gear=gear,
+        supports=supports,
+        tier=tier,
+        max_passives=max_passives,
+        eff_max_div=eff_max_div,
+        stat_axis=stat_axis,
+    )
+    return _certify_funnel_candidate_tier_c(
+        worker,
+        game_data,
+        economy,
+        cls=cls,
+        asc=asc,
+        gem=gem,
+        tier=tier,
+        budget_name=budget_name,
+        eff_max_div=eff_max_div,
+        playstyle=playstyle,
+        one_button=one_button,
+        mode=mode,
+        arm_key=arm_key,
+        ep_idx=ep_idx,
+        task=task,
+        gear=mat["gear"],
+        supports=mat["supports"],
+        spirit_gems=spirit_gems,
+        utility_groups=utility_groups,
+        combo_pair=combo_pair,
+        main_nodes=mat["main_nodes"],
+        asc_nodes=mat["asc_nodes"],
+        attribute_choices=mat["attribute_choices"],
+        main_count=main_count,
+        stat_axis=stat_axis,
+        locked_uniques_set=locked_uniques_set,
+        base_synth_slot_raws=base_synth_slot_raws,
+        funnel_telemetry=funnel_res.telemetry_dict(),
+        blueprint=blueprint,
+    )
+
+
 def _run_loadout(
     worker: PoBWorker,
     game_data: GameData,
@@ -3971,6 +4982,62 @@ def _run_loadout(
                         sup_seed_nodes = ks_path + [n for n in sup_seed_nodes if n not in set(ks_path)]
                 except Exception:
                     pass
+
+    # Stage 2 Zero-Lua 3-Tier Rust/GPU Funnel fast path (replaces slow sequential inner LuaJIT loops!)
+    _task_backend_s2 = str(task.get("search_backend") or "auto").strip().lower()
+    _is_stage1_s2 = bool(task.get("is_stage1_screen", False))
+    if (
+        _task_backend_s2 in ("rust-native", "gpu-megabatch")
+        and not task.get("experimental_search")
+        and not _is_stage1_s2
+        and not preserve_slots
+        and refresh_links is None
+        and not task.get("discovery_trace")
+        and not task.get("dependency_search")
+        and not task.get("package_search")
+    ):
+        from . import native_funnel as _nf_s2
+
+        if _nf_s2.is_funnel_available():
+            return _run_loadout_stage2_funnel(
+                worker,
+                game_data,
+                economy,
+                task,
+                cls=cls,
+                asc=asc,
+                gem=gem,
+                tier=tier,
+                budget_name=budget_name,
+                eff_max_div=eff_max_div,
+                max_passives=max_passives,
+                playstyle=playstyle,
+                one_button=one_button,
+                mode=mode,
+                arm_key=arm_key,
+                ep_idx=ep_idx,
+                seed=seed,
+                rng=rng,
+                gear=gear,
+                spirit_gems=spirit_gems,
+                utility_groups=utility_groups,
+                combo_pair=combo_pair,
+                main_count=main_count,
+                earned_cfg=earned_cfg,
+                seed_nodes=seed_nodes,
+                req_asc_nid=req_asc_nid,
+                package_asc=package_asc,
+                parent_dict=parent_dict,
+                warm_start=warm_start,
+                enable_uniques=enable_uniques,
+                stat_axis=stat_axis,
+                bp_locked_keystones=bp_locked_keystones,
+                bp_locked_supports=bp_locked_supports,
+                locked_uniques_set=locked_uniques_set,
+                base_synth_slot_raws=base_synth_slot_raws,
+                blueprint=blueprint,
+                task_backend=_task_backend_s2,
+            )
 
     support_screens = [] if task.get("discovery_trace") else None
     dependency_log = {}
@@ -7261,6 +8328,10 @@ def _prioritize_blueprints(pool, pulls):
     return rounds[0] + rounds[1]
 
 
+_DEFAULT_EXECUTE_EPISODE_CORE = _execute_episode_core
+_DEFAULT_POB_WORKER = PoBWorker
+
+
 def train_on_simulator(
     game_data: GameData,
     economy: EconomySnapshot,
@@ -7306,6 +8377,8 @@ def train_on_simulator(
     known_parents: dict[str, dict[str, Any]] | None = None,
     played_pairs: list[str] | None = None,
     backend: str | None = None,
+    batch_native: bool | None = None,
+    batch_size: int = 128,
 ) -> TrainingSummary:
     """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator.
 
@@ -7325,7 +8398,7 @@ def train_on_simulator(
             one_button, playstyle, char_level_override, cache_dir, archive_path, experience_path, out_dir,
             progress_cb, episode_cb, cancel_event, tournament, use_discovered_combos, mechanism_seed_ratio,
             search_policy, rng_seed, discovery_only, candidate_cb, experimental_search, None, stream_path,
-            qualify_finalists, hints, known_parents, played_pairs, backend)
+            qualify_finalists, hints, known_parents, played_pairs, backend, batch_native, batch_size)
     from .run_context import check_private
     cache_dir = run.cache_dir if Path(cache_dir) == CACHE_DIR else Path(cache_dir)
     experience_path = run.experience_path if Path(experience_path) == EXPERIENCE_PATH else Path(experience_path)
@@ -7347,7 +8420,7 @@ def train_on_simulator(
             one_button, playstyle, char_level_override, cache_dir, archive_path, experience_path, out_dir,
             progress_cb, episode_cb, cancel_event, tournament, use_discovered_combos, mechanism_seed_ratio,
             search_policy, rng_seed, discovery_only, candidate_cb, experimental_search, run, stream_path,
-            qualify_finalists, hints, known_parents, played_pairs, backend)
+            qualify_finalists, hints, known_parents, played_pairs, backend, batch_native, batch_size)
 
 
 def _stream_fields(task: dict[str, Any], res: dict[str, Any] | None, entry: "ArchiveEntry | None",
@@ -7446,6 +8519,8 @@ def _train_on_simulator(
     known_parents: dict[str, dict[str, Any]] | None = None,
     played_pairs: list[str] | None = None,
     backend: str | None = None,
+    batch_native: bool | None = None,
+    batch_size: int = 128,
 ) -> TrainingSummary:
     from .discovery_scheduler import DiscoveryScheduler, POLICIES
     from .discovery_log import RunLog
@@ -7482,6 +8557,99 @@ def _train_on_simulator(
     )
     if experimental_search and archive_path is None:
         resolved_archive = resolved_archive.parent / "experimental" / resolved_archive.name
+
+    # Stage 3 Batched Multi-Archetype Native Scheduler auto-activation
+    # Auto-enabled for `rust-native`/`gpu-megabatch` when `not experimental_search` and `poe2_patch_data.bin` is present,
+    # with explicit opt-out `batch_native=False` (and automatic skip if unit tests monkeypatched worker hooks).
+    _unpatched_hooks = (
+        _execute_episode_core is _DEFAULT_EXECUTE_EPISODE_CORE
+        and PoBWorker is _DEFAULT_POB_WORKER
+    )
+    _want_batch_native = (
+        eff_backend in ("rust-native", "gpu-megabatch")
+        and not experimental_search
+        and not discovery_only
+        and not scheduled
+        and candidate_cb is None
+        and stream_path is None
+        and episode_cb is None
+        and batch_native is not False
+        and (batch_native is True or _unpatched_hooks)
+    )
+    if _want_batch_native:
+        from . import native_funnel as _nf_bt
+
+        if _nf_bt.is_funnel_available():
+            from .batch_trainer import BatchNativeTrainer, LaneConfig
+
+            lane_tag = f"{budget_name}{'_hc' if ps == 'hardcore' else ''}{'_one_button' if one_button else ''}"
+            lcfg = LaneConfig(
+                name=lane_tag,
+                budget_name=budget_name,
+                playstyle=ps,
+                one_button=one_button,
+                char_level_override=char_level_override,
+                max_divines_override=max_divines_override,
+            )
+            bt = BatchNativeTrainer(
+                game_data,
+                economy,
+                lanes=[lcfg],
+                backend=eff_backend,
+                cache_dir=Path(cache_dir),
+                archive_paths={lane_tag: Path(resolved_archive)},
+                workers=max(1, int(workers)),
+                batch_size=min(max(1, int(episodes)), max(1, int(batch_size))),
+                class_filter=class_filter,
+                ascendancy_filter=ascendancy_filter,
+                skill_filter=skill_filter,
+                tag_filter=tag_filter,
+                all_skills=all_skills,
+                enable_uniques=enable_uniques,
+                reset_archives=reset_archive,
+                rng_seed=rng_seed,
+                run_identity=run.identity() if run is not None else None,
+            )
+            b_cb = (
+                (lambda st: progress_cb(st["logical_episodes"], episodes, f"[batch/{eff_backend}] {st['tier_a_candidates_evaluated']} cands ({st['episodes_per_hour']:.0f} ep/hr)"))
+                if progress_cb is not None
+                else None
+            )
+            rep = bt.run(max_episodes=int(episodes), cancel_event=cancel_event, progress_cb=b_cb)
+            arch_bt = bt.lanes_by_name[lane_tag].archive
+            top_elites_bt = arch_bt.top_diverse_elites(
+                top_n=top_n,
+                budget_tier=budget_name,
+                class_filter=class_filter,
+                ascendancy_filter=ascendancy_filter,
+                skill_filter=skill_filter,
+            )
+            export_dir_bt: Path | None = None
+            if top_elites_bt and not (cancel_event is not None and cancel_event.is_set()):
+                exp_w = PoBWorker()
+                try:
+                    export_dir_bt = _export_elites(
+                        exp_w, game_data, economy, tier, budget_name, eff_max_div, top_elites_bt, out_dir,
+                        strict_single_hit=strict_single_hit, one_button=one_button, playstyle=ps,
+                    )
+                finally:
+                    exp_w.close()
+            return TrainingSummary(
+                episodes_run=rep.logical_episodes,
+                total_archive_episodes=arch_bt.total_episodes,
+                cells_filled=len(arch_bt.cells),
+                archetypes_explored=len(arch_bt.archetypes),
+                top_elites=top_elites_bt,
+                export_dir=export_dir_bt,
+                elapsed_seconds=round(rep.elapsed_seconds, 2),
+                workers_used=max(1, int(workers)),
+                tournament_status=None,
+                discovery={
+                    "review_leads": {},
+                    "inventory_errors": 0,
+                    "batch_native": rep.to_dict(),
+                },
+            )
     archive = MAPElitesArchive(path=resolved_archive)
     if reset_archive and resolved_archive.exists():
         if archive.load_error is None and archive.experimental_search != experimental_search:

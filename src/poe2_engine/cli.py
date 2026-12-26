@@ -643,7 +643,17 @@ def train(
         "auto",
         "--backend",
         envvar="POE2_SEARCH_BACKEND",
-        help=f"Search backend ({', '.join(VALID_SEARCH_BACKENDS)}). Default 'auto' uses Wave-2 Python/CSR/ModDB; 'rust-native'/'gpu-megabatch' opt into Arch-5 coupled beam with live PoB2 certification.",
+        help=f"Search backend ({', '.join(VALID_SEARCH_BACKENDS)}). Default 'auto' uses Wave-2 Python/CSR/ModDB; 'rust-native'/'gpu-megabatch' opt into the Zero-Lua 3-Tier Rust/GPU Funnel with live PoB2 certification.",
+    ),
+    batch_native: Optional[bool] = typer.Option(
+        None,
+        "--batch-native/--no-batch-native",
+        help="Use Stage-3 Batched Multi-Archetype Native Scheduler (auto-enabled for rust-native/gpu-megabatch when poe2_patch_data.bin is present).",
+    ),
+    batch_size: int = typer.Option(
+        128,
+        "--batch-size",
+        help="Archetypes per batch cycle when --batch-native is active (64..512).",
     ),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
@@ -713,6 +723,11 @@ def train(
                 discovery_only=discovery_only,
                 run=run,
                 backend=eff_backend,
+                **(
+                    {"batch_native": batch_native, "batch_size": batch_size}
+                    if batch_native is not None or batch_size != 128
+                    else {}
+                ),
             )
 
         if discovery_only:
@@ -2127,6 +2142,109 @@ def train_unified_cmd(
         backend=eff_backend,
     )
     console.print(f"[bold green]Unified Gate-Fork Campaign Complete:[/bold green] {json.dumps(res, indent=2)}")
+
+
+@app.command("train-batch")
+def train_batch_cmd(
+    lanes: str = typer.Option(
+        "all",
+        "--lanes",
+        help="Comma-separated lane names or 'all' (endgame, endgame_hc, endgame_one_button, endgame_ssf, mid_game, league_start).",
+    ),
+    backend: str = typer.Option(
+        "gpu-megabatch",
+        "--backend",
+        envvar="POE2_SEARCH_BACKEND",
+        help="Native funnel backend: 'gpu-megabatch' (RTX CUDA Tier-A + CPU fallback) or 'rust-native' (CPU AVX-512).",
+    ),
+    seconds: Optional[float] = typer.Option(
+        None,
+        "--seconds",
+        help="Wall-clock training budget in seconds (e.g. 30, 600).",
+    ),
+    episodes: Optional[int] = typer.Option(
+        None,
+        "--episodes",
+        help="Maximum logical episodes across all selected lanes (optional alongside --seconds).",
+    ),
+    workers: int = typer.Option(
+        min(8, max(1, (os.cpu_count() or 4) // 2)),
+        "--workers",
+        help="Parallel live PoB2 Tier-C certification workers.",
+    ),
+    batch_size: int = typer.Option(
+        128,
+        "--batch-size",
+        help="Diverse (Ascendancy x Skill x Lane) tasks per batch cycle (64..512).",
+    ),
+    candidates_per_task: int = typer.Option(
+        64,
+        "--candidates-per-task",
+        help="Coupled candidates screened per archetype per batch cycle.",
+    ),
+    cache_dir: Path = typer.Option(
+        CACHE_DIR,
+        "--cache-dir",
+        help="Cache directory holding lane map_elites_<lane>.json archives.",
+    ),
+    class_name: Optional[str] = typer.Option(None, "--class", help="Optional class filter."),
+    ascendancy: Optional[str] = typer.Option(None, "--ascendancy", help="Optional ascendancy filter."),
+    skill: Optional[str] = typer.Option(None, "--skill", help="Optional skill filter."),
+    all_skills: bool = typer.Option(True, "--all-skills/--curated", help="Search all real PoE2 skills vs curated."),
+    reset: bool = typer.Option(False, "--reset", help="Reset target lane archives before training."),
+    gate_margin: float = typer.Option(2.0, "--gate-margin", help="Same-scale Tier-B incumbent gate margin."),
+    seed: Optional[int] = typer.Option(None, "--seed", help="Deterministic RNG seed."),
+    league: str = typer.Option("Standard", "--league", help="Economy league snapshot."),
+    json_out: Optional[Path] = typer.Option(None, "--json-out", help="Optional path to write JSON metrics report."),
+) -> None:
+    """Stage 3 Batched Multi-Archetype 6-Lane Native Training Scheduler (Zero-Lua Tier A/B + Parallel Tier C)."""
+    import json
+
+    from poe2_engine.batch_trainer import run_batch_training
+
+    eff_backend, _, fb_reason = _resolve_cli_backend(backend)
+    if eff_backend not in ("rust-native", "gpu-megabatch"):
+        console.print(
+            f"[red]train-batch requires native Rust/GPU funnel backend ('rust-native' or 'gpu-megabatch'); "
+            f"resolved={eff_backend!r} ({fb_reason or 'disabled'}).[/red]"
+        )
+        raise typer.Exit(code=1)
+
+    if seconds is None and episodes is None:
+        seconds = 60.0
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+    console.print(
+        f"[bold cyan]Starting Stage-3 Batched 6-Lane Native Trainer[/bold cyan] "
+        f"(lanes={lanes}, backend={eff_backend}, seconds={seconds}, episodes={episodes}, "
+        f"workers={workers}, batch_size={batch_size}, cache_dir={cache_dir})"
+    )
+    report = run_batch_training(
+        lanes=lanes,
+        backend=eff_backend,
+        seconds=seconds,
+        episodes=episodes,
+        workers=workers,
+        batch_size=batch_size,
+        candidates_per_task=candidates_per_task,
+        cache_dir=cache_dir,
+        game_data=gd,
+        economy=econ,
+        league=league,
+        class_filter=class_name,
+        ascendancy_filter=ascendancy,
+        skill_filter=skill,
+        all_skills=all_skills,
+        reset_archives=reset,
+        gate_margin=gate_margin,
+        rng_seed=seed,
+    )
+    payload = report.to_dict()
+    if json_out is not None:
+        json_out.parent.mkdir(parents=True, exist_ok=True)
+        json_out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    console.print(f"[bold green]Batched Native Training Complete:[/bold green]\n{json.dumps(payload, indent=2)}")
 
 
 if __name__ == "__main__":

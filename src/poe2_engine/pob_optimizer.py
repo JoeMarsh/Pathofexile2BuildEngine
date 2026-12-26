@@ -2388,6 +2388,7 @@ def optimize_pob_xml(
     step_cb: Callable[[dict[str, Any]], None] | None = None,
     cancel_fn: Callable[[], bool] | None = None,
     worker: PoBWorker | None = None,
+    backend: str = "auto",
 ) -> dict[str, Any]:
     """Optimize an external or generated PoB2 build and return a side-by-side comparison."""
     t0 = time.perf_counter()
@@ -2491,21 +2492,22 @@ def optimize_pob_xml(
     owns_worker = worker is None
     w = worker if worker is not None else PoBWorker()
     try:
-        ev_orig = w.evaluate_xml(orig_xml)
+        insp_orig = w.inspect_xml(orig_xml)
+        ev_orig = EvaluationResult.from_raw(insp_orig)
         if not ev_orig.ok:
             return {"ok": False, "error": f"Original PoB2 evaluation failed: {ev_orig.error}"}
-        insp_orig = w.inspect_xml(orig_xml)
         # Auto-correct streamer PoB2 exports saved while viewing a Curse / Herald / Travel / Orb / Punch group!
         if eff_mode == "keep_gear" and not (override_main_skill or "").strip() and orig_parsed["enabled_skill_count"] > 1:
             sw_xml, sw_note = _auto_select_primary_dps_group(orig_xml, orig_parsed, ev_orig, insp_orig, gd)
             if sw_xml != orig_xml:
                 sw_xml = _join_granted_xml(sw_xml, gd)
-                ev_sw = w.evaluate_xml(sw_xml)
+                insp_sw = w.inspect_xml(sw_xml)
+                ev_sw = EvaluationResult.from_raw(insp_sw)
                 if ev_sw.ok:
                     orig_xml = sw_xml
                     ev_orig = ev_sw
                     orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
-                    insp_orig = w.inspect_xml(orig_xml)
+                    insp_orig = insp_sw
                     if sw_note:
                         auto_filled_notes.append(sw_note)
         # Resolve multi-statSet skills whose default statSet 1 has `base_deal_no_damage` (e.g. Tempest Bell Impact = statSet 2)
@@ -2529,16 +2531,13 @@ def optimize_pob_xml(
             else:
                 # Re-sync worker back to orig_xml after probing
                 ev_orig = w.evaluate_xml(orig_xml)
-        else:
-            # Re-sync worker active build after inspect_xml
-            ev_orig = w.evaluate_xml(orig_xml)
         if eff_mode == "keep_gear" and orig_parsed["enabled_skill_count"] > 0:
             part_xml, ev_orig, part_note = _earned_part(w, gd, orig_xml, ev_orig)
             if part_note:
                 orig_xml = part_xml
                 orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
                 insp_orig = w.inspect_xml(orig_xml)
-                ev_orig = w.evaluate_xml(orig_xml)
+                ev_orig = EvaluationResult.from_raw(insp_orig)
                 auto_filled_notes.append(part_note)
         orig_lists = _extract_inspection_lists(insp_orig, gd)
 
@@ -3013,6 +3012,8 @@ def optimize_pob_xml(
         working_xml = orig_xml
         best_score = score_orig
         best_ev = ev_orig
+        rust_funnel_opt_meta: dict[str, Any] | None = None
+        _tier_c_t0_opt: float | None = None
 
         orig_char_lvl = max(
             1,
@@ -4635,12 +4636,179 @@ def optimize_pob_xml(
                     working_xml = _m_xml0
                     best_ev, best_score = _score_opt(_m_ev0)
 
+            # 0b. Stage 2.3 Desktop 3-Tier Rust/GPU Funnel Fast Path
+            # Active when POE2_USE_RUST_ACCEL != "0", poe2_accel + poe2_patch_data.bin loaded,
+            # NOT on Pyodide/Emscripten, and backend in ("auto", "rust-native", "gpu-megabatch").
+            _req_backend_opt = str(backend or "auto").strip().lower()
+            _ran_rust_funnel_fast_path = False
+            _allow_auto_fast_path = (
+                _req_backend_opt in ("rust-native", "gpu-megabatch")
+                or (_req_backend_opt == "auto" and not optimize_gear and not optimize_skill_kit)
+            )
+            if (
+                _allow_auto_fast_path
+                and not parallel
+                and not over_budget_supports
+                and not sparse_tree
+                and (optimize_supports or optimize_tree or optimize_anoint or optimize_gear)
+                and not (cancel_fn and cancel_fn())
+            ):
+                from poe2_engine import native_funnel as _nf_opt
+
+                if _nf_opt.is_funnel_available():
+                    pd_opt = _nf_opt.get_shared_patch_data()
+                    if pd_opt is not None:
+                        _emit("Screening coupled tree/support/anoint/gear upgrades via Rust/GPU 3-Tier Funnel…")
+                        cur_p_opt = _parse_xml_tree_and_skills(working_xml, gd)
+                        wtype_opt = _infer_weapon_type(
+                            insp_orig, main_gem, active_weapon_set=int(cur_p_opt.get("active_weapon_set", 1))
+                        )
+                        def_opt = _infer_defense_profile(best_ev, cur_p_opt["keystones"])
+                        off_opt = _infer_offense_profile_from_eval(best_ev, main_gem)
+                        active_main_set_opt = set(cur_p_opt["active_main_nodes"])
+                        locked_keep_opt = [
+                            nid
+                            for nid in (
+                                list(cur_p_opt.get("jewel_socket_nodes") or [])
+                                + ([] if unlock_keystones_ascendancy else list(cur_p_opt.get("keystone_node_ids") or []))
+                            )
+                            if nid in active_main_set_opt
+                        ]
+                        legal_lvl_cap_opt = max(10, orig_char_lvl + 23)
+                        max_pass_opt = min(
+                            legal_lvl_cap_opt,
+                            max(10, len(cur_p_opt["active_main_nodes"]) + len(cur_p_opt.get("unknown_nodes") or ())),
+                        )
+                        am_id_opt, cur_an_opt = _extract_amulet_anoint(working_xml)
+                        allow_an_opt = bool(optimize_anoint and am_id_opt and not _is_amulet_corrupted(working_xml, am_id_opt))
+                        if allow_an_opt and cur_an_opt:
+                            cur_an_low = cur_an_opt.strip().lower()
+                            tree_nots_opt_low = {n.lower() for n in cur_p_opt["notables"]}
+                            cur_an_nd = next(
+                                (
+                                    nd
+                                    for nd in gd.nodes.values()
+                                    if nd.get("isNotable") and str(nd.get("name", "")).strip().lower() == cur_an_low
+                                ),
+                                None,
+                            )
+                            if cur_an_nd is not None and cur_an_low not in tree_nots_opt_low and is_mechanical_qol_notable(cur_an_nd):
+                                allow_an_opt = False
+
+                        cur_items_opt = _extract_equipped_items_summary(working_xml)
+                        eq_u_proxy = [
+                            {"slot": sl, "name": v.get("name", ""), "divines": 0.0}
+                            for sl, v in cur_items_opt.items()
+                            if v.get("rarity") in ("UNIQUE", "RELIC")
+                        ]
+                        gear_proxy_opt = SimpleNamespace(
+                            weapon_type=wtype_opt,
+                            defense_profile=def_opt,
+                            offense_profile=off_opt,
+                            empty_offhand=("Weapon 2" not in cur_items_opt),
+                            giants_blood_shield=("Giant's Blood" in cur_p_opt["keystones"]),
+                            dual_wield=False,
+                            equipped_uniques=eq_u_proxy,
+                        )
+                        funnel_spec_opt = _nf_opt.xml_to_funnel_spec(
+                            working_xml, cur_p_opt, gd, cls, asc, main_gem, orig_char_lvl
+                        )
+                        space_opt = _nf_opt.build_coupled_search_space(
+                            pd_opt,
+                            gd,
+                            econ,
+                            funnel_spec_opt,
+                            cls=cls,
+                            asc=asc,
+                            gem=main_gem,
+                            gear=gear_proxy_opt,
+                            tier=tier,
+                            playstyle=eff_ps,
+                            max_passives=max_pass_opt,
+                            remaining_divines=float(tier.max_divines or 0.0),
+                            enable_uniques=bool(optimize_gear),
+                            enable_tree=bool(optimize_tree),
+                            enable_supports=bool(optimize_supports),
+                            enable_affixes=bool(optimize_gear),
+                            enable_runes=bool(optimize_gear),
+                            enable_anoints=allow_an_opt,
+                            enable_defense_profiles=False,
+                            allow_steiner=(float(respec_penalty) <= 0.0),
+                            locked_nodes=locked_keep_opt,
+                            baseline_stats=best_ev.stats,
+                            frozen_exotic_dps=float(best_ev.stats.effective_dps or 0.0),
+                            max_candidates=160 if not two_round else 224,
+                            rng_seed=int(rng_seed) if rng_seed is not None else 42,
+                        )
+                        eff_f_backend = "rust-native" if _req_backend_opt == "auto" else _req_backend_opt
+                        f_res_opt = _nf_opt.run_three_tier_funnel(
+                            pd_opt,
+                            space_opt,
+                            backend=eff_f_backend,
+                            playstyle=eff_ps,
+                            top_k_tier_b=16,
+                            tier_b_boss_runs=12,
+                            tier_b_map_runs=16,
+                            seed=int(rng_seed) if rng_seed is not None else 2026,
+                            force_certify=True,
+                        )
+                        opt_xml = working_xml
+                        # Screen live-calibrated tree/anoint deltas via poe2_moddb when available AND
+                        # combine with the zero-Lua 3-Tier Funnel winner so builds with secondary
+                        # curses/buffs (Archmage, Elemental Weakness, Mana Tempest) still discover true live gains!
+                        best_cand_opt = f_res_opt.winner_candidate
+                        if (
+                            best_cand_opt.edit_id != 0
+                            and "elemental penetration" in best_cand_opt.label.lower()
+                            and any(
+                                str((g.get("gems") or [{}])[0].get("name", "")).strip().lower()
+                                in ("elemental weakness", "conductivity", "flammability", "hypothermia")
+                                for g in (funnel_spec_opt.get("skills") or ())
+                                if g.get("enabled", True) and g.get("gems")
+                            )
+                        ):
+                            alt_r = next(
+                                (
+                                    space_opt.by_edit_id.get(int(r["edit_id"]))
+                                    for r in f_res_opt.ranked_top_k
+                                    if int(r.get("edit_id", 0)) != 0
+                                    and "elemental penetration"
+                                    not in str((space_opt.by_edit_id.get(int(r["edit_id"])) or best_cand_opt).label).lower()
+                                ),
+                                None,
+                            )
+                            if alt_r is not None:
+                                best_cand_opt = alt_r
+
+                        if best_cand_opt.edit_id != 0:
+                            top1_xml = _nf_opt.apply_funnel_winner_to_xml(
+                                working_xml,
+                                space_opt,
+                                best_cand_opt,
+                                game_data=gd,
+                                cls=cls,
+                                asc=asc,
+                                main_gem=main_gem,
+                                parsed=cur_p_opt,
+                                max_passives=max_pass_opt,
+                            )
+                            if top1_xml != working_xml:
+                                opt_xml = top1_xml
+                        _ran_rust_funnel_fast_path = True
+                        _tier_c_t0_opt = time.perf_counter()
+                        rust_funnel_opt_meta = {
+                            **f_res_opt.telemetry_dict(),
+                            "winner_edit_id": int(best_cand_opt.edit_id),
+                            "winner_label": str(best_cand_opt.label),
+                            "fast_path": True,
+                        }
+
             # 1. Support Gem Swap Pass (Round 1)
-            if optimize_supports:
+            if optimize_supports and not _ran_rust_funnel_fast_path:
                 working_xml, best_ev, best_score = _run_support_pass(working_xml, best_ev, best_score, "Round 1")
 
             # 1b. Optional Slot-by-Slot Gear & Unique Upgrade Pass (keeps your item whenever yours is stronger!)
-            if optimize_gear and not (cancel_fn and cancel_fn()):
+            if optimize_gear and not _ran_rust_funnel_fast_path and not (cancel_fn and cancel_fn()):
                 _emit(f"Screening slot-by-slot gear & unique upgrades ({tier.name} budget)…")
                 cur_g_items = _extract_equipped_items_summary(working_xml)
                 p_gear = _parse_xml_tree_and_skills(working_xml, gd)
@@ -4982,11 +5150,12 @@ def optimize_pob_xml(
                 w.evaluate_xml(working_xml)
 
             # 2. Passive Tree Optimization (with optional 3,500-node Global Node-Power + Steiner 2-Opt!)
-            opt_xml = working_xml
+            if not _ran_rust_funnel_fast_path:
+                opt_xml = working_xml
             tree_changed = False
             weapon_type = _infer_weapon_type(insp_orig, main_gem, active_weapon_set=int(orig_parsed.get("active_weapon_set", 1)))
             def_prof = _infer_defense_profile(best_ev, orig_parsed["keystones"])
-            if optimize_tree and not (cancel_fn and cancel_fn()):
+            if optimize_tree and not _ran_rust_funnel_fast_path and not (cancel_fn and cancel_fn()):
                 if use_node_power:
                     _emit(f"Max Out: Scoring all ~3,500 passive nodes in Headless PoB2…")
                 else:
@@ -5247,7 +5416,7 @@ def optimize_pob_xml(
                                 w.evaluate_xml(working_xml)
 
             # 3. Round 2 Support Gem Re-check (catches Support <-> Tree cross-synergies in Deep / Max Out!)
-            if two_round and optimize_supports and tree_changed and not (cancel_fn and cancel_fn()):
+            if two_round and optimize_supports and tree_changed and not _ran_rust_funnel_fast_path and not (cancel_fn and cancel_fn()):
                 ev_r2_raw = w.evaluate_xml(opt_xml)
                 if ev_r2_raw.ok:
                     ev_r2, sc_r2 = _score_opt(ev_r2_raw)
@@ -5255,7 +5424,7 @@ def optimize_pob_xml(
 
             # 4. Amulet Anoint Optimizer (live PoB2 marginal scoring across all anointable notables on your exact Amulet!)
             pre_anoint_xml = opt_xml
-            if optimize_anoint and not (cancel_fn and cancel_fn()):
+            if optimize_anoint and not _ran_rust_funnel_fast_path and not (cancel_fn and cancel_fn()):
                 amulet_id, cur_anoint = _extract_amulet_anoint(opt_xml)
                 if amulet_id and not _is_amulet_corrupted(opt_xml, amulet_id):
                     p_an = _parse_xml_tree_and_skills(opt_xml, gd)
@@ -5486,7 +5655,23 @@ def optimize_pob_xml(
                 auto_filled_notes.append(
                     "No strictly stronger verified upgrade was found under current settings — kept your original build."
                 )
-        insp_opt = w.inspect_xml(opt_xml)
+        insp_opt = insp_orig if opt_xml == orig_xml else w.inspect_xml(opt_xml)
+        if rust_funnel_opt_meta is not None:
+            _xml_drift = 0.0
+            _insp_st = BuildStats.from_dict((insp_opt.get("stats") or {})) if insp_opt.get("ok") else None
+            if _insp_st is not None:
+                if float(ev_opt.stats.total_ehp or 0.0) > 1.0:
+                    _xml_drift = max(
+                        _xml_drift,
+                        abs(float(_insp_st.total_ehp) - float(ev_opt.stats.total_ehp))
+                        / max(1.0, abs(float(ev_opt.stats.total_ehp)))
+                        * 100.0,
+                    )
+            rust_funnel_opt_meta["certified"] = True
+            rust_funnel_opt_meta["xml_roundtrip_ok"] = bool(insp_opt.get("ok"))
+            rust_funnel_opt_meta["max_xml_drift_pct"] = round(float(_xml_drift), 6)
+            if _tier_c_t0_opt is not None:
+                rust_funnel_opt_meta["tier_c_ms"] = round((time.perf_counter() - _tier_c_t0_opt) * 1000.0, 2)
         opt_parsed = _parse_xml_tree_and_skills(opt_xml, gd)
         opt_lists = _extract_inspection_lists(insp_opt, gd)
         opt_g_idx, _, _, opt_sup_els = _find_main_skill_group(
@@ -5842,6 +6027,7 @@ def optimize_pob_xml(
             "mode": eff_mode,
             **extra,
             **({"trainer_search": trainer_search} if trainer_search else {}),
+            **({"rust_funnel": rust_funnel_opt_meta} if rust_funnel_opt_meta is not None else {}),
             "playstyle": eff_ps,
             "budget": eff_budget,
             "improved": improved,
