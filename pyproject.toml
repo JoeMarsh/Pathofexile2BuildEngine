@@ -1,6 +1,6 @@
 [project]
 name = "poe2-build-engine"
-version = "2.6.0"
+version = "3.0.0"
 description = "M.E.T.A. — Path of Exile 2 Build Discovery, Mechanism Verification & Lifecycle Optimizer powered by Headless Path of Building 2"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -31,10 +31,11 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.sdist]
-exclude = ["/site", "/functions", "/.wrangler", "/.vercel", "/vendor", "/data", "/AGENTS.md", "/uv.lock", "/build", "/.env*", "/debug.log"]
+exclude = ["/site", "/functions", "/.wrangler", "/.vercel", "/vendor", "/data", "/AGENTS.md", "/uv.lock", "/build", "/.env*", "/debug.log", "/native/**/target", "*.dll", "*.so", "*.dylib", "*.pdb", "*.lib", "*.exp", "*.obj"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/poe2_engine"]
+exclude = ["*.dll", "*.so", "*.dylib", "*.pdb", "*.lib", "*.exp", "*.obj"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "lua/engine_bridge.lua" = "poe2_engine/lua/engine_bridge.lua"
