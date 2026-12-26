@@ -2492,8 +2492,12 @@ def optimize_pob_xml(
     owns_worker = worker is None
     w = worker if worker is not None else PoBWorker()
     try:
-        insp_orig = w.inspect_xml(orig_xml)
-        ev_orig = EvaluationResult.from_raw(insp_orig)
+        if hasattr(w, "inspect_xml"):
+            insp_orig = w.inspect_xml(orig_xml)
+            ev_orig = EvaluationResult.from_raw(insp_orig)
+        else:
+            ev_orig = w.evaluate_xml(orig_xml)
+            insp_orig = {}
         if not ev_orig.ok:
             return {"ok": False, "error": f"Original PoB2 evaluation failed: {ev_orig.error}"}
         # Auto-correct streamer PoB2 exports saved while viewing a Curse / Herald / Travel / Orb / Punch group!

@@ -319,7 +319,7 @@ def _certify_batch_finalist_worker(payload: dict[str, Any]) -> dict[str, Any]:
     try:
         worker = _get_process_worker()
         gd_dir = str(payload.get("game_data_cache_dir") or payload.get("cache_dir") or "")
-        if not gd_dir or not (Path(gd_dir) / "pob_gems.json").exists():
+        if not gd_dir or not (Path(gd_dir) / "gems.json").exists():
             gd_dir = str(CACHE_DIR)
         gd = _get_worker_game_data(gd_dir)
         return _certify_batch_finalist_in_process(worker, gd, payload)
@@ -505,21 +505,24 @@ class BatchNativeTrainer:
         rng_seed: int | None = None,
         run_identity: dict[str, Any] | None = None,
     ) -> None:
-        if not nf.is_funnel_available(patch_data_path):
+        self.cache_dir = Path(cache_dir)
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        eff_patch_data_path = patch_data_path
+        if eff_patch_data_path is None and (self.cache_dir / "poe2_patch_data.bin").is_file():
+            eff_patch_data_path = self.cache_dir / "poe2_patch_data.bin"
+        if not nf.is_funnel_available(eff_patch_data_path):
             raise RuntimeError(
                 "Zero-Lua Rust/GPU Funnel unavailable (check poe2_accel.dll, POE2_USE_RUST_ACCEL, and poe2_patch_data.bin)"
             )
         self.gd = game_data
         self.economy = economy
         self.econ_dict = economy.to_dict()
-        self.cache_dir = Path(cache_dir)
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
         self.game_data_cache_dir = (
-            self.cache_dir if (self.cache_dir / "pob_gems.json").exists() else CACHE_DIR
+            self.cache_dir if (self.cache_dir / "gems.json").exists() else CACHE_DIR
         )
         self.requested_backend = str(backend or "rust-native").strip().lower()
         self.eff_backend, self.use_gpu = nf.resolve_funnel_backend(self.requested_backend)
-        self.pd = nf.get_shared_patch_data(patch_data_path)
+        self.pd = nf.get_shared_patch_data(eff_patch_data_path)
         assert self.pd is not None
         self.gpu_session = nf.get_shared_gpu_session() if self.use_gpu else None
         if self.use_gpu and self.gpu_session is None:
@@ -1617,8 +1620,11 @@ def run_batch_training(
     progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> BatchTrainingReport:
     """Convenience entrypoint for Stage-3 batched multi-archetype 6-lane native training."""
-    gd = game_data or load_game_data(cache_dir, auto_extract=True)
-    econ = economy or load_economy_snapshot(league=league, cache_dir=cache_dir, allow_network=False)
+    cdir = Path(cache_dir)
+    gd_cache = cdir if (cdir / "gems.json").exists() else CACHE_DIR
+    econ_cache = cdir if (cdir / f"economy_{league}.json").exists() else CACHE_DIR
+    gd = game_data or load_game_data(gd_cache, auto_extract=True)
+    econ = economy or load_economy_snapshot(league=league, cache_dir=econ_cache, allow_network=False)
     trainer_obj = BatchNativeTrainer(
         gd,
         econ,

@@ -2213,8 +2213,15 @@ def train_batch_cmd(
     if seconds is None and episodes is None:
         seconds = 60.0
 
-    gd = load_game_data()
-    econ = load_economy_snapshot(league=league, allow_network=False)
+    has_local_gd = (cache_dir / "gems.json").exists()
+    has_local_econ = (cache_dir / f"economy_{league}.json").exists()
+    pd_path = (cache_dir / "poe2_patch_data.bin") if (cache_dir / "poe2_patch_data.bin").is_file() else None
+    gd = load_game_data(cache_dir) if has_local_gd else load_game_data()
+    econ = (
+        load_economy_snapshot(league=league, cache_dir=cache_dir, allow_network=False)
+        if has_local_econ
+        else load_economy_snapshot(league=league, allow_network=False)
+    )
     console.print(
         f"[bold cyan]Starting Stage-3 Batched 6-Lane Native Trainer[/bold cyan] "
         f"(lanes={lanes}, backend={eff_backend}, seconds={seconds}, episodes={episodes}, "
@@ -2229,6 +2236,7 @@ def train_batch_cmd(
         batch_size=batch_size,
         candidates_per_task=candidates_per_task,
         cache_dir=cache_dir,
+        patch_data_path=pd_path,
         game_data=gd,
         economy=econ,
         league=league,
