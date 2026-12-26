@@ -708,8 +708,6 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
     let has_separators = raw_lines[idx..].iter().any(|&l| l == "--------");
     let mut section_idx: u16 = 0;
     let mut in_requirements = false;
-    let mut seen_explicit_section = false;
-    let mut past_explicit_section = false;
     let mut pending_adv_source: Option<ModLineSource> = None;
     let mut raw_mod_cands: Vec<RawModCandidate> = Vec::new();
     let mut implicit_countdown: usize = 0;
@@ -721,9 +719,6 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
         if line == "--------" {
             in_requirements = false;
             pending_adv_source = None;
-            if seen_explicit_section {
-                past_explicit_section = true;
-            }
             section_idx = section_idx.saturating_add(1);
             continue;
         }
@@ -950,14 +945,6 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
             continue;
         }
 
-        // Ignore trailing flavour text on Unique/Relic items after explicit mods section ended
-        if past_explicit_section
-            && has_separators
-            && matches!(rarity, ItemRarity::Unique | ItemRarity::Relic)
-        {
-            continue;
-        }
-
         // Determine mod source (implicit / enchant / rune / explicit)
         let default_src = if let Some(s) = pending_adv_source {
             s
@@ -977,17 +964,6 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
         );
         if cleaned.is_empty() {
             continue;
-        }
-
-        if matches!(
-            src,
-            ModLineSource::Explicit
-                | ModLineSource::Crafted
-                | ModLineSource::Fractured
-                | ModLineSource::Desecrated
-                | ModLineSource::Mutated
-        ) {
-            seen_explicit_section = true;
         }
 
         raw_mod_cands.push(RawModCandidate {
@@ -1059,7 +1035,8 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
     let mut working_mods: Vec<WorkingMod> = Vec::new();
     let mut tags: Vec<ModTag> = Vec::new();
     let mut matched_lines: Vec<MatchedModLine> = Vec::new();
-    let mut unrecognized_lines: Vec<String> = Vec::new();
+    let mut raw_unrecognized: Vec<(u16, ModLineSource, String)> = Vec::new();
+    let mut last_real_mod_section: Option<u16> = None;
 
     let mut ci = 0usize;
     while ci < raw_mod_cands.len() {
@@ -1085,6 +1062,21 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
             let norm_key = table.decoded.template_keys[tpl_idx as usize].clone();
             let line_idx = matched_lines.len() as u16;
             let mod_start_out = working_mods.len();
+
+            // Track latest section with real item mods (never let `Grants Skill:` or expanded runes close explicits)
+            let is_grants_skill = norm_key.starts_with("grants skill:");
+            if cand.section_idx != u16::MAX
+                && !is_grants_skill
+                && !matches!(
+                    cand.source,
+                    ModLineSource::Implicit | ModLineSource::Enchant | ModLineSource::Rune
+                )
+            {
+                last_real_mod_section = Some(match last_real_mod_section {
+                    Some(prev) if prev > cand.section_idx => prev,
+                    _ => cand.section_idx,
+                });
+            }
 
             let m_start = tpl.mod_start as usize;
             let m_end = m_start + tpl.mod_len as usize;
@@ -1129,9 +1121,21 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
             });
             ci += step;
         } else {
-            // NEVER silently drop or guess an unmatched line!
-            unrecognized_lines.push(cand.text.clone());
+            // Defer filtering so trailing Unique flavour-text sections (after real mods and with
+            // zero matched templates) are skipped without ever dropping real mod sections.
+            raw_unrecognized.push((cand.section_idx, cand.source, cand.text.clone()));
             ci += 1;
+        }
+    }
+
+    let is_unique_with_seps = has_separators && matches!(rarity, ItemRarity::Unique | ItemRarity::Relic);
+    let mut unrecognized_lines: Vec<String> = Vec::new();
+    for (sec, src, text) in raw_unrecognized {
+        let is_trailing_flavour = is_unique_with_seps
+            && src == ModLineSource::Explicit
+            && matches!(last_real_mod_section, Some(last_sec) if sec > last_sec);
+        if !is_trailing_flavour {
+            unrecognized_lines.push(text);
         }
     }
 

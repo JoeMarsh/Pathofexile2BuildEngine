@@ -185,7 +185,8 @@ const bytes = fs.readFileSync(process.argv[1]);
   const e = instance.exports;
   const required = [
     'memory', 'wasm_alloc', 'wasm_free', 'poe2_wasm_version', 'poe2_wasm_template_count',
-    'poe2_wasm_graph_exchange_path', 'poe2_wasm_sim_boss_batch', 'poe2_wasm_moddb_eval_batch',
+    'poe2_wasm_graph_exchange_path', 'poe2_wasm_sim_boss_batch', 'poe2_wasm_sim_combat_batch',
+    'poe2_wasm_moddb_eval_batch',
     'poe2_wasm_paste_init', 'poe2_wasm_paste_parse_item', 'poe2_wasm_paste_evaluate_upgrade'
   ];
   for (const name of required) {

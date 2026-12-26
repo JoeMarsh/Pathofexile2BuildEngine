@@ -9,14 +9,17 @@ use std::slice;
 use poe2_graph::{CsrGraph, GraphScratch};
 use poe2_moddb::math_nostd::{f64_max, f64_min};
 use poe2_moddb::{
-    eval_delta, BaselineOutputs, BuildSnapshot, CandidateDelta, CompiledBuildDag, ConversionMatrix,
-    DagParams, DeltaScratch, EvalContext, EvalStatus, Mod, ModDB, ModFlag, ModType, SkillMeta,
-    WellKnownStats, DAG_OUT_COUNT, DAG_PARAM_COUNT,
+    eval_delta, monster_hit_chance, BaselineOutputs, BuildSnapshot, CandidateDelta,
+    CompiledBuildDag, ConversionMatrix, DagParams, DeltaScratch, EvalContext, EvalStatus, Mod,
+    ModDB, ModFlag, ModType, SkillMeta, WellKnownStats, DAG_OUT_COUNT, DAG_PARAM_COUNT,
 };
 use poe2_paste::{
     parse_clipboard_item, parsed_item_to_json, JsonWriter, ParsedItem, TemplateTable,
 };
-use poe2_search::default_boss_params;
+use poe2_search::{
+    compute_real_combat_fitness, default_boss_params, default_map_params, run_real_combat_sim,
+    EvalStats, Playstyle,
+};
 use poe2_sim::{aggregate_boss_results, sim_boss_suite_item, BossTrialParams, BossTrialResult};
 
 pub const WASM_ABI_VERSION: u32 = 1;
@@ -453,6 +456,289 @@ pub extern "C" fn poe2_wasm_sim_boss_batch(
 }
 
 // =========================================================================
+// 2b. poe2_sim + poe2_search Export: poe2_wasm_sim_combat_batch
+// =========================================================================
+
+const SIM_FLAG_CHAOS_IMMUNE: u32 = 1 << 0;
+const SIM_FLAG_MOM: u32 = 1 << 1;
+const SIM_FLAG_BLOOD_MAGIC: u32 = 1 << 2;
+const SIM_FLAG_REAL_MANA: u32 = 1 << 3;
+
+const SIM_COMBAT_ITEM_F64S: usize = 24;
+const SIM_COMBAT_OUT_F64S: usize = 11;
+
+// [map_hp_mult, map_hit_mult, map_sc_mdmg, boss_hp_mult, boss_hit_mult, enemy_accuracy]
+const TIER_PRESET_SCALES: [[f64; 6]; 4] = [
+    [1.00, 1.00, 1.00, 1.00, 1.00, 1200.0], // 0: T15 Juiced
+    [0.22, 0.55, 0.85, 0.25, 0.55, 750.0],  // 1: Early Maps (T1-T5)
+    [0.04, 0.28, 0.70, 0.06, 0.28, 420.0],  // 2: Campaign / Late Acts
+    [1.35, 1.00, 1.25, 1.75, 1.20, 1550.0], // 3: Pinnacle Uber / High Juiced
+];
+
+fn apply_tier_preset(
+    tier_preset: u32,
+    boss: &mut BossTrialParams,
+    map: &mut poe2_sim::MapRunParams,
+) -> f64 {
+    let sc = TIER_PRESET_SCALES[if (tier_preset as usize) < 4 {
+        tier_preset as usize
+    } else {
+        0
+    }];
+    map.mob_hp *= sc[0];
+    map.rare_hp *= sc[0];
+    map.pack_hit *= sc[1];
+    map.rare_burst_hit *= sc[1];
+    map.sc_mdmg = sc[2];
+    boss.boss_hp *= sc[3];
+    boss.damage_required = boss.boss_hp;
+    boss.base_phys_hit *= sc[4];
+    boss.base_ele_hit *= sc[4];
+    boss.base_chaos_hit *= sc[4];
+    boss.slam_phys *= sc[4];
+    boss.slam_ele *= sc[4];
+    boss.slam_chaos *= sc[4];
+    boss.arena_dot_eff_ps *= sc[4];
+    sc[5]
+}
+
+#[inline]
+fn exact_phys_max_hit(pool: f64, armour: f64) -> f64 {
+    let p = f64_max(1.0, pool);
+    let a = f64_max(0.0, armour);
+    if a <= 0.0 {
+        return p;
+    }
+    let disc = p * p + 0.4 * a * p;
+    let raw = 0.5 * (p + disc.sqrt());
+    f64_min(raw, p * 10.0)
+}
+
+/// Safe Rust helper backing `poe2_wasm_sim_combat_batch`.
+pub fn sim_combat_batch_bytes(req: &[u8]) -> Result<Vec<u8>, i32> {
+    if req.len() < 32 {
+        return Err(-1);
+    }
+    let mut r = BinReader::new(req);
+    let n_items = match r.u32() {
+        Some(v) if v > 0 && v <= 512 => v as usize,
+        _ => return Err(-1),
+    };
+    let boss_trials = match r.u32() {
+        Some(v) if v <= 128 => v as i32,
+        _ => return Err(-1),
+    };
+    let map_trials = match r.u32() {
+        Some(v) if v <= 128 => v as i32,
+        _ => return Err(-1),
+    };
+    let tier_preset = r.u32().ok_or(-1)?;
+    let playstyle_raw = r.u32().ok_or(-1)?;
+    let flags = r.u32().ok_or(-1)?;
+    let seed = r.i64().ok_or(-1)?;
+
+    let playstyle = match playstyle_raw {
+        0 => Playstyle::Softcore,
+        2 => Playstyle::Hardcore,
+        _ => Playstyle::Balanced,
+    };
+
+    let chaos_immune_flag = (flags & SIM_FLAG_CHAOS_IMMUNE) != 0;
+    let has_mom = (flags & SIM_FLAG_MOM) != 0;
+    let blood_magic = (flags & SIM_FLAG_BLOOD_MAGIC) != 0;
+    let has_real_mana = (flags & SIM_FLAG_REAL_MANA) != 0;
+
+    let mut boss_base = default_boss_params();
+    let mut map_base = default_map_params();
+    let enemy_accuracy = apply_tier_preset(tier_preset, &mut boss_base, &mut map_base);
+    let mut out_bytes = Vec::with_capacity(n_items * SIM_COMBAT_OUT_F64S * 8);
+
+    for _ in 0..n_items {
+        let mut row = [0.0f64; SIM_COMBAT_ITEM_F64S];
+        for slot in &mut row {
+            *slot = r.f64().ok_or(-1)?;
+        }
+
+        let dps = f64_max(1.0, row[0]);
+        let life = f64_max(1.0, row[1]);
+        let es = f64_max(0.0, row[2]);
+        let mana = f64_max(0.0, row[3]);
+        let armour = f64_max(0.0, row[4]);
+        let evasion = f64_max(0.0, row[5]);
+        let fire_res = row[6].clamp(-60.0, 90.0);
+        let cold_res = row[7].clamp(-60.0, 90.0);
+        let lightning_res = row[8].clamp(-60.0, 90.0);
+        let chaos_res = row[9].clamp(-60.0, 100.0);
+        let is_ci = chaos_immune_flag || (life <= 1.5 && es > 100.0) || row[12] >= 1e8;
+        let mom_frac = if has_mom && !is_ci { 1.0 } else { 0.0 };
+        let pool = f64_max(1.0, life + es + if mom_frac > 0.0 { mana * mom_frac } else { 0.0 });
+
+        let worst_ele_res = f64_min(fire_res, f64_min(cold_res, lightning_res));
+        let ele_res_mult = f64_max(0.05, 1.0 - worst_ele_res / 100.0);
+        let chaos_res_mult = f64_max(0.05, 1.0 - chaos_res / 100.0);
+
+        let phys_max_hit = if row[10] > 0.0 {
+            row[10]
+        } else {
+            exact_phys_max_hit(pool, armour)
+        };
+        let ele_max_hit = if row[11] > 0.0 {
+            row[11]
+        } else {
+            pool / ele_res_mult
+        };
+        let chaos_max_hit = if is_ci {
+            1e9
+        } else if row[12] > 0.0 {
+            row[12]
+        } else {
+            pool / chaos_res_mult
+        };
+
+        let evade_chance = if row[13] >= 0.0 {
+            row[13].clamp(0.0, 95.0)
+        } else if evasion > 0.0 {
+            (100.0 - monster_hit_chance(evasion, enemy_accuracy)).clamp(0.0, 95.0)
+        } else {
+            0.0
+        };
+        let block_chance = row[14].clamp(0.0, 90.0);
+        let spell_block_chance = row[15].clamp(0.0, 90.0);
+        let deflect_chance = row[16].clamp(0.0, 95.0);
+        let life_regen = f64_max(0.0, row[17]);
+        let es_recharge = if row[18] > 0.0 {
+            row[18]
+        } else {
+            es * 0.125
+        };
+        let mana_regen = f64_max(0.0, row[19]);
+        let mana_cost = if has_real_mana && !blood_magic && row[20] > 0.0 {
+            row[20]
+        } else {
+            0.0
+        };
+        let speed = f64_max(0.25, row[21]);
+        let move_mps = if row[22] > 0.5 { row[22] } else { 5.0 };
+        let spirit_unreserved = row[23];
+
+        let stats = EvalStats {
+            dps,
+            ehp: f64_min(phys_max_hit, ele_max_hit),
+            life,
+            mana,
+            es,
+            armour,
+            evasion,
+            phys_max_hit,
+            ele_max_hit,
+            chaos_max_hit,
+            resists: [0.0, lightning_res, cold_res, fire_res, chaos_res],
+            block_chance,
+            deflect_chance,
+            evade_chance,
+            spirit: f64_max(0.0, spirit_unreserved),
+            spirit_unreserved,
+            mana_regen,
+            mana_cost,
+            speed,
+            crit_chance: 20.0,
+            crit_mult: 2.2,
+            hit_chance: 100.0,
+            ..EvalStats::default()
+        };
+
+        boss_base.mom_frac = mom_frac;
+        boss_base.blood_magic = if blood_magic || !has_real_mana || mana_cost <= 0.0 {
+            1
+        } else {
+            0
+        };
+        boss_base.spell_block_p = spell_block_chance / 100.0;
+        boss_base.life_regen_tick = life_regen * boss_base.dt;
+        boss_base.es_recharge_ps = es_recharge;
+        boss_base.max_es = es;
+        boss_base.es_cap = es;
+        boss_base.life_flask_at = 0.55 * life;
+        boss_base.mana_flask_at = 0.35 * mana;
+
+        map_base.mom_frac = mom_frac;
+        map_base.uses_mana = if has_real_mana && !blood_magic && mana_cost > 0.0 && mana > 0.0 {
+            1
+        } else {
+            0
+        };
+        map_base.move_mps = move_mps;
+        map_base.passive_life_regen = life_regen;
+        map_base.es_recharge_map_ps = es_recharge;
+        map_base.max_es = es;
+        map_base.es_cap = es;
+        map_base.spell_block_p = spell_block_chance / 100.0;
+
+        let mut sim = run_real_combat_sim(
+            &stats,
+            &boss_base,
+            &map_base,
+            &[],
+            boss_trials,
+            map_trials,
+            seed,
+        );
+        if !has_real_mana || blood_magic || mana_cost <= 0.0 {
+            sim.mana_uptime = 1.0;
+        }
+        sim.sim_fitness = compute_real_combat_fitness(&stats, &sim, playstyle);
+
+        for v in [
+            sim.boss_kill_rate,
+            sim.boss_deathless_rate,
+            sim.boss_one_shot_rate,
+            sim.boss_ttk,
+            sim.boss_realized_dps,
+            sim.map_survival_rate,
+            sim.map_clear_rate,
+            sim.map_death_rate,
+            sim.maps_per_hour,
+            sim.mana_uptime,
+            sim.sim_fitness,
+        ] {
+            out_bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+
+    Ok(out_bytes)
+}
+
+/// Run paired deterministic `poe2_sim` map + boss + mana-sustain simulation across a batch
+/// of build/candidate snapshots sharing the same encounter tier and MT19937 seed (CRN).
+///
+/// Request (little-endian):
+/// - Header (32 bytes): `[n_items: u32, boss_trials: u32, map_trials: u32, tier_preset: u32, playstyle: u32, flags: u32, seed: i64]`
+/// - Per item (`24 * f64 = 192` bytes):
+///   `[dps, life, es, mana, armour, evasion, fire_res, cold_res, lightning_res, chaos_res,
+///     phys_max_hit, ele_max_hit, chaos_max_hit, evade_chance, block_chance, spell_block_chance,
+///     deflect_chance, life_regen, es_recharge, mana_regen, mana_cost, speed, move_mps, spirit_unreserved]`
+///
+/// Response: `n_items` records, each `11 * f64 = 88` bytes:
+///   `[boss_kill_rate, boss_deathless_rate, boss_one_shot_rate, boss_ttk, boss_realized_dps,
+///     map_survival_rate, map_clear_rate, map_death_rate, maps_per_hour, mana_uptime, sim_fitness]`
+#[no_mangle]
+pub extern "C" fn poe2_wasm_sim_combat_batch(
+    req_ptr: u32,
+    req_len: u32,
+    out_ptr: u32,
+    out_cap: u32,
+) -> i32 {
+    if req_ptr == 0 || req_len < 32 {
+        return -1;
+    }
+    let req = unsafe { slice::from_raw_parts(req_ptr as usize as *const u8, req_len as usize) };
+    match sim_combat_batch_bytes(req) {
+        Ok(out_bytes) => write_bytes_out(&out_bytes, out_ptr, out_cap),
+        Err(e) => e,
+    }
+}
+
+// =========================================================================
 // 3. poe2_moddb Export: poe2_wasm_moddb_eval_batch
 // =========================================================================
 
@@ -591,11 +877,28 @@ pub extern "C" fn poe2_wasm_paste_parse_item(
     }
 }
 
+/// Find the byte offset immediately after `"key"` inside `json` without pulling in `core::fmt`.
+fn find_json_key_end(json: &str, key: &str) -> Option<usize> {
+    let jb = json.as_bytes();
+    let kb = key.as_bytes();
+    let klen = kb.len();
+    if jb.len() < klen + 2 {
+        return None;
+    }
+    let mut i = 0usize;
+    while i + klen + 2 <= jb.len() {
+        if jb[i] == b'"' && jb[i + klen + 1] == b'"' && &jb[i + 1..i + 1 + klen] == kb {
+            return Some(i + klen + 2);
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Lightweight zero-dep extractor for numeric fields from a flat JSON object (`"key": 123.4`).
 fn extract_json_f64(json: &str, key: &str, default_val: f64) -> f64 {
-    let needle = format!("\"{}\"", key);
-    let pos = match json.find(&needle) {
-        Some(p) => p + needle.len(),
+    let pos = match find_json_key_end(json, key) {
+        Some(p) => p,
         None => return default_val,
     };
     let rest = &json[pos..];
@@ -624,8 +927,7 @@ fn extract_json_f64(json: &str, key: &str, default_val: f64) -> f64 {
 
 /// Extract a JSON string field (handling `\"`, `\\`, `\n`, `\r`, `\t`).
 fn extract_json_string(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{}\"", key);
-    let pos = json.find(&needle)? + needle.len();
+    let pos = find_json_key_end(json, key)?;
     let rest = &json[pos..];
     let colon = rest.find(':')? + 1;
     let after = rest[colon..].trim_start();
@@ -1016,5 +1318,84 @@ mod tests {
         dag.eval_batch(&[p], &mut out);
         assert!(out[0][0] > 0.0, "d_log_dps should be positive");
         assert!(out[0][1] > 0.0, "d_log_ehp should be positive");
+    }
+
+    #[test]
+    fn test_sim_combat_batch_paired_deltas_survival_ms_and_oom() {
+        let build_req = |rows: &[[f64; SIM_COMBAT_ITEM_F64S]], flags: u32| -> Vec<u8> {
+            let mut buf = Vec::with_capacity(32 + rows.len() * SIM_COMBAT_ITEM_F64S * 8);
+            buf.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+            buf.extend_from_slice(&12u32.to_le_bytes()); // boss_trials
+            buf.extend_from_slice(&16u32.to_le_bytes()); // map_trials
+            buf.extend_from_slice(&0u32.to_le_bytes()); // tier 0 = T15 Juiced
+            buf.extend_from_slice(&1u32.to_le_bytes()); // Balanced
+            buf.extend_from_slice(&flags.to_le_bytes());
+            buf.extend_from_slice(&2026i64.to_le_bytes());
+            for row in rows {
+                for &v in row {
+                    buf.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            buf
+        };
+        let decode_out = |bytes: &[u8], idx: usize| -> [f64; SIM_COMBAT_OUT_F64S] {
+            let mut out = [0.0f64; SIM_COMBAT_OUT_F64S];
+            let base = idx * SIM_COMBAT_OUT_F64S * 8;
+            for k in 0..SIM_COMBAT_OUT_F64S {
+                let s = base + k * 8;
+                out[k] = f64::from_le_bytes(bytes[s..s + 8].try_into().unwrap());
+            }
+            out
+        };
+
+        // Row 0: baseline mid-T15 build; Row 1: faster boots (+30% MS); Row 2: tankier (+1200 Life, capped res)
+        let base_row: [f64; SIM_COMBAT_ITEM_F64S] = [
+            450_000.0, 2600.0, 400.0, 700.0, 3500.0, 2000.0, 62.0, 75.0, 75.0, 10.0,
+            0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 80.0, 0.0, 110.0, 35.0, 2.5, 4.5, 10.0,
+        ];
+        let mut fast_boots = base_row;
+        fast_boots[22] = 6.0; // +33% movement speed
+        let mut tanky = base_row;
+        tanky[1] = 3900.0; // +1300 life
+        tanky[6] = 75.0;   // fire res capped
+        let mut oom_spike = base_row;
+        oom_spike[21] = 8.0; // 8 casts/sec * 35 mana = 280 mana/s >> 110 regen
+
+        // With SIM_FLAG_REAL_MANA enabled
+        let out_mana = sim_combat_batch_bytes(&build_req(
+            &[base_row, fast_boots, tanky, oom_spike],
+            SIM_FLAG_REAL_MANA,
+        ))
+        .unwrap();
+        let m_base = decode_out(&out_mana, 0);
+        let m_fast = decode_out(&out_mana, 1);
+        let m_tank = decode_out(&out_mana, 2);
+        let m_oom = decode_out(&out_mana, 3);
+
+        assert!(
+            m_fast[8] > m_base[8],
+            "Faster boots must increase maps/hr: base={} fast={}",
+            m_base[8],
+            m_fast[8]
+        );
+        assert!(
+            m_tank[5] >= m_base[5] && m_tank[10] > m_base[10],
+            "Tankier swap must improve survival/fitness: base=({},{}) tank=({},{})",
+            m_base[5],
+            m_base[10],
+            m_tank[5],
+            m_tank[10]
+        );
+        assert!(
+            m_oom[9] < m_base[9] - 0.10,
+            "Mana-starved speed spike must drop mana_uptime: base={} oom={}",
+            m_base[9],
+            m_oom[9]
+        );
+
+        // Without SIM_FLAG_REAL_MANA, mana_uptime stays 1.0 (zero fake OOM warnings!)
+        let out_nomana = sim_combat_batch_bytes(&build_req(&[oom_spike], 0)).unwrap();
+        let m_nomana = decode_out(&out_nomana, 0);
+        assert!((m_nomana[9] - 1.0).abs() < 1e-9);
     }
 }

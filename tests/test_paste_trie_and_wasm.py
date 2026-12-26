@@ -219,6 +219,7 @@ def test_wasm_node_live_paste_parsing_and_python_parity(built_wasm_path: Path) -
         "poe2_wasm_version",
         "poe2_wasm_graph_exchange_path",
         "poe2_wasm_sim_boss_batch",
+        "poe2_wasm_sim_combat_batch",
         "poe2_wasm_moddb_eval_batch",
         "poe2_wasm_paste_parse_item",
         "poe2_wasm_paste_evaluate_upgrade",
@@ -361,6 +362,19 @@ def test_wasm_node_live_evaluate_upgrade_and_core_engines(built_wasm_path: Path)
     boss_req.extend(struct.pack("<9dq", 200_000.0, 80_000.0, 3500.0, 1000.0, 5000.0, 800.0, 500.0, 200.0, 150.0, 42))
     boss_req.extend(struct.pack("<9dq", 200_000.0, 80_000.0, 3500.0, 1000.0, 5000.0, 800.0, 500.0, 200.0, 150.0, 99))
 
+    # 2b) Build 3-item full combat sim batch request (baseline, faster boots, OOM spike)
+    combat_req = bytearray(struct.pack("<6Iq", 3, 12, 16, 0, 1, 8, 2026))
+    c_base = [
+        450_000.0, 2600.0, 400.0, 700.0, 3500.0, 2000.0, 62.0, 75.0, 75.0, 10.0,
+        0.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 80.0, 0.0, 110.0, 35.0, 2.5, 4.5, 10.0,
+    ]
+    c_fast = list(c_base)
+    c_fast[22] = 6.0
+    c_oom = list(c_base)
+    c_oom[21] = 8.0
+    for row in (c_base, c_fast, c_oom):
+        combat_req.extend(struct.pack("<24d", *row))
+
     # 3) Build 2-variant moddb DAG eval request
     moddb_req = bytearray(struct.pack("<II", 2, 0))
     base16 = [2500.0, 500.0, 0.0, 4000.0, 1000.0, 100.0, 40.0, 50000.0, 30.0, 2.5, 7.0, 100.0, 75.0, 75.0, 75.0, 2500.0]
@@ -404,13 +418,19 @@ const inp = JSON.parse(fs.readFileSync(0, 'utf8'));
   const bossAggKillRate = bOut.readDoubleLE(2 * 40);
   const bossAggTtk = bOut.readDoubleLE(2 * 40 + 24);
 
+  const cOut = callBin('poe2_wasm_sim_combat_batch', inp.combat_hex, 1024);
+  const cBaseMph = cOut.readDoubleLE(0 * 88 + 8 * 8);
+  const cBaseMana = cOut.readDoubleLE(0 * 88 + 9 * 8);
+  const cFastMph = cOut.readDoubleLE(1 * 88 + 8 * 8);
+  const cOomMana = cOut.readDoubleLE(2 * 88 + 9 * 8);
+
   const mOut = callBin('poe2_wasm_moddb_eval_batch', inp.moddb_hex, 512);
   const v0Dps = mOut.readDoubleLE(0);
   const v0Ehp = mOut.readDoubleLE(8);
   const v1Dps = mOut.readDoubleLE(48);
   const v1Ehp = mOut.readDoubleLE(56);
 
-  console.log(JSON.stringify({ found, added, nRemoved, bossAggKillRate, bossAggTtk, v0Dps, v0Ehp, v1Dps, v1Ehp }));
+  console.log(JSON.stringify({ found, added, nRemoved, bossAggKillRate, bossAggTtk, cBaseMph, cBaseMana, cFastMph, cOomMana, v0Dps, v0Ehp, v1Dps, v1Ehp }));
 })().catch(err => { console.error(err); process.exit(1); });
 """
     res = bridge._run_node(
@@ -418,6 +438,7 @@ const inp = JSON.parse(fs.readFileSync(0, 'utf8'));
         {
             "graph_hex": graph_req.hex(),
             "boss_hex": boss_req.hex(),
+            "combat_hex": combat_req.hex(),
             "moddb_hex": moddb_req.hex(),
         },
     )
@@ -427,6 +448,8 @@ const inp = JSON.parse(fs.readFileSync(0, 'utf8'));
     assert 0.0 <= res["bossAggKillRate"] <= 1.0
     assert res["bossAggKillRate"] > 0.5
     assert res["bossAggTtk"] > 0.0
+    assert res["cFastMph"] > res["cBaseMph"]
+    assert res["cOomMana"] < res["cBaseMana"] - 0.10
     assert abs(res["v0Dps"]) < 1e-9
     assert abs(res["v0Ehp"]) < 1e-9
     assert res["v1Dps"] > 0.2
@@ -506,4 +529,114 @@ const binBytes = fs.readFileSync(inp.bin_path);
 """
     reloaded = bridge._run_node(js_init, {"bin_path": str(TEMPLATE_BIN)})
     assert reloaded["reloaded_count"] >= 5000
+
+
+def test_wasm_and_python_parity_unique_grants_skill_gloomform_vs_damnation_shroud(
+    built_wasm_path: Path,
+) -> None:
+    """Verify Unique `Grants Skill:` + `--------` dividers never drop explicit mods, matching PoB2 XML format 1:1."""
+    bridge = WasmAccelBridge(built_wasm_path)
+
+    gloomform_copy = """\
+Item Class: Body Armours
+Rarity: Unique
+Gloomform
+Waxed Jacket
+--------
+Evasion Rating: 120 (augmented)
+Energy Shield: 57 (augmented)
+--------
+Requirements:
+Level: 16
+Dex: 20
+Int: 20
+--------
+Item Level: 75
+--------
+Grants Skill: Level 16 Shadow Illusion
+--------
+127% increased Evasion and Energy Shield
++11 to Dexterity
++13% to Fire Resistance
+20% of Damage is taken from Mana before Life
+--------
+Fear is not the darkness itself,
+but the shape it wears when you blink.
+--------
+Corrupted
+"""
+    gloomform_pob = """\
+Rarity: UNIQUE
+Gloomform
+Waxed Jacket
+Item Level: 75
+Implicits: 1
+Grants Skill: Level 16 Shadow Illusion
+127% increased Evasion and Energy Shield
++11 to Dexterity
++13% to Fire Resistance
+20% of Damage is taken from Mana before Life
+Corrupted
+"""
+    damnation_shroud = """\
+Item Class: Body Armours
+Rarity: Rare
+Damnation Shroud
+Clandestine Jacket
+--------
+Evasion Rating: 358 (augmented)
+Energy Shield: 112 (augmented)
+--------
+Item Level: 78
+--------
+72% increased Evasion and Energy Shield
++6% to Lightning Resistance
+"""
+
+    parsed_wasm = bridge.parse_item(gloomform_copy)
+    parsed_py = parse_pasted_item(gloomform_copy, backend="python")
+    parsed_pob_wasm = bridge.parse_item(gloomform_pob)
+
+    assert parsed_wasm["rarity"] == "UNIQUE"
+    assert parsed_wasm["base_name"] == "Waxed Jacket"
+    assert parsed_wasm["corrupted"] is True
+    assert parsed_wasm["unrecognized_lines"] == []
+    assert parsed_wasm["armour_data"]["energy_shield"] == 57.0
+    assert parsed_wasm["armour_data"]["evasion"] == 120.0
+    assert any(m["stat"] == "FireResist" and m["value"] == 13.0 for m in parsed_wasm["mods"])
+    assert any(m["stat"] == "Dex" and m["value"] == 11.0 for m in parsed_wasm["mods"])
+
+    # 1:1 Rust WASM vs Python fallback parity
+    assert parsed_py["armour_data"] == parsed_wasm["armour_data"]
+    assert parsed_py["mods"] == parsed_wasm["mods"]
+    assert parsed_py["unrecognized_lines"] == []
+    assert parsed_py["corrupted"] is True
+
+    # Identical armour_data & mods between poe.ninja `--------` format and PoB2 XML format
+    assert parsed_pob_wasm["armour_data"] == parsed_wasm["armour_data"]
+    assert parsed_pob_wasm["mods"] == parsed_wasm["mods"]
+
+    # Comparing Damnation Shroud vs Gloomform gives identical deltas in both formats
+    baseline = {
+        "life": 2200.0,
+        "energy_shield": 600.0,
+        "evasion": 1800.0,
+        "total_dps": 45000.0,
+        "fire_res": 75.0,
+        "cold_res": 75.0,
+        "lightning_res": 75.0,
+    }
+    ev_copy = bridge.evaluate_upgrade(damnation_shroud, baseline, old_item=gloomform_copy)
+    ev_pob = bridge.evaluate_upgrade(damnation_shroud, baseline, old_item=gloomform_pob)
+
+    for ev in (ev_copy, ev_pob):
+        assert ev["has_unrecognized"] is False
+        assert ev["d_es_flat"] == pytest.approx(55.0)
+        assert ev["d_fire_res"] == pytest.approx(-13.0)
+        assert ev["d_lightning_res"] == pytest.approx(6.0)
+    assert ev_copy["d_es_flat"] == ev_pob["d_es_flat"]
+    assert ev_copy["d_fire_res"] == ev_pob["d_fire_res"]
+    assert ev_copy["d_lightning_res"] == ev_pob["d_lightning_res"]
+    assert ev_copy["ehp_pct_change"] == pytest.approx(ev_pob["ehp_pct_change"])
+
 

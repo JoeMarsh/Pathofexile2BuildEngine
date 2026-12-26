@@ -259,4 +259,64 @@ Implicits: 0
         assert_eq!(ad.armour_base, 115.0);
         assert!(ad.armour > 150.0, "expected rune-boosted armour, got {}", ad.armour);
     }
+
+    #[test]
+    fn test_unique_grants_skill_section_does_not_drop_explicit_mods() {
+        let tbl = load_table();
+        let gloomform_copy = "\
+Item Class: Body Armours
+Rarity: Unique
+Gloomform
+Waxed Jacket
+--------
+Evasion Rating: 120 (augmented)
+Energy Shield: 57 (augmented)
+--------
+Requirements:
+Level: 16
+Dex: 20
+Int: 20
+--------
+Item Level: 75
+--------
+Grants Skill: Level 16 Shadow Illusion
+--------
+127% increased Evasion and Energy Shield
++11 to Dexterity
++13% to Fire Resistance
+20% of Damage is taken from Mana before Life
+--------
+Fear is not the darkness itself,
+but the shape it wears when you blink.
+--------
+Corrupted
+";
+        let item = parse_clipboard_item(&tbl, gloomform_copy);
+        assert_eq!(item.rarity, ItemRarity::Unique);
+        assert_eq!(item.name, "Gloomform");
+        assert_eq!(item.base_name, "Waxed Jacket");
+        assert!(item.corrupted);
+        assert!(
+            item.unrecognized_lines.is_empty(),
+            "trailing flavour text should be ignored cleanly, got {:?}",
+            item.unrecognized_lines
+        );
+
+        let ad = item.armour_data.as_ref().expect("armour_data");
+        assert_eq!(ad.energy_shield, 57.0);
+        assert_eq!(ad.evasion, 120.0);
+
+        assert!(
+            item.mods
+                .iter()
+                .any(|m| tbl.stat_name(m.stat_id) == "FireResist" && m.value == 13.0),
+            "expected +13% Fire Resistance on Gloomform"
+        );
+        assert!(
+            item.mods
+                .iter()
+                .any(|m| tbl.stat_name(m.stat_id) == "Dex" && m.value == 11.0),
+            "expected +11 Dexterity on Gloomform"
+        );
+    }
 }

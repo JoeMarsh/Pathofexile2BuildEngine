@@ -702,8 +702,6 @@ class PasteTemplateTable:
         has_separators = "--------" in raw_lines[idx:]
         section_idx = 0
         in_req = False
-        seen_explicit = False
-        past_explicit = False
         pending_src: str | None = None
         implicit_countdown = 0
         cands: list[tuple[str, str, int]] = []
@@ -714,8 +712,6 @@ class PasteTemplateTable:
             if line == "--------":
                 in_req = False
                 pending_src = None
-                if seen_explicit:
-                    past_explicit = True
                 section_idx += 1
                 continue
             if line == "Corrupted":
@@ -849,8 +845,6 @@ class PasteTemplateTable:
                 continue
             if line.startswith("(") and line.endswith(")") and "% " not in line:
                 continue
-            if past_explicit and has_separators and rarity in ("UNIQUE", "RELIC"):
-                continue
 
             src = pending_src or (
                 "implicit"
@@ -911,8 +905,6 @@ class PasteTemplateTable:
                 src = "rune"
             if not cleaned:
                 continue
-            if src in ("explicit", "crafted", "fractured", "desecrated", "mutated"):
-                seen_explicit = True
             cands.append((cleaned, src, section_idx))
 
         base = self.find_base(base_name, req["level"] or None, item_class)
@@ -942,7 +934,8 @@ class PasteTemplateTable:
 
         working_mods: list[dict[str, Any]] = []
         matched_lines: list[dict[str, Any]] = []
-        unrecognized_lines: list[str] = []
+        raw_unrecognized: list[tuple[int, str, str]] = []
+        last_real_mod_section: int | None = None
 
         ci = 0
         while ci < len(cands):
@@ -958,6 +951,13 @@ class PasteTemplateTable:
                     matched_text = comb
             if hit is not None:
                 tpl, nums = hit
+                if (
+                    sec != 65535
+                    and not tpl["key"].startswith("grants skill:")
+                    and src not in ("implicit", "enchant", "rune")
+                ):
+                    if last_real_mod_section is None or sec > last_real_mod_section:
+                        last_real_mod_section = sec
                 li = len(matched_lines)
                 m_start = len(working_mods)
                 for md in tpl["mods"]:
@@ -988,8 +988,20 @@ class PasteTemplateTable:
                 })
                 ci += step
             else:
-                unrecognized_lines.append(text)
+                raw_unrecognized.append((sec, src, text))
                 ci += 1
+
+        is_unique_with_seps = has_separators and rarity in ("UNIQUE", "RELIC")
+        unrecognized_lines: list[str] = []
+        for sec, src, text in raw_unrecognized:
+            is_trailing_flavour = (
+                is_unique_with_seps
+                and src == "explicit"
+                and last_real_mod_section is not None
+                and sec > last_real_mod_section
+            )
+            if not is_trailing_flavour:
+                unrecognized_lines.append(text)
 
         # Exact PoB2 local weapon/armour computation
         def calc_local(stat: str, mtype: str, flags: int = 0) -> float:
