@@ -1,0 +1,23 @@
+[package]
+name = "poe2_gpu"
+version = "0.1.0"
+edition = "2021"
+description = "Opt-in RTX/CUDA pure-PTX GPU megabatch compute backend (zero external crates, zero CUDA SDK)"
+license = "MIT"
+
+[workspace]
+
+[lib]
+name = "poe2_gpu"
+crate-type = ["rlib", "cdylib"]
+
+[[bin]]
+name = "poe2_gpu_bench"
+path = "src/bin/poe2_gpu_bench.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

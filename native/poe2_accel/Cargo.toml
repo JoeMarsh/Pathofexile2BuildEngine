@@ -4,6 +4,7 @@ members = [
     "crates/poe2_graph",
     "crates/poe2_sim",
     "crates/poe2_moddb",
+    "crates/poe2_calcs",
     "crates/poe2_accel_ffi",
 ]
 

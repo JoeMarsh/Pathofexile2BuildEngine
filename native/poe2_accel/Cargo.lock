@@ -12,6 +12,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "poe2_calcs"
+version = "0.1.0"
+dependencies = [
+ "poe2_moddb",
+]
+
+[[package]]
 name = "poe2_graph"
 version = "0.1.0"
 

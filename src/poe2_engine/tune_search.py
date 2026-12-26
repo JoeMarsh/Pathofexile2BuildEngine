@@ -8,6 +8,7 @@ pricing and simulation) says that the build got better.
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 from copy import deepcopy
@@ -177,12 +178,58 @@ def _worth(vec, tilt):
     return DAMAGE * v[0] + tilt * (0.6 * v[1] + 0.2 * v[2] + 0.2 * v[3]) + 0.002 * min(60.0, max(0.0, float(vec[4])))
 
 
+def _score_nodes_accel(worker, node_ids, include_allocated=True):
+    """Opt-in Rust ModDB node screening (`POE2_USE_RUST_ACCEL_MODDB=1`), routing any NeedsOracle node to PoB2."""
+    ids = [int(n) for n in node_ids]
+    if not ids:
+        return {}
+    if os.environ.get("POE2_USE_RUST_ACCEL_MODDB", "").strip().lower() in ("1", "true", "yes", "on"):
+        try:
+            from . import native_accel
+
+            if native_accel.is_available() and hasattr(worker, "export_moddb_snapshot"):
+                snap = worker.export_moddb_snapshot(include_nodes=ids)
+                if snap.get("ok"):
+                    rust_snap = native_accel.RustModDbSnapshot.from_lua_snapshot(snap)
+                    if rust_snap is not None:
+                        cand_nodes = snap.get("candidateNodes") or {}
+                        batch_ids = []
+                        batch_deltas = []
+                        fallback_ids = []
+                        for nid in ids:
+                            meta = cand_nodes.get(str(nid))
+                            if meta is None:
+                                fallback_ids.append(nid)
+                                continue
+                            if not include_allocated and meta.get("isAllocated"):
+                                continue
+                            batch_ids.append(nid)
+                            batch_deltas.append(meta)
+                        scores = {}
+                        if batch_deltas:
+                            _, results = rust_snap.eval_deltas_batch(batch_deltas)
+                            for nid, res in zip(batch_ids, results):
+                                if res.get("exact"):
+                                    scores[str(nid)] = list(res["metrics"])
+                                else:
+                                    fallback_ids.append(nid)
+                        if fallback_ids:
+                            oracle = worker.score_passive_nodes(
+                                node_ids=fallback_ids, include_allocated=include_allocated
+                            ).get("scores") or {}
+                            scores.update(oracle)
+                        return scores
+        except Exception:
+            pass
+    return worker.score_passive_nodes(node_ids=ids, include_allocated=include_allocated).get("scores") or {}
+
+
 def _tree_edits(worker, gd, spec):
     """Swaps of the least valuable leaves for a nearby notable."""
     graph, root = _graph(gd, spec)
     used = set(map(int, spec["nodes"])) & set(graph)
     near = nx.multi_source_dijkstra_path_length(graph, sorted(used | {root}), cutoff=REACH)
-    raw = worker.score_passive_nodes(node_ids=sorted(near), include_allocated=True).get("scores") or {}
+    raw = _score_nodes_accel(worker, sorted(near), include_allocated=True)
     for tilt in TILTS:
         value = {int(n): _worth(v, tilt) for n, v in raw.items()}
         worth = lambda n: value.get(n, 0.0)
@@ -208,7 +255,7 @@ def _anoint_edits(worker, gd, spec, tier):
     taken = {gd.nodes[int(n)]["name"].casefold() for n in spec["nodes"]} | {ANOINT.search(spec["items"][at]["raw"]).group(1).casefold()}
     ids = {n: meta["name"] for n, meta in gd.nodes.items() if meta.get("isNotable") and meta["name"] in recipes
            and _anoint_recipe_max_tier(recipes[meta["name"]]) <= cap and meta["name"].casefold() not in taken}
-    raw = worker.score_passive_nodes(node_ids=sorted(ids), include_allocated=False).get("scores") or {}
+    raw = _score_nodes_accel(worker, sorted(ids), include_allocated=False)
     for tilt in TILTS:
         for n, vec in raw.items():
             trial = dict(spec, items=[dict(i) for i in spec["items"]])

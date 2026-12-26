@@ -1,0 +1,389 @@
+//! Mirror of PoB2 Preview `src/Modules/CalcActiveSkill.lua`.
+//!
+//! Resolves `SkillFlags`, `ModFlag`/`KeywordFlag` masks, PoE2 two-stage damage
+//! conversion (`Phys -> Light -> Cold -> Fire -> Chaos`, non-inheriting, scaled
+//! to 100%), gain-as-extra table, and flat base damage assembly.
+
+use alloc::string::String;
+use poe2_moddb::math_nostd::f64_max;
+use poe2_moddb::{
+    ConversionMatrix, KeywordFlag, ModFlag, ModType, QueryView, WellKnownStats,
+};
+
+use crate::calc_tools::validate_convert;
+
+/// Active skill boolean flags mirroring `mainSkill.skillFlags`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SkillFlags {
+    pub attack: bool,
+    pub spell: bool,
+    pub melee: bool,
+    pub projectile: bool,
+    pub area: bool,
+    pub dot: bool,
+    pub hit: bool,
+    pub self_cast: bool,
+    pub dual_wielding: bool,
+    pub both_weapon_attack: bool,
+    pub warcry: bool,
+    pub totem: bool,
+    pub trap: bool,
+    pub mine: bool,
+    pub channel: bool,
+    pub triggered: bool,
+    pub show_average: bool,
+    pub use_full_dps: bool,
+    pub ignite: bool,
+    pub bleed: bool,
+    pub poison: bool,
+    pub cannot_be_evaded: bool,
+    pub has_triggers_or_minions: bool,
+    pub unscalable_damage: bool,
+}
+
+impl SkillFlags {
+    /// Derive PoB2 `ModFlag` / `KeywordFlag` masks if not explicitly provided.
+    pub fn derive_mod_and_kw_flags(&self) -> (u64, u32) {
+        let mut mf = 0u64;
+        let mut kf = 0u32;
+        if self.attack {
+            mf |= ModFlag::Attack | ModFlag::Weapon;
+            kf |= KeywordFlag::Attack;
+        }
+        if self.spell {
+            mf |= ModFlag::Spell | ModFlag::Cast;
+            kf |= KeywordFlag::Spell;
+        }
+        if self.hit || (!self.dot && (self.attack || self.spell)) {
+            mf |= ModFlag::Hit;
+            kf |= KeywordFlag::Hit;
+        }
+        if self.dot {
+            mf |= ModFlag::Dot;
+        }
+        if self.melee {
+            mf |= ModFlag::Melee;
+            if self.hit {
+                mf |= ModFlag::MeleeHit;
+            }
+        }
+        if self.projectile {
+            mf |= ModFlag::Projectile;
+        }
+        if self.area {
+            mf |= ModFlag::Area;
+        }
+        if self.warcry {
+            kf |= KeywordFlag::Warcry;
+        }
+        if self.totem {
+            kf |= KeywordFlag::Totem;
+        }
+        if self.trap {
+            mf |= ModFlag::Trap;
+            kf |= KeywordFlag::Trap;
+        }
+        if self.mine {
+            kf |= KeywordFlag::Mine;
+        }
+        if self.ignite {
+            kf |= KeywordFlag::Ignite | KeywordFlag::Ailment | KeywordFlag::Fire;
+        }
+        if self.bleed {
+            kf |= KeywordFlag::Bleed | KeywordFlag::Ailment | KeywordFlag::Physical;
+        }
+        if self.poison {
+            kf |= KeywordFlag::Poison | KeywordFlag::Ailment | KeywordFlag::Chaos;
+        }
+        (mf, kf)
+    }
+}
+
+/// Complete active skill configuration for `poe2_calcs`.
+#[derive(Clone, Debug)]
+pub struct ActiveSkillConfig {
+    pub main_socket_group: u32,
+    pub skill_name: String,
+    pub flags: SkillFlags,
+    pub mod_flags: u64,
+    pub kw_flags: u32,
+    pub full_dps_groups: u32,
+    pub active_skill_count: u32,
+    /// Per-type base min/max damage already including weapon/skill base and `baseMultiplier`
+    /// (as exported in `skillMeta.baseDamages` or supplied directly by caller).
+    pub base_min: [f64; 5],
+    pub base_max: [f64; 5],
+    /// Raw weapon or skill source damage (before `baseMultiplier` and added damage).
+    pub source_min: [f64; 5],
+    pub source_max: [f64; 5],
+    pub has_source_damage: bool,
+    pub base_multiplier: f64,
+    pub damage_effectiveness: f64,
+    pub base_crit: f64,
+    pub crit_chance_cap: f64,
+    pub base_time: f64,
+    pub action_speed_mod_override: Option<f64>,
+    pub cooldown_base: f64,
+    pub stored_uses: u32,
+    pub repeats: f64,
+    pub trap_batch_size: f64,
+    pub mana_cost_base: f64,
+    pub dps_multiplier: f64,
+    pub quantity_multiplier: f64,
+    pub cull_multiplier: f64,
+    pub reservation_dps_multiplier: f64,
+    pub pre_built_conversion: Option<ConversionMatrix>,
+    pub skill_damage_base_added_min: [f64; 5],
+    pub skill_damage_base_added_max: [f64; 5],
+    /// Optional explicit energy trigger parameters (for meta gems).
+    pub energy_per_cast_time_ms: f64,
+    pub trigger_max_energy: f64,
+}
+
+impl Default for ActiveSkillConfig {
+    fn default() -> Self {
+        Self {
+            main_socket_group: 1,
+            skill_name: String::new(),
+            flags: SkillFlags {
+                spell: true,
+                hit: true,
+                self_cast: true,
+                ..SkillFlags::default()
+            },
+            mod_flags: ModFlag::Spell | ModFlag::Cast | ModFlag::Hit,
+            kw_flags: KeywordFlag::Spell | KeywordFlag::Hit,
+            full_dps_groups: 0,
+            active_skill_count: 1,
+            base_min: [0.0; 5],
+            base_max: [0.0; 5],
+            source_min: [0.0; 5],
+            source_max: [0.0; 5],
+            has_source_damage: false,
+            base_multiplier: 1.0,
+            damage_effectiveness: 1.0,
+            base_crit: 5.0,
+            crit_chance_cap: 100.0,
+            base_time: 1.0,
+            action_speed_mod_override: None,
+            cooldown_base: 0.0,
+            stored_uses: 1,
+            repeats: 1.0,
+            trap_batch_size: 1.0,
+            mana_cost_base: 0.0,
+            dps_multiplier: 1.0,
+            quantity_multiplier: 1.0,
+            cull_multiplier: 1.0,
+            reservation_dps_multiplier: 1.0,
+            pre_built_conversion: None,
+            skill_damage_base_added_min: [0.0; 5],
+            skill_damage_base_added_max: [0.0; 5],
+            energy_per_cast_time_ms: 0.0,
+            trigger_max_energy: 0.0,
+        }
+    }
+}
+
+/// Build the PoE2 two-stage `ConversionMatrix` directly from `view` (`skill_db` layered over `player_db`).
+///
+/// Mirrors `CalcOffence.lua:processDamageConversion` & PoE2's two-stage rule:
+/// - Skill conversion (`SkillDamageConvertTo*`, `Skill<From>DamageConvertTo*`) takes priority,
+///   capped at 100%.
+/// - Global conversion (`DamageConvertTo*`, `<From>DamageConvertTo*`,
+///   `ElementalDamageConvertTo*`, `NonChaosDamageConvertTo*`) fills any remaining share.
+/// - Gain-as-extra (`DamageGainAs*`, `<From>DamageGainAs<To>`, `<From>DamageAs<To>`,
+///   `Skill<From>DamageGainAs<To>`, `ElementalDamageGainAs*`, `NonChaosDamageGainAs*`)
+///   does NOT reduce the remainder.
+///
+/// If `view` has no conversion stats at all and `fallback` is `Some(m)`, returns `m`.
+pub fn build_conversion_table(
+    view: &QueryView<'_>,
+    stats: &WellKnownStats,
+    fallback: Option<&ConversionMatrix>,
+) -> ConversionMatrix {
+    let mut mat = ConversionMatrix::default();
+    let mut any_mod_found = false;
+
+    for src in 0..5 {
+        let is_ele = src == 1 || src == 2 || src == 3;
+        let is_non_chaos = src != 4;
+
+        let mut skill_raw = [0.0f64; 5];
+        let mut global_raw = [0.0f64; 5];
+        for dst in 0..5 {
+            if dst == src {
+                continue;
+            }
+            let sc = view.sum(ModType::Base, stats.skill_convert_to[src][dst]);
+            if sc > 0.0 {
+                skill_raw[dst] = sc;
+                any_mod_found = true;
+            }
+            let gc = view.sum_multi(
+                ModType::Base,
+                &[
+                    stats.convert_to[src][dst],
+                    if is_ele {
+                        stats.ele_convert_to[dst]
+                    } else {
+                        poe2_moddb::STAT_UNSET
+                    },
+                    if is_non_chaos {
+                        stats.non_chaos_convert_to[dst]
+                    } else {
+                        poe2_moddb::STAT_UNSET
+                    },
+                ],
+            );
+            if gc > 0.0 {
+                global_raw[dst] = gc;
+                any_mod_found = true;
+            }
+
+            let gain_pct = view.sum_multi(
+                ModType::Base,
+                &[
+                    stats.gain_as[src][dst],
+                    stats.dmg_as[src][dst],
+                    stats.skill_gain_as[src][dst],
+                    stats.global_gain_as[dst],
+                    if is_ele {
+                        stats.ele_gain_as[dst]
+                    } else {
+                        poe2_moddb::STAT_UNSET
+                    },
+                    if is_non_chaos {
+                        stats.non_chaos_gain_as[dst]
+                    } else {
+                        poe2_moddb::STAT_UNSET
+                    },
+                ],
+            );
+            if gain_pct > 0.0 {
+                mat.gain[src][dst] = gain_pct * 0.01;
+                any_mod_found = true;
+            }
+        }
+
+        // PoB2 rule: skill conversion scales first up to 100%, global conversion scales into remaining share.
+        let (skill_frac, skill_rem) = validate_convert(&skill_raw, src);
+        let (global_frac, global_rem) = validate_convert(&global_raw, src);
+        let mut used_total = 0.0;
+        for dst in 0..5 {
+            if dst == src {
+                continue;
+            }
+            let combined = skill_frac[dst] + global_frac[dst] * skill_rem;
+            mat.convert[src][dst] = combined;
+            used_total += combined;
+        }
+        let _ = global_rem;
+        mat.remain[src] = f64_max(0.0, 1.0 - used_total);
+    }
+
+    if !any_mod_found {
+        if let Some(fb) = fallback {
+            return fb.clone();
+        }
+    }
+    mat
+}
+
+/// Apply PoB2 `CalcOffence.lua:199-231` conversion and gain-as-extra to base min/max damage.
+/// Order: `[Physical(0), Lightning(1), Cold(2), Fire(3), Chaos(4)]`.
+pub fn apply_conversion_and_gain_matrix(
+    base_min: &[f64; 5],
+    base_max: &[f64; 5],
+    conv: &ConversionMatrix,
+) -> ([f64; 5], [f64; 5]) {
+    let mut converted_min = [0.0f64; 5];
+    let mut converted_max = [0.0f64; 5];
+
+    // Forward pass in PoE2 order: Phys -> Light -> Cold -> Fire -> Chaos.
+    for dst in 0..5 {
+        for src in 0..5 {
+            if src == dst {
+                continue;
+            }
+            let mult = conv.convert[src][dst];
+            if mult > 0.0 {
+                converted_min[dst] += base_min[src] * mult;
+                converted_max[dst] += base_max[src] * mult;
+            }
+        }
+    }
+
+    let mut gained_min = [0.0f64; 5];
+    let mut gained_max = [0.0f64; 5];
+    for dst in 0..5 {
+        for src in 0..5 {
+            let gain = conv.gain[src][dst];
+            if gain > 0.0 {
+                let src_min = base_min[src] * conv.remain[src] + converted_min[src];
+                let src_max = base_max[src] * conv.remain[src] + converted_max[src];
+                gained_min[dst] += src_min * gain;
+                gained_max[dst] += src_max * gain;
+            }
+        }
+    }
+
+    let mut out_min = [0.0f64; 5];
+    let mut out_max = [0.0f64; 5];
+    for i in 0..5 {
+        out_min[i] = base_min[i] * conv.remain[i] + converted_min[i] + gained_min[i];
+        out_max[i] = base_max[i] * conv.remain[i] + converted_max[i] + gained_max[i];
+    }
+    (out_min, out_max)
+}
+
+/// Resolve per-type base min/max damage before conversion.
+///
+/// When `cfg.base_min`/`cfg.base_max` are populated (from weapon/skill evaluation),
+/// those represent the base + added damage before conversion (matching `MinBase`/`MaxBase`
+/// in PoB2 Preview). If only `source_min`/`source_max` are provided, adds flat
+/// `PhysicalMin..ChaosMax` from `view` scaled by `damage_effectiveness` and `base_multiplier`.
+pub fn resolve_base_damage(
+    cfg: &ActiveSkillConfig,
+    view: &QueryView<'_>,
+    stats: &WellKnownStats,
+) -> ([f64; 5], [f64; 5]) {
+    let mut any_base = false;
+    for i in 0..5 {
+        if cfg.base_min[i] > 0.0 || cfg.base_max[i] > 0.0 {
+            any_base = true;
+            break;
+        }
+    }
+    if any_base {
+        return (cfg.base_min, cfg.base_max);
+    }
+
+    let mut out_min = [0.0f64; 5];
+    let mut out_max = [0.0f64; 5];
+    let added_global_mod = view.calc_mod(&[stats.added_damage]);
+    let eff = if cfg.damage_effectiveness > 0.0 {
+        cfg.damage_effectiveness
+    } else {
+        cfg.base_multiplier
+    };
+    let base_mult = if cfg.base_multiplier > 0.0 {
+        cfg.base_multiplier
+    } else {
+        1.0
+    };
+    for i in 0..5 {
+        let type_added_mod = view.calc_mod(&[stats.added_type_damage[i]]) * added_global_mod;
+        let flat_min = view.sum(ModType::Base, stats.min_damage[i]) * type_added_mod
+            + cfg.skill_damage_base_added_min[i];
+        let flat_max = view.sum(ModType::Base, stats.max_damage[i]) * type_added_mod
+            + cfg.skill_damage_base_added_max[i];
+        if cfg.flags.attack && cfg.has_source_damage {
+            out_min[i] = f64_max(0.0, (cfg.source_min[i] + flat_min) * base_mult);
+            out_max[i] = f64_max(0.0, (cfg.source_max[i] + flat_max) * base_mult);
+        } else {
+            out_min[i] = f64_max(0.0, cfg.source_min[i] + flat_min * eff);
+            out_max[i] = f64_max(0.0, cfg.source_max[i] + flat_max * eff);
+        }
+    }
+    (out_min, out_max)
+}

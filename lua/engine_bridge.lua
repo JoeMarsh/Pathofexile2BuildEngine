@@ -5303,6 +5303,220 @@ function ENGINE_EVAL_TREE_FAST(jsonPatch)
 	return dkjson.encode(result)
 end
 
+-- Zero-JSON C-FFI tree evaluation bridge (lazy `pcall(require, "ffi")`).
+-- Mirrors ENGINE_EVAL_TREE_FAST without dkjson.decode / dkjson.encode overhead.
+local _treeFfiInit = false
+local _treeFfi = nil
+local function _ensureTreeFfi()
+	if _treeFfiInit then
+		return _treeFfi
+	end
+	_treeFfiInit = true
+	local ok, ffi = pcall(require, "ffi")
+	if not ok or not ffi then
+		return nil
+	end
+	local defOk = pcall(ffi.cdef, [[
+		typedef struct {
+			int32_t ok;
+			int32_t active_weapon_set;
+			double total_dps;
+			double total_dot;
+			double combined_dps;
+			double full_dps;
+			double total_ehp;
+			double phys_max_hit;
+			double fire_max_hit;
+			double cold_max_hit;
+			double lightning_max_hit;
+			double chaos_max_hit;
+			double life;
+			double mana;
+			double es;
+			double spirit;
+			double spirit_unreserved;
+			double armour;
+			double evasion;
+			double str_val;
+			double dex_val;
+			double int_val;
+			double req_str;
+			double req_dex;
+			double req_int;
+			double speed;
+			double crit_chance;
+			double crit_mult;
+			double hit_chance;
+			double mana_regen;
+			double mana_cost;
+			int32_t disabled_slots;
+			int32_t _pad;
+		} PoE2TreeFfiOut;
+
+		typedef struct {
+			int32_t class_id;
+			int32_t ascendancy_id;
+			int32_t active_weapon_set;
+			int32_t node_count;
+			const int32_t* nodes;
+			int32_t attr_count;
+			int32_t ws_count;
+			const int32_t* attr_pairs;
+			const int32_t* ws_pairs;
+			PoE2TreeFfiOut* out;
+		} PoE2TreeFfiReq;
+	]])
+	if not defOk then
+		return nil
+	end
+	_treeFfi = ffi
+	return ffi
+end
+
+local _TREE_FFI_EMPTY_PATCH = {}
+
+function ENGINE_EVAL_TREE_FAST_FFI(addrStr)
+	local ffi = _ensureTreeFfi()
+	if not ffi then
+		return "no_ffi"
+	end
+	if not _initialized then
+		ENGINE_INIT()
+	end
+	if type(addrStr) ~= "string" or addrStr == "" then
+		return "0:missing_addr"
+	end
+	local ptrVal
+	local hiStr, loStr = addrStr:match("^(%d+):(%d+)$")
+	if hiStr then
+		ptrVal = ffi.cast("uintptr_t", tonumber(hiStr)) * 0x100000000ULL + ffi.cast("uintptr_t", tonumber(loStr))
+	else
+		local rawNum = tonumber(addrStr)
+		if not rawNum then
+			return "0:bad_addr"
+		end
+		ptrVal = ffi.cast("uintptr_t", rawNum)
+	end
+	local req = ffi.cast("PoE2TreeFfiReq*", ptrVal)
+	if req == nil or req.out == nil then
+		return "0:null_ptr"
+	end
+	local out = req.out
+	out.ok = 0
+
+	local previous = build.itemsTab.previewTree
+	build.itemsTab.previewTree = true
+	local ok, runErr = pcall(function()
+		local classId = (req.class_id >= 0) and tonumber(req.class_id) or build.spec.curClassId
+		local ascendId = (req.ascendancy_id >= 0) and tonumber(req.ascendancy_id) or build.spec.curAscendClassId
+		local nodeList = {}
+		local nNodes = tonumber(req.node_count) or 0
+		if nNodes > 0 and req.nodes ~= nil then
+			local nodesPtr = req.nodes
+			for i = 0, nNodes - 1 do
+				nodeList[i + 1] = tonumber(nodesPtr[i])
+			end
+		end
+		local weaponSets = {}
+		local nWs = tonumber(req.ws_count) or 0
+		if nWs > 0 and req.ws_pairs ~= nil then
+			local wsPtr = req.ws_pairs
+			for i = 0, nWs - 1 do
+				local nid = tonumber(wsPtr[i * 2])
+				local ws = tonumber(wsPtr[i * 2 + 1])
+				if nid and ws then
+					weaponSets[nid] = ws
+				end
+			end
+		end
+		local attrChoices = nil
+		local nAttr = tonumber(req.attr_count) or 0
+		if nAttr > 0 and req.attr_pairs ~= nil then
+			attrChoices = {}
+			local attrPtr = req.attr_pairs
+			for i = 0, nAttr - 1 do
+				local nid = tonumber(attrPtr[i * 2])
+				local ch = tonumber(attrPtr[i * 2 + 1])
+				if nid and ch then
+					attrChoices[tostring(nid)] = ch
+				end
+			end
+		end
+		addQuestPassives(nodeList)
+		ensureReplacementAscStartNode(classId, ascendId, nodeList)
+		nodeList = filterUnlockedNodeList(classId, ascendId, nodeList)
+		local hashOverrides = buildAttributeHashOverrides(attrChoices, nodeList)
+		build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
+		if req.active_weapon_set >= 0 and build.itemsTab and build.itemsTab.activeItemSet then
+			local activeWs = tonumber(req.active_weapon_set) or 1
+			build.itemsTab.activeItemSet.weaponSet = activeWs
+			build.itemsTab.activeItemSet.useSecondWeaponSet = (activeWs == 2)
+		end
+		syncAllocatedTreeJewels()
+		local hasRadiusLeapJewel = (_currentUniqueJewel and _currentUniqueJewel:lower():find("without being connected", 1, true)) ~= nil
+		if not hasRadiusLeapJewel and build.itemsTab and build.itemsTab.sockets and build.itemsTab.items then
+			for nidSock, sock in pairs(build.itemsTab.sockets) do
+				if sock.selItemId and sock.selItemId > 0 and build.spec.allocNodes and build.spec.allocNodes[nidSock] ~= nil then
+					local jit = build.itemsTab.items[sock.selItemId]
+					if jit and type(jit.raw) == "string" and jit.raw:lower():find("without being connected", 1, true) then
+						hasRadiusLeapJewel = true
+						break
+					end
+				end
+			end
+		end
+		if hasRadiusLeapJewel then
+			build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
+			syncAllocatedTreeJewels()
+		end
+		build.buildFlag = true
+		buildPatchOutput(_TREE_FFI_EMPTY_PATCH)
+	end)
+	build.itemsTab.previewTree = previous
+	if not ok then
+		return "0:" .. tostring(runErr)
+	end
+	local okM, result = pcall(collectBuildMetrics, false, nil)
+	if not okM or not result or not result.stats then
+		return "0:" .. tostring(result)
+	end
+	local s = result.stats
+	out.ok = 1
+	out.active_weapon_set = tonumber(result.activeWeaponSet) or 1
+	out.total_dps = s.totalDPS or 0
+	out.total_dot = s.totalDotDPS or 0
+	out.combined_dps = s.combinedDPS or 0
+	out.full_dps = s.fullDPS or 0
+	out.total_ehp = s.totalEHP or 0
+	out.phys_max_hit = s.physMaxHit or 0
+	out.fire_max_hit = s.fireMaxHit or 0
+	out.cold_max_hit = s.coldMaxHit or 0
+	out.lightning_max_hit = s.lightningMaxHit or 0
+	out.chaos_max_hit = s.chaosMaxHit or 0
+	out.life = s.life or 0
+	out.mana = s.mana or 0
+	out.es = s.energyShield or 0
+	out.spirit = s.spirit or 0
+	out.spirit_unreserved = s.spiritUnreserved or 0
+	out.armour = s.armour or 0
+	out.evasion = s.evasion or 0
+	out.str_val = s.str or 0
+	out.dex_val = s.dex or 0
+	out.int_val = s.int or 0
+	out.req_str = s.reqStr or 0
+	out.req_dex = s.reqDex or 0
+	out.req_int = s.reqInt or 0
+	out.speed = s.speed or 0
+	out.crit_chance = s.critChance or 0
+	out.crit_mult = s.critMultiplier or 0
+	out.hit_chance = s.hitChance or 0
+	out.mana_regen = s.manaRegen or 0
+	out.mana_cost = s.manaCost or 0
+	out.disabled_slots = (s.disabledItemSlots and #s.disabledItemSlots) or 0
+	out._pad = 0
+	return "1"
+end
+
 function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 	if not _initialized then
 		ENGINE_INIT()
