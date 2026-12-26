@@ -162,17 +162,39 @@ def has_pyromantic_pact(
     game_data: "GameData | None",
     allocated_nodes: list[int] | tuple[int, ...] | set[int] | None,
 ) -> bool:
-    """Return True when Infernalist's Pyromantic Pact (replacing Maximum Mana with Infernal Flame) is allocated."""
+    """Return True ONLY when an allocated node replaces Maximum Mana with Infernal Flame.
+
+    In PoE2 1.0 (node 34419), Infernalist's Pyromantic Pact was reworked to grant extra Fire
+    damage scaling with Mana + extra Mana cost rather than replacing Mana with Infernal Flame,
+    so 1.0 Pyromantic Pact returns False while legacy 0.4/0.5 Infernal Flame nodes return True.
+    """
     if game_data is None or not allocated_nodes:
         return False
     for nid in allocated_nodes:
         nd = game_data.nodes.get(int(nid))
         if not isinstance(nd, dict):
             continue
-        if str(nd.get("name", "")).strip().lower() == "pyromantic pact":
-            return True
         st_low = " ".join(str(s) for s in (nd.get("stats") or ())).lower()
-        if "grants skill: pyromantic pact" in st_low:
+        if "infernal flame" in st_low or "replaces maximum mana" in st_low:
+            return True
+    return False
+
+
+def has_pyromantic_pact_1_0(
+    game_data: "GameData | None",
+    allocated_nodes: list[int] | tuple[int, ...] | set[int] | None,
+) -> bool:
+    """Return True when the reworked PoE2 1.0 Pyromantic Pact (Mana-scaling extra Fire, no Infernal Flame) is allocated."""
+    if game_data is None or not allocated_nodes:
+        return False
+    for nid in allocated_nodes:
+        nd = game_data.nodes.get(int(nid))
+        if not isinstance(nd, dict):
+            continue
+        st_low = " ".join(str(s) for s in (nd.get("stats") or ())).lower()
+        if "infernal flame" in st_low or "replaces maximum mana" in st_low:
+            continue
+        if str(nd.get("name", "")).strip().lower() == "pyromantic pact" or "grants skill: pyromantic pact" in st_low:
             return True
     return False
 

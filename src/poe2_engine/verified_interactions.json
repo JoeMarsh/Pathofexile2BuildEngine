@@ -1746,7 +1746,7 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "The manual rotation rejects one-button and negative Spirit controls. Check actual pack kills separately from surviving boss extraction."
+            "note": "The manual rotation rejects one-button and negative Spirit controls; stage1_packages.py skill_granting_core and driver_payoff.py herald_decay score verified Blade Vortex + Herald of Chayula jointly with 1H Dagger dual-wield support (tests/test_stage1_packages.py, tests/test_driver_payoff.py). Check actual pack kills separately from surviving boss extraction."
           },
           "combat_lab": {
             "state": "missing",
@@ -10432,7 +10432,7 @@
         "systems": {
           "trainer": {
             "state": "tested",
-            "note": "The search tries the pair in the third weapon set, or in the second one if that only repeats the main weapons.",
+            "note": "The search tries the pair in the third weapon set, or in the second one if that only repeats the main weapons; stage1_packages.py frenzy_refill_core surfaces Greentusk pair + Engage via try_charge_setup for SkillConsumesFrenzyChargesOnUse skills (tests/test_stage1_packages.py).",
             "test": "tests/test_charge_discovery.py::test_charge_proposal_needs_actual_hit_eligibility",
             "patch": "poe2_1.0"
           },
@@ -14303,12 +14303,12 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "Offers Curses as main skills only with an open rule, always with the support and the boots.",
+            "note": "Offers Curses as main skills only with an open rule, always with the support and the boots; stage1_packages.py skill_granting_core emits verified doedre_toads packages and driver_payoff.py detects curse_toads (tests/test_stage1_packages.py, tests/test_driver_payoff.py).",
             "test": "tests/test_toads.py::test_a_closed_rule_offers_nothing_and_pays_nothing"
           },
           "optimizer": {
             "state": "partial",
-            "note": "An imported Curse with the support is read as a toad build. While the rule is closed it has no damage.",
+            "note": "An imported Curse with the support is read as a toad build. While the rule is closed it has no damage; game_combo_edges.py extracts Doedre's Undoing -> Dark Consequences as Tier 1 for combo_discovery.py (tests/test_game_combo_edges.py).",
             "test": "tests/test_toads.py::test_toads_never_leak_into_a_curse"
           },
           "combat_lab": {
@@ -15753,6 +15753,36 @@
             }
           ]
         },
+        "second_skill_budgeted": {
+          "kind": "benefit",
+          "state": "supported",
+          "scope": "A second player-used non-triggered active skill in the same weapon set feeding Cast on Elemental Ailment or Cast on Critical in multi-button play, with its active cast time share u deducted from the main skill (preserving periodic DoT refresh share when main is a DoT) and full combined main, driver, and triggered Mana/Life costs charged; triggered skills generate 0 Energy and one-button builds earn 0.",
+          "depends_on": [
+            "energy_and_maximum"
+          ],
+          "evidence": [
+            {
+              "kind": "client_text",
+              "namespace": "client",
+              "client_build": "27615557",
+              "patch": "poe2_1.0",
+              "row": "KeywordPopups 153",
+              "text": "Energy cannot be gained from direct effects of Triggered Skills."
+            },
+            {
+              "kind": "preview_description",
+              "namespace": "preview",
+              "revision": "41e35bb347da548efd7398d31b14945ab56e0cc5",
+              "text": "CalcTriggers.lua iterates env.player.activeSkillList and selects the player-used skill with the highest triggerRate as triggerSourceUUID."
+            },
+            {
+              "kind": "engine_control",
+              "namespace": "engine",
+              "test": "tests/test_energy_trigger_second_skill.py::test_positive_control_cooldown_driver_frost_bomb_pays_exact_time_and_mana"
+            }
+          ],
+          "control": "tests/test_energy_trigger_second_skill.py::test_zero_free_energy_invariant_rejects_mana_starved_and_net_negative_drivers"
+        },
         "cascade_impacts": {
           "kind": "benefit",
           "state": "unresolved",
@@ -15790,19 +15820,19 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "trigger_rotation.triggered_stats pays the triggered spell via energy_trigger.paid_stats with full Mana/Life costs; rotation_optimizer charges triggered Mana on legacy CoEA/CoC main builds and skips manual meta overhead; unfed triggers deal 0.",
+            "note": "trigger_rotation.triggered_stats pays the triggered spell via energy_trigger.paid_stats with full Mana/Life costs (including budgeted second-skill feeding under second_skill_budgeted with DoT refresh-share math and zero-free-Energy controls in tests/test_energy_trigger_second_skill.py, plus Stage-1 driver_payoff.py joint evaluation in tests/test_driver_payoff.py); rotation_optimizer charges triggered Mana on legacy CoEA/CoC main builds and skips manual meta overhead; unfed triggers deal 0.",
             "test": "tests/test_energy_trigger.py::test_open_rule_pays_the_hit_at_the_calculated_rate_and_its_mana",
             "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "tested",
-            "note": "Both fresh Stage 2/3 search (energy_trigger.try_fresh_trigger) and tune_search try Energy-triggered payloads and sync spirit_gems cleanly.",
+            "note": "Stage-1 atomic driver_energy_meta packages (stage1_packages.py) pre-materialize Energy Meta groups before support/tree/weapon search scored jointly via driver_payoff.PayoffContext, alongside fresh Stage 2/3 search (energy_trigger.try_fresh_trigger) and tune_search Wand/Staff + trigger trials.",
             "test": "tests/test_tune_search.py::test_a_triggered_spell_waits_for_the_small_edits_and_is_priced_in_full",
             "patch": "poe2_1.0"
           },
           "optimizer": {
             "state": "tested",
-            "note": "optimizer.infer_earned_config no longer grants unchecked Shocked/Chilled to meta triggers; pob_optimizer prices imported CoEA/CoC builds through triggered_stats without label prefix dependency.",
+            "note": "optimizer.infer_earned_config no longer grants unchecked Shocked/Chilled to meta triggers; optimize_support_gems(payoff_ctx=...) seeds ailment/energy supports jointly; game_combo_edges.py and combo_discovery.py derive SQLite energy_meta_chain probes; pob_optimizer prices imported CoEA/CoC builds through triggered_stats without label prefix dependency.",
             "test": "tests/test_energy_trigger.py::test_meta_trigger_gets_no_unchecked_shocked_or_chilled",
             "patch": "poe2_1.0"
           },
@@ -15905,25 +15935,25 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "spark_hits.paid_spark_stats scales Spark boss hit DPS (excluding Ignite DoT and packs) and energy_trigger.paid_stats scales Spark-driven CoEA/CoC trigger rate and Mana/Life costs via the cautious R=13 m renewal formula.",
+            "note": "spark_hits.paid_spark_stats scales Spark boss hit DPS (excluding Ignite DoT and packs) and energy_trigger.paid_stats scales Spark-driven CoEA/CoC trigger rate and Mana/Life costs via the cautious R=13 m renewal formula; driver_payoff.py (kind=spark_repeat) and clear_support_screen.py (is_repeat_hit_support) reuse the same verified multiplier.",
             "test": "tests/test_spark_repeat_hits.py::test_spark_repeat_hits_applies_to_boss_hit_dps_only_and_never_packs",
             "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "tested",
-            "note": "engine_bridge.lua exports out.ProjectileSpeedMod on BuildStats and GroupWitness alongside skillDuration and projectileCount.",
+            "note": "engine_bridge.lua exports out.ProjectileSpeedMod on BuildStats, GroupWitness, and ENGINE_SCORE_SUPPORTS alongside skillDuration and projectileCount (verified in tests/test_clear_support_screening.py::test_lua_bridge_score_supports_exports_projectile_speed_and_duration_live).",
             "test": "tests/test_spark_repeat_hits.py::test_bridge_exports_projectile_speed_mod_for_spark",
             "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "tested",
-            "note": "apply_granted_rotation includes Spark boss builds and energy_trigger._value incorporates Spark repeat hits during search and tuning.",
+            "note": "apply_granted_rotation includes Spark boss builds, trainer plumbs driver_payoff PayoffContext into optimize_support_gems and optimize_passive_tree (tests/test_driver_payoff.py), and energy_trigger._value incorporates Spark repeat hits during search and tuning.",
             "test": "tests/test_spark_repeat_hits.py::test_spark_repeat_hits_scales_coea_trigger_rate_and_mana",
             "patch": "poe2_1.0"
           },
           "optimizer": {
             "state": "tested",
-            "note": "pob_optimizer shares trigger_rotation.triggered_stats for imported Spark boss evaluations while keeping packs unchanged.",
+            "note": "optimize_support_gems and rotation_optimizer.rescore_main_supports_for_witnessed_state retain Spark duration/proj-speed repeat-hit supports (tests/test_clear_support_screening.py); pob_optimizer shares trigger_rotation.triggered_stats for imported Spark boss evaluations while keeping packs unchanged.",
             "test": "tests/test_spark_repeat_hits.py::test_non_spark_skill_and_closed_rule_earn_no_spark_repeat_credit",
             "patch": "poe2_1.0"
           }

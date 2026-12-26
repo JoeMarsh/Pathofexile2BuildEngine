@@ -14,6 +14,7 @@ import networkx as nx
 from poe2_engine import toads
 from poe2_engine.config import BudgetTier
 from poe2_engine.data_extractor import AscendancyInfo, ClassInfo, GameData, GemInfo
+from poe2_engine.driver_payoff import PayoffContext, apply_joint_stats_to_eval
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
 from poe2_engine.scoring import BuildScore, score_evaluation
 from poe2_engine.synergy import required_ascendancy_node_for_skill
@@ -1064,9 +1065,10 @@ def optimize_ascendancy_nodes_live(
                 if any(bad in txt for bad in ("cascadable spells", "repeatable spells", "for spells", "cast a spell")):
                     bonus -= 1.5
 
-            # Infernalist Pyromantic Pact replaces Maximum Mana with Infernal Flame:
-            # strictly anti-synergistic with Mind Over Matter and high-%-mana Archmage / Mana Tempest shells!
-            if "pyromantic pact" in nlow or "grants skill: pyromantic pact" in txt:
+            # Legacy 0.4/0.5 Infernal Flame nodes replace Maximum Mana with Infernal Flame:
+            # strictly anti-synergistic with Mind Over Matter and high-%-mana Archmage / Mana Tempest shells.
+            # PoE2 1.0 Pyromantic Pact keeps Maximum Mana and scales extra Fire damage off Mana — do NOT penalize it!
+            if "infernal flame" in txt:
                 if cur_ev.ok:
                     st_cur = cur_ev.stats
                     has_archmage_like_cost = st_cur.mana > 200.0 and st_cur.mana_cost >= max(95.0, st_cur.mana * 0.055)
@@ -2652,6 +2654,7 @@ def optimize_passive_tree(
     accept_fn: Callable[[EvaluationResult, float], bool] | None = None,
     required_asc_node_id: int | None = None,
     audit: list | None = None,
+    payoff_ctx: PayoffContext | None = None,
 ) -> TreeSolution:
     """Optimize a connected passive tree + ascendancy nodes directly against live PoB2 math.
 
@@ -2659,6 +2662,7 @@ def optimize_passive_tree(
     via `worker.evaluate_spec(...)` so we can use the ultra-fast `evaluate_tree_fast(...)` path!
     """
     rng = random.Random(rng_seed)
+    active_payoff = payoff_ctx is not None and payoff_ctx.kind != "none"
     need_giants_blood = bool(
         giants_blood_shield or (dual_wield and weapon_type in ("Two Hand Mace", "Two Hand Sword", "Two Hand Axe"))
     )
@@ -2673,6 +2677,8 @@ def optimize_passive_tree(
     )
     if extra_keywords:
         keywords = keywords + list(extra_keywords)
+    if active_payoff and payoff_ctx.extra_tree_keywords:
+        keywords = keywords + list(payoff_ctx.extra_tree_keywords)
     if playstyle == "softcore":
         keywords = keywords + [("critical", 4.5), ("attack speed", 4.0), ("cast speed", 4.0), ("movement speed", 5.0), ("additional projectile", 5.0)]
     elif playstyle == "hardcore":
@@ -2825,9 +2831,17 @@ def optimize_passive_tree(
                 if wn not in main_set and wn in extra_ws_map:
                     all_eval_nodes.append(wn)
                     ws_payload[str(wn)] = extra_ws_map[wn]
-        ev = worker.evaluate_tree_fast(cls.id, asc.id, all_eval_nodes, a_choices, weapon_sets=ws_payload)
+        ev = worker.evaluate_tree_fast(
+            cls.id,
+            asc.id,
+            all_eval_nodes,
+            a_choices,
+            weapon_sets=ws_payload,
+            include_group_witness=bool(active_payoff and payoff_ctx.needs_group_witness),
+        )
+        ev_scored = apply_joint_stats_to_eval(game_data, main_gem, ev, payoff_ctx) if active_payoff else ev
         sc = score_evaluation(
-            ev, tier, main_gem, estimated_divines,
+            ev_scored, tier, main_gem, estimated_divines,
             campaign_mode=campaign_mode, combo_rotation_mult=combo_rotation_mult,
             playstyle=playstyle,
         )
@@ -2836,15 +2850,15 @@ def optimize_passive_tree(
             seed_set = set(seed_nodes)
             dropped = len(seed_set - set(main_list))
             adj -= dropped * respec_penalty_per_node
-        if min_dps_floor > 0.0 and ev.ok and ev.stats.effective_dps < min_dps_floor:
-            short_frac = max(0.0, 1.0 - ev.stats.effective_dps / max(1.0, min_dps_floor))
+        if min_dps_floor > 0.0 and ev_scored.ok and ev_scored.stats.effective_dps < min_dps_floor:
+            short_frac = max(0.0, 1.0 - ev_scored.stats.effective_dps / max(1.0, min_dps_floor))
             adj -= 250.0 + short_frac * 200.0
-        if accept_fn is not None and ev.ok and not accept_fn(ev, sc.overall):
+        if accept_fn is not None and ev_scored.ok and not accept_fn(ev_scored, sc.overall):
             adj -= 250.0
         if audit is not None:
-            audit.append(dict(nodes=all_eval_nodes,choices=dict(a_choices or {}),ok=ev.ok,
+            audit.append(dict(nodes=all_eval_nodes,choices=dict(a_choices or {}),ok=ev_scored.ok,
                               score=sc.overall,objective=adj))
-        return ev, sc, adj
+        return ev_scored, sc, adj
 
     best_main = list(init_main)
     best_attr = dict(attr_choices)
@@ -2857,14 +2871,17 @@ def optimize_passive_tree(
             current_choices=best_attr, eval_result=best_eval, stat_axis=stat_axis,
         )
         if repaired_attr != best_attr and ev_rep.ok:
-            sc_rep = score_evaluation(
-                ev_rep, tier, main_gem, estimated_divines,
-                campaign_mode=campaign_mode, combo_rotation_mult=combo_rotation_mult,
-                playstyle=playstyle,
-            )
-            obj_rep = sc_rep.overall
-            if seed_nodes and respec_penalty_per_node > 0:
-                obj_rep -= len(set(seed_nodes) - set(best_main)) * respec_penalty_per_node
+            if active_payoff:
+                ev_rep, sc_rep, obj_rep = _eval_nodes(best_main, asc_nodes, repaired_attr)
+            else:
+                sc_rep = score_evaluation(
+                    ev_rep, tier, main_gem, estimated_divines,
+                    campaign_mode=campaign_mode, combo_rotation_mult=combo_rotation_mult,
+                    playstyle=playstyle,
+                )
+                obj_rep = sc_rep.overall
+                if seed_nodes and respec_penalty_per_node > 0:
+                    obj_rep -= len(set(seed_nodes) - set(best_main)) * respec_penalty_per_node
             if obj_rep >= best_obj - 0.5:
                 prev_obj_rep = best_obj
                 best_attr, best_eval, best_score, best_obj = repaired_attr, ev_rep, sc_rep, obj_rep
@@ -3043,14 +3060,24 @@ def optimize_passive_tree(
             )
             if np_res.top_positive_notables:
                 np_candidate_pool = list(np_res.top_positive_notables)
-            if np_res.evaluation.ok and np_res.objective > best_obj:
-                best_main = list(np_res.main_nodes)
-                best_attr = dict(np_res.attribute_choices)
-                best_eval = np_res.evaluation
-                best_score = np_res.score
-                best_obj = np_res.objective
+            if np_res.evaluation.ok:
+                if active_payoff:
+                    np_ev, np_sc, np_obj = _eval_nodes(
+                        list(np_res.main_nodes), asc_nodes, dict(np_res.attribute_choices)
+                    )
+                else:
+                    np_ev, np_sc, np_obj = np_res.evaluation, np_res.score, np_res.objective
+                if np_ev.ok and np_obj > best_obj:
+                    best_main = list(np_res.main_nodes)
+                    best_attr = dict(np_res.attribute_choices)
+                    best_eval = np_ev
+                    best_score = np_sc
+                    best_obj = np_obj
             # With global Steiner-2Opt already converged, only a short live SA polish is needed!
-            sa_iterations = min(iterations, 12 if iterations >= 30 else 6)
+            if active_payoff:
+                sa_iterations = min(iterations, 16 if iterations >= 25 else 10)
+            else:
+                sa_iterations = min(iterations, 12 if iterations >= 30 else 6)
             if progress_cb is not None:
                 try:
                     progress_cb(f"Polishing winning global tree ({sa_iterations} SA steps)…")
@@ -3196,11 +3223,14 @@ def optimize_passive_tree(
             current_choices=best_attr, eval_result=best_eval, stat_axis=stat_axis,
         )
         if rep_attr != best_attr and rep_ev.ok:
-            rep_sc = score_evaluation(
-                rep_ev, tier, main_gem, estimated_divines,
-                campaign_mode=campaign_mode, combo_rotation_mult=combo_rotation_mult,
-                playstyle=playstyle,
-            )
+            if active_payoff:
+                rep_ev, rep_sc, _ = _eval_nodes(best_main, asc_nodes, rep_attr)
+            else:
+                rep_sc = score_evaluation(
+                    rep_ev, tier, main_gem, estimated_divines,
+                    campaign_mode=campaign_mode, combo_rotation_mult=combo_rotation_mult,
+                    playstyle=playstyle,
+                )
             best_attr, best_eval, best_score = rep_attr, rep_ev, rep_sc
 
     return TreeSolution(best_main, asc_nodes, best_attr, best_eval, best_score)

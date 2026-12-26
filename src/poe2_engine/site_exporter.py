@@ -821,7 +821,9 @@ def _reconstruct_spec_and_gear(
     from poe2_engine.data_extractor import has_pyromantic_pact
     from poe2_engine.optimizer import _meta_totem_payload_gem, _pick_spirit_gems, _spirit_buff_compatible
 
-    has_pyro = has_pyromantic_pact(gd, all_nodes) or bool(eval_stats and getattr(eval_stats, "has_infernal_flame", False))
+    has_infernal_flame = has_pyromantic_pact(gd, all_nodes) or bool(
+        eval_stats and getattr(eval_stats, "has_infernal_flame", False)
+    )
     is_totem_gem = "totem" in gem.tags
     has_ward_gear = items_grant_runic_ward(gear.items, game_data=gd, allocated_nodes=all_nodes)
     # Replace any unpayable 0-Runic-Ward support (e.g. Scouring Flame), 1.00x dead support (Burgeon I/II), or dead Zenith on Totems
@@ -887,7 +889,7 @@ def _reconstruct_spec_and_gear(
             else (150 if tier_cfg.rare_tier in ("super_budget", "ssf", "starter") else 190)
         )
     )
-    # Strip dead/anti-synergistic Spirit buffs (e.g. Archmage on Channelling/Totem/Pyromantic Pact; Mana Remnants on Pyromantic Pact or non-elemental spells; Wind Dancer on Wands)
+    # Strip dead/anti-synergistic Spirit buffs (e.g. Archmage on Channelling/Totem/Infernal Flame; Mana Remnants on Infernal Flame or non-elemental spells; Wind Dancer on Wands)
     # and backfill compatible Spirit buffs within eff_spirit so freed Spirit is put to productive use!
     from poe2_engine.optimizer import _spirit_weapon_compatible
 
@@ -895,8 +897,8 @@ def _reconstruct_spec_and_gear(
     has_ele_for_mr_exp = bool(set(gem.tags) & {"fire", "cold", "lightning"}) or gear.offense_profile in ("elemental_hit", "ignite")
     cleaned_sp = [
         sg for sg in sp_gems
-        if not (sg.name.lower() == "archmage" and (is_chan_or_tot_sp or has_pyro))
-        and not (has_pyro and sg.name.lower() in ("mana remnants", "clarity i", "clarity ii"))
+        if not (sg.name.lower() == "archmage" and (is_chan_or_tot_sp or has_infernal_flame))
+        and not (has_infernal_flame and sg.name.lower() in ("mana remnants", "clarity i", "clarity ii"))
         and not (sg.name.lower() == "mana remnants" and (gear.offense_profile == "chaos_dot" or not has_ele_for_mr_exp))
         and _spirit_weapon_compatible(sg, gear.weapon_type)
     ]
@@ -914,7 +916,7 @@ def _reconstruct_spec_and_gear(
             offense_profile=gear.offense_profile,
             gear=gear,
             one_button=is_1b,
-            has_infernal_flame=has_pyro,
+            has_infernal_flame=has_infernal_flame,
         )
         for cand_sg in backfill_cands:
             if cand_sg.name.lower() in existing_sp_names:
@@ -939,8 +941,6 @@ def _reconstruct_spec_and_gear(
         for nid in all_nodes
         if (gd.nodes.get(int(nid)) or {}).get("isKeystone")
     } | {str(k).strip().lower() for k in (getattr(entry, "keystones", None) or ())}
-    if has_pyro:
-        alloc_ks_names.add("pyromantic pact")
     allow_util_lineage = (not tier_cfg.is_ssf) and not any(s.is_lineage for s in sup_gems)
     u_groups = _pick_utility_skill_groups(
         gd,
@@ -960,6 +960,7 @@ def _reconstruct_spec_and_gear(
         allocated_keystones=alloc_ks_names,
         allow_lineage=allow_util_lineage,
         gear=gear,
+        has_infernal_flame=has_infernal_flame,
     )
     if any(s.name.lower() == "rakiata's flow" for s in sup_gems):
         u_groups = strip_rakiata_conflicting_utilities(u_groups)
@@ -3199,7 +3200,7 @@ def _retune_saved_build(worker, gd, econ, e, stier, s1b, cls, asc, gem, sup_gems
         supports=sup_gems,
         game_data=gd,
     )
-    from poe2_engine.data_extractor import has_pyromantic_pact as _has_pyro_fn
+    from poe2_engine.data_extractor import has_pyromantic_pact as _has_infernal_flame_node
 
     pruned_rest_site = prune_unwitnessed_utility_groups(
         spec.get("skills", [])[1:],
@@ -3207,7 +3208,7 @@ def _retune_saved_build(worker, gd, econ, e, stier, s1b, cls, asc, gem, sup_gems
         damage_shares=ev1.stats.damage_shares() if ev1.ok else None,
         game_data=gd,
         has_rakiatas_flow=any(s.name.lower() == "rakiata's flow" for s in sup_gems),
-        has_infernal_flame=bool(ev1.ok and ev1.stats.has_infernal_flame) or _has_pyro_fn(gd, all_nodes_p1),
+        has_infernal_flame=bool(ev1.ok and ev1.stats.has_infernal_flame) or _has_infernal_flame_node(gd, all_nodes_p1),
         main_gem=gem,
     )
     if spec.get("skills"):

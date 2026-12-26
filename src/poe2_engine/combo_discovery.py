@@ -42,6 +42,13 @@ from poe2_engine.economy import (
     is_lineage_allowed_for_tier,
     price_of_lineage_support,
 )
+from poe2_engine import energy_trigger
+from poe2_engine.game_combo_edges import (
+    DbInput,
+    MechanicEdge,
+    extract_all_mechanic_edges,
+    resolve_edge_tier,
+)
 from poe2_engine.gear import GearPlan, synthesize_gear_plan
 from poe2_engine.optimizer import (
     DEFAULT_SKILL_SEEDS,
@@ -49,9 +56,7 @@ from poe2_engine.optimizer import (
     _is_meta_trigger,
     is_viable_main_skill,
 )
-from poe2_engine.official_credit import allowed
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
-from poe2_engine.toads import RULE as TOAD_RULE, SUPPORT as TOAD_SUPPORT
 from poe2_engine.uniques import (
     _active_unique_text,
     _slot_compatible,
@@ -59,6 +64,7 @@ from poe2_engine.uniques import (
 )
 
 DISCOVERED_COMBOS_FILENAME = "discovered_combos.json"
+DISCOVERED_COMBOS_EXPERIMENTAL_FILENAME = "discovered_combos_experimental.json"
 
 VALID_STAT_AXES: tuple[str, ...] = ("", "str_stack", "dex_stack", "int_stack", "mana_stack")
 
@@ -103,6 +109,11 @@ class ComboBlueprint:
     summary: str = ""
     pieces: list[str] = field(default_factory=list)
     discovered_at: float = field(default_factory=time.time)
+    trigger_host: str = ""
+    trigger_payload: str = ""
+    required_ascendancy_notable: str = ""
+    rule_ids: list[str] = field(default_factory=list)
+    rule_tier: int = 1
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -126,6 +137,11 @@ class ComboBlueprint:
             "summary": self.summary,
             "pieces": list(self.pieces),
             "discovered_at": float(self.discovered_at),
+            "trigger_host": self.trigger_host,
+            "trigger_payload": self.trigger_payload,
+            "required_ascendancy_notable": self.required_ascendancy_notable,
+            "rule_ids": list(self.rule_ids),
+            "rule_tier": int(self.rule_tier),
         }
 
     def to_badge_dict(self) -> dict[str, Any]:
@@ -139,6 +155,11 @@ class ComboBlueprint:
             "ehp_lift": round(float(self.ehp_lift), 3),
             "stat_axis": self.stat_axis,
             "summary": self.summary,
+            "trigger_host": self.trigger_host,
+            "trigger_payload": self.trigger_payload,
+            "required_ascendancy_notable": self.required_ascendancy_notable,
+            "rule_ids": list(self.rule_ids),
+            "rule_tier": int(self.rule_tier),
         }
 
     @classmethod
@@ -146,6 +167,11 @@ class ComboBlueprint:
         stat_axis = str(data.get("stat_axis", "") or "").strip().lower()
         if stat_axis not in VALID_STAT_AXES:
             stat_axis = ""
+        raw_tier = data.get("rule_tier", 1)
+        try:
+            rule_tier = int(raw_tier) if raw_tier is not None else 1
+        except (TypeError, ValueError):
+            rule_tier = 1
         return cls(
             id=str(data.get("id", "")),
             label=str(data.get("label", "")),
@@ -167,6 +193,11 @@ class ComboBlueprint:
             summary=str(data.get("summary", "") or ""),
             pieces=[str(x) for x in (data.get("pieces") or []) if str(x).strip()],
             discovered_at=float(data.get("discovered_at", time.time()) or time.time()),
+            trigger_host=str(data.get("trigger_host", "") or ""),
+            trigger_payload=str(data.get("trigger_payload", "") or ""),
+            required_ascendancy_notable=str(data.get("required_ascendancy_notable", "") or ""),
+            rule_ids=[str(x) for x in (data.get("rule_ids") or []) if str(x).strip()],
+            rule_tier=rule_tier,
         )
 
 
@@ -188,7 +219,8 @@ def save_discovered_combos(
     cache_dir: Path = CACHE_DIR,
     tree_version: str = "",
 ) -> Path:
-    """Atomically persist discovered `ComboBlueprint`s with version stamps to `cache_dir/discovered_combos.json`."""
+    """Atomically persist ONLY official (`rule_tier == 1`) `ComboBlueprint`s to `cache_dir/discovered_combos.json`."""
+    official_bps = [bp for bp in blueprints if int(bp.rule_tier) == 1]
     target_dir = Path(cache_dir)
     target_dir.mkdir(parents=True, exist_ok=True)
     path = target_dir / DISCOVERED_COMBOS_FILENAME
@@ -197,13 +229,62 @@ def save_discovered_combos(
         "tree_version": str(tree_version or ""),
         "screener_version": SCREENER_VERSION,
         "generated_at": time.time(),
-        "count": len(blueprints),
-        "combos": [bp.to_dict() for bp in blueprints],
+        "count": len(official_bps),
+        "combos": [bp.to_dict() for bp in official_bps],
     }
     tmp_path = path.with_suffix(".json.tmp")
     tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     tmp_path.replace(path)
     return path
+
+
+def save_experimental_combos(
+    blueprints: list[ComboBlueprint],
+    cache_dir: Path = CACHE_DIR,
+    tree_version: str = "",
+) -> Path:
+    """Atomically persist ONLY Tier-2 experimental `ComboBlueprint`s separately (never Tier 3, never official)."""
+    exp_bps = [bp for bp in blueprints if int(bp.rule_tier) == 2]
+    target_dir = Path(cache_dir)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    path = target_dir / DISCOVERED_COMBOS_EXPERIMENTAL_FILENAME
+    payload = {
+        "version": 2,
+        "experimental": True,
+        "tree_version": str(tree_version or ""),
+        "screener_version": SCREENER_VERSION,
+        "generated_at": time.time(),
+        "count": len(exp_bps),
+        "combos": [bp.to_dict() for bp in exp_bps],
+    }
+    tmp_path = path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    tmp_path.replace(path)
+    return path
+
+
+def load_experimental_combos(cache_dir: Path = CACHE_DIR) -> list[ComboBlueprint]:
+    """Load persisted Tier-2 experimental `ComboBlueprint`s from `cache_dir/discovered_combos_experimental.json`."""
+    path = Path(cache_dir) / DISCOVERED_COMBOS_EXPERIMENTAL_FILENAME
+    if not path.exists():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return []
+    items = raw.get("combos", raw) if isinstance(raw, dict) else raw
+    if not isinstance(items, list):
+        return []
+    out: list[ComboBlueprint] = []
+    for item in items:
+        if isinstance(item, dict) and item.get("main_skill") and item.get("ascendancy_name"):
+            try:
+                bp = ComboBlueprint.from_dict(item)
+                if int(bp.rule_tier) == 2:
+                    out.append(bp)
+            except Exception:
+                continue
+    return out
 
 
 def load_discovered_combos_meta(cache_dir: Path = CACHE_DIR) -> dict[str, Any]:
@@ -244,7 +325,7 @@ def ensure_discovered_combos(
 
 
 def load_discovered_combos(cache_dir: Path = CACHE_DIR) -> list[ComboBlueprint]:
-    """Load persisted `ComboBlueprint`s from `cache_dir/discovered_combos.json`."""
+    """Load persisted official (`rule_tier == 1`) `ComboBlueprint`s from `cache_dir/discovered_combos.json`."""
     path = Path(cache_dir) / DISCOVERED_COMBOS_FILENAME
     if not path.exists():
         return []
@@ -259,7 +340,9 @@ def load_discovered_combos(cache_dir: Path = CACHE_DIR) -> list[ComboBlueprint]:
     for item in items:
         if isinstance(item, dict) and item.get("main_skill") and item.get("ascendancy_name"):
             try:
-                out.append(ComboBlueprint.from_dict(item))
+                bp = ComboBlueprint.from_dict(item)
+                if int(bp.rule_tier) == 1:
+                    out.append(bp)
             except Exception:
                 continue
     return out
@@ -714,33 +797,23 @@ def _index_candidate_supports(
     game_data: GameData,
     economy: EconomySnapshot,
     tier: BudgetTier,
+    *,
+    include_experimental: bool = False,
 ) -> list[dict[str, Any]]:
-    """Index budget-legal Lineage supports + mechanic-defining core supports/spirit gems."""
+    """Index budget-legal Lineage supports + mechanic-defining core supports/spirit gems.
+
+    Skill-granting supports are strictly gated through `game_combo_edges.resolve_edge_tier`
+    (`verified_interactions.json`) rather than hardcoded allowlists/blocklists.
+    """
     allow_lineage = is_lineage_allowed_for_tier(tier.name, tier.character_level)
     out: list[dict[str, Any]] = []
-    skip_substrings = (
-        "fiery death",
-        "mana flare",
-        "decaying hex",
-        "impending doom",
-        "corrupting cry",
-        "empowered sparks",
-        "living lightning",
-        "elemental discharge",
-        "spell echo",
-    )
     for g in game_data.support_gems:
         name_low = g.name.lower()
         g_tags = set(g.tags)
         desc = (g.description or "").lower()
         if g.tier == 0 and not g.is_lineage and name_low != "scouring flame":
             continue
-        if any(bad in name_low for bad in skip_substrings):
-            continue
-        if "grants_active_skill" in g_tags and name_low not in ("paquate's pact", "trickster's shard") and not (
-                g.name == TOAD_SUPPORT and allowed(TOAD_RULE, "bursts_on_a_boss", source="combo_discovery")):
-            continue
-        if "conditional" in g_tags or name_low in ("uhtred's exodus", "uhtred's omen", "uhtred's augury", "varashta's blessing"):
+        if "conditional" in g_tags:
             continue
         if desc.startswith("dnt") or any(
             bad_desc in desc
@@ -767,18 +840,39 @@ def _index_candidate_supports(
             )
         ):
             continue
+
+        sup_rule_ids: list[str] = []
+        sup_rule_tier = 1
+        is_skill_granting = ("grants_active_skill" in g_tags) or bool(g.has_second_effect)
+        if is_skill_granting:
+            granted_label = str(g.stat_sets[0].get("label") or "").strip() if g.stat_sets else ""
+            edge = MechanicEdge(
+                kind="skill_granting_support",
+                source_kind="support",
+                source_name=g.name,
+                bridge_name=granted_label,
+                target_kind="support_host_type",
+                target_name="",
+            )
+            sup_rule_tier, resolved_ids = resolve_edge_tier(edge)
+            if sup_rule_tier == 3:
+                continue
+            if sup_rule_tier == 2 and not include_experimental:
+                continue
+            sup_rule_ids = list(resolved_ids)
+
         if g.is_lineage:
             if not allow_lineage:
                 continue
             price = price_of_lineage_support(g.name, economy=economy)
             if price > tier.max_divines:
                 continue
-        else:
+        elif not is_skill_granting:
             if not any(k in desc for k in ("cost life", "life instead of mana", "converted to", "per ailment", "damage as extra")):
                 continue
         blob = f"{g.name}\n{g.description or ''}\n{' '.join(g.tags)}"
         tags = classify_mechanic_tags(blob)
-        if not tags:
+        if not tags and not is_skill_granting:
             continue
         out.append({
             "gem": g,
@@ -787,6 +881,8 @@ def _index_candidate_supports(
             "is_spirit_buff": False,
             "tags": tags,
             "stat_axes": detect_stat_axes(blob),
+            "rule_ids": sup_rule_ids,
+            "rule_tier": sup_rule_tier,
         })
 
     for sg in game_data.spirit_gems:
@@ -810,6 +906,8 @@ def _index_candidate_supports(
                 "is_spirit_buff": True,
                 "tags": tags,
                 "stat_axes": axes,
+                "rule_ids": [],
+                "rule_tier": 1,
             })
     return out
 
@@ -979,14 +1077,21 @@ def _generate_candidate_probes(
     economy: EconomySnapshot,
     tier: BudgetTier,
     max_probes: int = 1200,
+    db_path: DbInput = None,
+    include_experimental: bool = False,
 ) -> list[dict[str, Any]]:
     """Build a diverse, budget-legal list of candidate black-box probes (0 PoB2 calls, <0.5s)."""
     skills = _select_representative_skills(game_data)
     asc_index = _index_ascendancies(game_data)
     keystones = _index_keystones(game_data)
     uniques = _index_budget_uniques(game_data, economy, tier)
-    supports = _index_candidate_supports(game_data, economy, tier)
+    supports = _index_candidate_supports(
+        game_data, economy, tier, include_experimental=include_experimental
+    )
     two_h_maces, one_h_maces = _two_hand_and_one_hand_mace_bases(game_data)
+    mechanic_edges = extract_all_mechanic_edges(
+        game_data, db_path=db_path, include_experimental=include_experimental
+    )
 
     # ONE BFS per class for all keystone shortest paths (<20ms)
     ks_id_set = {ks["id"] for ks in keystones}
@@ -1078,6 +1183,9 @@ def _generate_candidate_probes(
         "unique_unique": [],
         "unique_ascendancy": [],
         "unique_support": [],
+        "energy_meta_chain": [],
+        "conversion_chain": [],
+        "skill_granting": [],
     }
     seen_probe_keys: set[tuple[Any, ...]] = set()
 
@@ -1448,28 +1556,374 @@ def _generate_candidate_probes(
                 "unique_raw": u["raw"],
                 "support_name": sp["name"],
                 "support_id": sp["gem"].id,
+                "rule_ids": list(sp.get("rule_ids") or []),
+                "rule_tier": int(sp.get("rule_tier", 1)),
                 "tags": sorted(bridge),
                 "priority": prio,
             })
 
     # ------------------------------------------------------------------
-    # Balanced Quota Allocation across all 5 families up to `max_probes`
+    # Family 6: Energy Meta Chains (Driver -> Energy Meta Host -> Triggerable Spell)
+    # ------------------------------------------------------------------
+    uniques_by_low = {u["name"].lower(): u for u in uniques}
+    raw_uniques_by_low = {
+        str(u.get("name", "")).strip().lower(): u
+        for u in game_data.uniques
+        if str(u.get("name", "")).strip() and str(u.get("raw", "")).strip()
+    }
+    ks_by_low = {k["name"].lower(): k for k in keystones}
+    asc_by_low = {a["name"].lower(): a for a in asc_index}
+    allow_lineage = is_lineage_allowed_for_tier(tier.name, tier.character_level)
+    max_u_price = min(tier.max_divines, tier.max_unique_divines) if (tier.allow_uniques and not tier.is_ssf) else -1.0
+
+    for edge in mechanic_edges:
+        if edge.kind != "ailment_crit_to_energy_meta":
+            continue
+        if edge.tier == 2 and not include_experimental:
+            continue
+        if edge.tier == 3:
+            continue
+        driver = game_data.gems_by_name.get(edge.source_name)
+        host = game_data.gems_by_name.get(edge.bridge_name)
+        payload = game_data.gems_by_name.get(edge.target_name)
+        if driver is None or host is None or payload is None:
+            continue
+        if (
+            driver.unlock_level > tier.character_level
+            or host.unlock_level > tier.character_level
+            or payload.unlock_level > tier.character_level
+        ):
+            continue
+        if not include_experimental and not edge.metadata.get("payload_is_pob_supported", False):
+            continue
+        ascs = _pick_asc(driver, _skill_mechanic_tags(driver) | {"ailment_scale", "crit_scale"}, max_ascs=1)
+        if not ascs:
+            continue
+        asc = ascs[0]
+        wt = (_skill_weapon_families(driver) or ["Wand"])[0]
+        cast_ms = int(edge.metadata.get("payload_cast_time_ms", 0) or 0)
+        prio = (
+            min(4.0, cast_ms / 600.0)
+            + (3.0 if edge.tier == 1 else 0.5)
+            + (2.0 if edge.metadata.get("payload_is_pob_supported") else 0.0)
+        )
+        key = ("emeta", driver.name, host.name, payload.name, asc["name"])
+        pl_sups = [
+            {"id": s.id, "name": s.name, "level": 1, "quality": 0}
+            for s in game_data.get_compatible_supports(payload, max_level=tier.character_level, limit=3, allow_lineage=False)
+        ]
+        _add_probe("energy_meta_chain", key, {
+            "family": "energy_meta_chain",
+            "class_id": asc["class_info"].id,
+            "class_name": asc["class_name"],
+            "ascendancy_id": asc["asc_info"].id,
+            "ascendancy_name": asc["name"],
+            "start_node_id": asc["class_info"].start_node_id,
+            "skill_name": driver.name,
+            "weapon_type": wt,
+            "trigger_host": host.name,
+            "trigger_host_id": host.id,
+            "trigger_payload": payload.name,
+            "trigger_payload_id": payload.id,
+            "payload_supports": pl_sups,
+            "payload_cast_time_ms": cast_ms,
+            "rule_ids": list(edge.rule_ids),
+            "rule_tier": int(edge.tier),
+            "tags": sorted(_skill_mechanic_tags(driver) | {"ailment_scale", "crit_scale"}),
+            "priority": prio,
+        })
+
+    # ------------------------------------------------------------------
+    # Family 7: Damage Conversion & Cross-Ailment Chains
+    # ------------------------------------------------------------------
+    for edge in mechanic_edges:
+        if edge.kind != "conversion_to_ailment_consumer":
+            continue
+        if edge.tier == 2 and not include_experimental:
+            continue
+        if edge.tier == 3:
+            continue
+        compat_names = list(edge.metadata.get("compatible_skills") or ())
+        if not compat_names:
+            continue
+        unlocked_ails = [str(a) for a in (edge.metadata.get("unlocked_ailments") or ())]
+        target_elem = str(edge.metadata.get("target_element") or "")
+
+        if edge.source_kind == "unique":
+            u = uniques_by_low.get(edge.source_name.lower())
+            if u is None:
+                continue
+            for sk_nm in compat_names[:2]:
+                sk = game_data.active_gems_by_name.get(sk_nm) or game_data.gems_by_name.get(sk_nm)
+                if sk is None or sk.unlock_level > tier.character_level:
+                    continue
+                matched_wt, matched_slot = "", ""
+                for wt in _skill_weapon_families(sk):
+                    sl = _slot_compatible(
+                        u["category"], wt, base=u["base"], raw=u["raw"],
+                        two_hand_mace_bases=two_h_maces, one_hand_mace_bases=one_h_maces,
+                    )
+                    if sl:
+                        matched_wt, matched_slot = wt, sl
+                        break
+                if not matched_slot:
+                    continue
+                ascs = _pick_asc(sk, u["tags"] | {"ele_convert", "ailment_scale"}, max_ascs=1)
+                if not ascs:
+                    continue
+                asc = ascs[0]
+                prio = 6.5 if edge.target_kind == "ailment" else (5.5 if edge.target_name in energy_trigger.HOSTS else 4.0)
+                if edge.tier == 2:
+                    prio *= 0.6
+                key = ("conv_u", u["name"], edge.target_kind, edge.target_name, asc["name"], sk.name)
+                _add_probe("conversion_chain", key, {
+                    "family": "conversion_chain",
+                    "subkind": "unique_conversion",
+                    "class_id": asc["class_info"].id,
+                    "class_name": asc["class_name"],
+                    "ascendancy_id": asc["asc_info"].id,
+                    "ascendancy_name": asc["name"],
+                    "start_node_id": asc["class_info"].start_node_id,
+                    "skill_name": sk.name,
+                    "weapon_type": matched_wt,
+                    "unique_name": u["name"],
+                    "unique_slot": matched_slot,
+                    "unique_raw": u["raw"],
+                    "target_kind": edge.target_kind,
+                    "target_name": edge.target_name,
+                    "target_element": target_elem,
+                    "unlocked_ailments": unlocked_ails,
+                    "trigger_host": edge.target_name if edge.target_name in energy_trigger.HOSTS else "",
+                    "rule_ids": list(edge.rule_ids),
+                    "rule_tier": int(edge.tier),
+                    "tags": sorted(u["tags"] | {"ele_convert", "ailment_scale"}),
+                    "priority": prio,
+                })
+        elif edge.source_kind == "keystone":
+            ks = ks_by_low.get(edge.source_name.lower())
+            if ks is None:
+                continue
+            for sk_nm in compat_names[:2]:
+                sk = game_data.active_gems_by_name.get(sk_nm) or game_data.gems_by_name.get(sk_nm)
+                if sk is None or sk.unlock_level > tier.character_level:
+                    continue
+                ascs = _pick_asc(sk, ks["tags"] | {"ele_convert", "ailment_scale"}, max_ascs=1)
+                if not ascs:
+                    continue
+                asc = ascs[0]
+                path = ks_paths.get((asc["class_info"].id, ks["id"]))
+                if not path or len(path) > 75:
+                    continue
+                wt = (_skill_weapon_families(sk) or ["Wand"])[0]
+                prio = 7.0 if edge.target_kind == "ailment" else 5.0
+                if edge.tier == 2:
+                    prio *= 0.6
+                key = ("conv_ks", ks["name"], edge.target_kind, edge.target_name, asc["name"], sk.name)
+                _add_probe("conversion_chain", key, {
+                    "family": "conversion_chain",
+                    "subkind": "keystone_conversion",
+                    "class_id": asc["class_info"].id,
+                    "class_name": asc["class_name"],
+                    "ascendancy_id": asc["asc_info"].id,
+                    "ascendancy_name": asc["name"],
+                    "start_node_id": asc["class_info"].start_node_id,
+                    "skill_name": sk.name,
+                    "weapon_type": wt,
+                    "keystone_id": ks["id"],
+                    "keystone_name": ks["name"],
+                    "keystone_path": path,
+                    "target_kind": edge.target_kind,
+                    "target_name": edge.target_name,
+                    "target_element": target_elem,
+                    "unlocked_ailments": unlocked_ails,
+                    "trigger_host": edge.target_name if edge.target_name in energy_trigger.HOSTS else "",
+                    "rule_ids": list(edge.rule_ids),
+                    "rule_tier": int(edge.tier),
+                    "tags": sorted(ks["tags"] | {"ele_convert", "ailment_scale"}),
+                    "priority": prio,
+                })
+
+    # ------------------------------------------------------------------
+    # Family 8: Skill-Granting Supports, Ascendancy Notables & Uniques
+    # ------------------------------------------------------------------
+    for edge in mechanic_edges:
+        if edge.kind not in ("skill_granting_support", "skill_granting_ascendancy", "skill_granting_item"):
+            continue
+        if edge.tier == 2 and not include_experimental:
+            continue
+        if edge.tier == 3:
+            continue
+
+        if edge.kind == "skill_granting_support":
+            sup = game_data.support_gems_by_name.get(edge.source_name)
+            if sup is None or sup.unlock_level > tier.character_level:
+                continue
+            if sup.is_lineage:
+                if not allow_lineage or price_of_lineage_support(sup.name, economy=economy) > tier.max_divines:
+                    continue
+            host_names = list(edge.metadata.get("compatible_host_skills") or ())
+            host_gems = [
+                g for nm in host_names
+                if (g := game_data.gems_by_name.get(nm)) is not None and g.unlock_level <= tier.character_level
+            ][:2]
+            if not host_gems:
+                host_gems = [s for s in skills if game_data.can_support_gem(s, sup)][:2]
+            for host_gem in host_gems:
+                ascs = _pick_asc(host_gem, _skill_mechanic_tags(host_gem), max_ascs=1)
+                if not ascs:
+                    continue
+                asc = ascs[0]
+                wt = (_skill_weapon_families(host_gem) or ["Wand"])[0]
+                prio = 8.0 if edge.tier == 1 else 3.0
+                key = ("sg_sup", sup.name, edge.bridge_name, asc["name"], host_gem.name)
+                _add_probe("skill_granting", key, {
+                    "family": "skill_granting",
+                    "subkind": "skill_granting_support",
+                    "class_id": asc["class_info"].id,
+                    "class_name": asc["class_name"],
+                    "ascendancy_id": asc["asc_info"].id,
+                    "ascendancy_name": asc["name"],
+                    "start_node_id": asc["class_info"].start_node_id,
+                    "skill_name": host_gem.name,
+                    "weapon_type": wt,
+                    "support_name": sup.name,
+                    "support_id": sup.id,
+                    "granted_skill": edge.bridge_name,
+                    "rule_ids": list(edge.rule_ids),
+                    "rule_tier": int(edge.tier),
+                    "tags": sorted(_skill_mechanic_tags(host_gem)),
+                    "priority": prio,
+                })
+
+        elif edge.kind == "skill_granting_ascendancy":
+            asc_nm = str(edge.metadata.get("ascendancy_name") or "")
+            asc = asc_by_low.get(asc_nm.lower())
+            if asc is None:
+                continue
+            nid = edge.metadata.get("node_id")
+            notable_path: list[int] = []
+            for nb in asc["notables"]:
+                if nb["name"].lower() == edge.source_name.lower() or (nid is not None and nb["id"] == int(nid)):
+                    notable_path = list(nb["path"])
+                    break
+            if not notable_path and nid is not None:
+                ag = game_data.ascendancy_graphs.get(asc["name"])
+                s_nid = asc["asc_info"].start_node_id
+                if ag is not None and s_nid is not None and s_nid in ag and int(nid) in ag:
+                    try:
+                        notable_path = list(nx.shortest_path(ag, s_nid, int(nid)))
+                    except nx.NetworkXNoPath:
+                        notable_path = []
+            if not notable_path:
+                continue
+            driver_gem: GemInfo | None = None
+            if edge.target_kind == "skill" and edge.target_name.lower() != edge.bridge_name.lower():
+                driver_gem = game_data.gems_by_name.get(edge.target_name)
+            if driver_gem is None:
+                for cand_nm in edge.metadata.get("compatible_drivers") or ():
+                    cand_g = game_data.gems_by_name.get(cand_nm)
+                    if cand_g is not None and cand_g.unlock_level <= tier.character_level:
+                        driver_gem = cand_g
+                        break
+            if driver_gem is None and skills:
+                driver_gem = skills[0]
+            if driver_gem is None or driver_gem.unlock_level > tier.character_level:
+                continue
+            wt = (_skill_weapon_families(driver_gem) or ["Wand"])[0]
+            prio = 8.5 if edge.tier == 1 else 3.0
+            key = ("sg_asc", asc["name"], edge.source_name, edge.bridge_name, driver_gem.name)
+            _add_probe("skill_granting", key, {
+                "family": "skill_granting",
+                "subkind": "skill_granting_ascendancy",
+                "class_id": asc["class_info"].id,
+                "class_name": asc["class_name"],
+                "ascendancy_id": asc["asc_info"].id,
+                "ascendancy_name": asc["name"],
+                "start_node_id": asc["class_info"].start_node_id,
+                "skill_name": driver_gem.name,
+                "weapon_type": wt,
+                "notable_name": edge.source_name,
+                "required_ascendancy_notable": edge.source_name,
+                "notable_path": notable_path,
+                "granted_skill": edge.bridge_name,
+                "rule_ids": list(edge.rule_ids),
+                "rule_tier": int(edge.tier),
+                "tags": sorted(_skill_mechanic_tags(driver_gem)),
+                "priority": prio,
+            })
+
+        elif edge.kind == "skill_granting_item":
+            if max_u_price < 0.0:
+                continue
+            u_raw = raw_uniques_by_low.get(edge.source_name.lower())
+            if u_raw is None:
+                continue
+            u_price = economy.price_of_unique(str(u_raw["name"]))
+            if u_price > max_u_price:
+                continue
+            cat = str(u_raw.get("category", "")).strip().lower()
+            base = str(u_raw.get("base", "")).strip()
+            raw_txt = str(u_raw.get("raw", ""))
+            chosen: tuple[GemInfo, str, str] | None = None
+            for sk in skills:
+                for wt in _skill_weapon_families(sk):
+                    sl = _slot_compatible(
+                        cat, wt, base=base, raw=raw_txt,
+                        two_hand_mace_bases=two_h_maces, one_hand_mace_bases=one_h_maces,
+                    )
+                    if sl:
+                        chosen = (sk, wt, sl)
+                        break
+                if chosen is not None:
+                    break
+            if chosen is None:
+                continue
+            sk, wt, slot = chosen
+            ascs = _pick_asc(sk, _skill_mechanic_tags(sk), max_ascs=1)
+            if not ascs:
+                continue
+            asc = ascs[0]
+            prio = 7.5 if edge.tier == 1 else (3.5 if edge.metadata.get("is_item_main_skill") else 2.0)
+            key = ("sg_item", str(u_raw["name"]), edge.bridge_name, asc["name"], sk.name)
+            _add_probe("skill_granting", key, {
+                "family": "skill_granting",
+                "subkind": "skill_granting_item",
+                "class_id": asc["class_info"].id,
+                "class_name": asc["class_name"],
+                "ascendancy_id": asc["asc_info"].id,
+                "ascendancy_name": asc["name"],
+                "start_node_id": asc["class_info"].start_node_id,
+                "skill_name": sk.name,
+                "weapon_type": wt,
+                "unique_name": str(u_raw["name"]),
+                "unique_slot": slot,
+                "unique_raw": raw_txt,
+                "granted_skill": edge.bridge_name,
+                "rule_ids": list(edge.rule_ids),
+                "rule_tier": int(edge.tier),
+                "tags": sorted(_skill_mechanic_tags(sk)),
+                "priority": prio,
+            })
+
+    # ------------------------------------------------------------------
+    # Balanced Quota Allocation across all 8 families up to `max_probes`
     # ------------------------------------------------------------------
     family_shares: dict[str, float] = {
-        "stat_stacker": 0.22,
-        "unique_keystone": 0.28,
-        "unique_unique": 0.24,
-        "unique_ascendancy": 0.14,
-        "unique_support": 0.12,
+        "stat_stacker": 0.16,
+        "unique_keystone": 0.20,
+        "unique_unique": 0.17,
+        "unique_ascendancy": 0.10,
+        "unique_support": 0.09,
+        "energy_meta_chain": 0.10,
+        "conversion_chain": 0.10,
+        "skill_granting": 0.08,
     }
     for plist in fam_probes.values():
         plist.sort(key=lambda p: (-float(p.get("priority", 0.0)), str(p.get("skill_name", "")), str(p.get("ascendancy_name", ""))))
 
-    selected: list[dict[str, Any]] = []
-    leftovers: list[dict[str, Any]] = []
-    for fam, share in family_shares.items():
+    ordered_by_fam: dict[str, list[dict[str, Any]]] = {}
+    for fam in family_shares:
         plist = fam_probes[fam]
-        quota = max(1, int(round(max_probes * share)))
         buckets_by_piece: dict[str, list[dict[str, Any]]] = defaultdict(list)
         for p in plist:
             if fam == "unique_keystone":
@@ -1480,6 +1934,12 @@ def _generate_candidate_probes(
                 pkey = str(p.get("support_name", ""))
             elif fam == "stat_stacker":
                 pkey = f"{p.get('piece_name', '')}:{p.get('stat_axis', '')}"
+            elif fam == "energy_meta_chain":
+                pkey = f"{p.get('trigger_host', '')}:{p.get('trigger_payload', '')}"
+            elif fam == "conversion_chain":
+                pkey = str(p.get("unique_name") or p.get("keystone_name") or "")
+            elif fam == "skill_granting":
+                pkey = f"{p.get('subkind', '')}:{p.get('support_name') or p.get('notable_name') or p.get('unique_name') or ''}"
             else:
                 pkey = str(p.get("unique_a_name", ""))
             buckets_by_piece[pkey].append(p)
@@ -1495,8 +1955,24 @@ def _generate_candidate_probes(
             if not added_any:
                 break
             round_idx += 1
-        selected.extend(ordered_fam[:quota])
-        leftovers.extend(ordered_fam[quota:])
+        ordered_by_fam[fam] = ordered_fam
+
+    selected: list[dict[str, Any]] = []
+    leftovers: list[dict[str, Any]] = []
+    non_empty_fams = [fam for fam in family_shares if ordered_by_fam[fam]]
+    if non_empty_fams:
+        # Allocate proportional quotas whose sum stays within max_probes even for small max_probes
+        raw_quotas = {fam: max(1, int(round(max_probes * family_shares[fam]))) for fam in non_empty_fams}
+        while sum(raw_quotas.values()) > max_probes:
+            largest = max(non_empty_fams, key=lambda f: (raw_quotas[f], family_shares[f]))
+            if raw_quotas[largest] <= 1:
+                break
+            raw_quotas[largest] -= 1
+        for fam in non_empty_fams:
+            q = raw_quotas[fam]
+            ordered_fam = ordered_by_fam[fam]
+            selected.extend(ordered_fam[:q])
+            leftovers.extend(ordered_fam[q:])
 
     if len(selected) < max_probes and leftovers:
         leftovers.sort(key=lambda p: -float(p.get("priority", 0.0)))
@@ -2083,6 +2559,246 @@ def _run_probe_chunk(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     "combo_dps": dAB,
                     "mode": "offense" if off_ok else "defense",
                 })
+            continue
+
+        # --------------------------------------------------------------
+        # 6. Energy Meta Chain (Driver -> Energy Meta Host -> Triggerable Spell)
+        # --------------------------------------------------------------
+        if family == "energy_meta_chain":
+            from poe2_engine.rotation_optimizer import mana_sustainability_factor
+            from poe2_engine.spark_hits import paid_spark_multiplier
+
+            host_name = str(p["trigger_host"])
+            host_id = str(p["trigger_host_id"])
+            payload_name = str(p["trigger_payload"])
+            payload_id = str(p["trigger_payload_id"])
+            driver_name = str(p["skill_name"])
+            nodes = [start_nid]
+
+            # Shared endgame-caster screening harness (identical across driver & joint; NEVER exported)
+            # so a bare 1-node screening skeleton reaches realistic boss ailment/crit Energy rates.
+            em_harness = (
+                f"{base_attr_line}\n+120 to Spirit\n"
+                "180% increased Spell Damage\n"
+                "200% increased Chance to Shock\n"
+                "200% increased Chance to Ignite\n"
+                "200% increased Freeze Buildup\n"
+                "200% increased Critical Hit Chance for Spells\n"
+                "150% increased Mana Regeneration Rate"
+            )
+            items_em = _inject_screening_mod(base_items, em_harness)
+            driver_group = dict(main_group)
+            if host_name != "Cast on Critical":
+                driver_group["gems"] = [
+                    g for g in (main_group.get("gems") or ())
+                    if str(g.get("name", "")).lower() not in energy_trigger.NO_AILMENTS
+                ]
+            pl_sups = list(p.get("payload_supports") or [])
+            hosted_group = {
+                "label": f"{energy_trigger.LABEL}{payload_name} by {host_name})",
+                "enabled": True,
+                "includeInFullDPS": False,
+                "mainActiveSkill": 2,
+                "pinMainActiveSkill": True,
+                "set1": True,
+                "set2": True,
+                "gems": [
+                    {"id": host_id, "name": host_name, "level": 20, "quality": 20},
+                    {"id": payload_id, "name": payload_name, "level": 20, "quality": 20},
+                    *pl_sups,
+                ],
+            }
+            spec_drv = dict(_make_spec(items_em, nodes, [driver_group]), includeGroupWitness=True)
+            spec_jnt = dict(_make_spec(items_em, nodes, [driver_group, hosted_group]), includeGroupWitness=True)
+            ev_drv = worker.evaluate_spec(spec_drv)
+            ev_jnt = worker.evaluate_spec(spec_jnt)
+            if not ev_drv.ok or not ev_jnt.ok or ev_jnt.stats.spirit_unreserved < 0:
+                continue
+
+            d_drv_raw = float(ev_drv.stats.effective_dps)
+            if d_drv_raw <= 0.0 or ev_drv.stats.speed <= 0.0:
+                continue
+            drv_spark_mult = float(
+                paid_spark_multiplier(
+                    driver_name,
+                    ev_drv.stats.skill_duration,
+                    ev_drv.stats.projectile_speed_mod,
+                    ev_drv.stats.projectile_count,
+                )
+            )
+            drv_sust = (d_drv_raw * drv_spark_mult) * mana_sustainability_factor(
+                ev_drv.stats.mana_cost, ev_drv.stats.speed, ev_drv.stats
+            )[0]
+
+            trig_w = next(
+                (
+                    w for w in ev_jnt.group_witnesses
+                    if w.gem_name == host_name and w.trigger_rate > 0 and w.average_damage > 0
+                ),
+                None,
+            )
+            if trig_w is None:
+                continue
+            # Verified Tier-1 hosts check open_rule; Tier-2 experimental probes keep rule_tier=2 (never official)
+            if int(p.get("rule_tier", 1)) == 1 and not energy_trigger.open_rule(host_name, payload_name):
+                continue
+            spark_mult = float(
+                paid_spark_multiplier(
+                    driver_name,
+                    ev_jnt.stats.skill_duration,
+                    ev_jnt.stats.projectile_speed_mod,
+                    ev_jnt.stats.projectile_count,
+                    action=f"{host_name}->{payload_name}",
+                )
+            )
+            rate = float(trig_w.trigger_rate) * spark_mult
+            if trig_w.cooldown > 0:
+                rate = min(rate, 1.0 / float(trig_w.cooldown))
+            jnt_dps = float(ev_jnt.stats.effective_dps) * spark_mult + float(trig_w.average_damage) * rate
+            eff_mana_cost = float(ev_jnt.stats.mana_cost) + (float(trig_w.mana_cost) * rate / max(1e-6, float(ev_jnt.stats.speed)))
+            jnt_sust = jnt_dps * mana_sustainability_factor(eff_mana_cost, ev_jnt.stats.speed, ev_jnt.stats)[0]
+
+            dps_lift = jnt_sust / max(1.0, drv_sust)
+            if dps_lift >= min_synergy and jnt_sust >= 5000.0:
+                findings.append({
+                    "probe": p,
+                    "synergy_ratio": dps_lift,
+                    "dps_lift": dps_lift,
+                    "ehp_lift": float(ev_jnt.stats.total_ehp) / max(1.0, float(ev_drv.stats.total_ehp)),
+                    "baseline_dps": drv_sust,
+                    "combo_dps": jnt_sust,
+                    "mode": "offense",
+                })
+            continue
+
+        # --------------------------------------------------------------
+        # 7. Damage Conversion & Cross-Ailment Chain
+        # --------------------------------------------------------------
+        if family == "conversion_chain":
+            target_elem = str(p.get("target_element") or "").lower()
+            target_name_low = str(p.get("target_name") or "").lower()
+            scale_mod_map = {
+                "chaos": "150% increased Chaos Damage",
+                "cold": "150% increased Cold Damage",
+                "fire": "150% increased Fire Damage",
+                "lightning": "150% increased Lightning Damage",
+                "poison": "150% increased Chaos Damage\n60% chance to Poison on Hit",
+                "ignite": "150% increased Magnitude of Ignite you inflict",
+                "chaos_ignite": "150% increased Chaos Damage\n100% increased Magnitude of Ignite you inflict",
+                "bleeding": "150% increased Magnitude of Bleeding you inflict\n60% chance to inflict Bleeding on Hit",
+                "shock": "150% increased Magnitude of Shock you inflict",
+                "freeze": "150% increased Cold Damage",
+                "chill": "150% increased Cold Damage",
+            }
+            scale_mod = scale_mod_map.get(target_name_low) or scale_mod_map.get(target_elem) or "150% increased Elemental Damage"
+
+            if p.get("subkind") == "keystone_conversion":
+                path = [int(n) for n in p["keystone_path"]]
+                nodes_0 = path[:-1] if len(path) > 1 else [start_nid]
+                nodes_A = path
+                items_0 = _inject_screening_mod(base_items, base_attr_line)
+                items_B = _inject_screening_mod(items_0, scale_mod)
+                d0, e0 = _eval_cached(("cvk0", ckey_str, p["keystone_name"]), _make_spec(items_0, nodes_0), True)
+                dA, eA = _eval_cached(("cvkA", ckey_str, p["keystone_name"]), _make_spec(items_0, nodes_A), True)
+                dB, eB = _eval_cached(("cvkB", ckey_str, p["keystone_name"], scale_mod), _make_spec(items_B, nodes_0), True)
+                dAB, eAB = _eval_cached(("cvkAB", ckey_str, p["keystone_name"], scale_mod), _make_spec(items_B, nodes_A), True)
+            else:
+                uname, uslot = p["unique_name"], p["unique_slot"]
+                raw_u = format_unique_for_pob(p["unique_raw"], slot=uslot, tier_name=tier_name)
+                nodes_0 = [start_nid]
+                items_0 = _inject_screening_mod(base_items, base_attr_line)
+                items_B = _inject_screening_mod(items_0, scale_mod)
+                items_A = _inject_screening_mod(_replace_item_slot(base_items, uslot, raw_u), base_attr_line, avoid_slots=(uslot,))
+                items_AB = _inject_screening_mod(items_A, scale_mod, avoid_slots=(uslot,))
+                d0, e0 = _eval_cached(("cvu0", ckey_str, scale_mod), _make_spec(items_0, nodes_0), True)
+                dA, eA = _eval_cached(("cvuA", ckey_str, uname), _make_spec(items_A, nodes_0), True)
+                dB, eB = _eval_cached(("cvuB", ckey_str, scale_mod), _make_spec(items_B, nodes_0), True)
+                dAB, eAB = _eval_cached(("cvuAB", ckey_str, uname, scale_mod), _make_spec(items_AB, nodes_0), True)
+
+            if d0 <= 0.0 or dA <= 0.0 or dB <= 0.0:
+                continue
+            syn_dps = (dAB * d0) / max(1.0, dA * dB)
+            dps_lift = dAB / max(1.0, d0, dA, dB)
+            ehp_lift = eAB / max(1.0, e0, eA, eB) if max(e0, eA, eB) > 0 else 1.0
+            if syn_dps >= min_synergy and dAB >= 1.12 * dA and dAB >= 5000.0:
+                findings.append({
+                    "probe": p,
+                    "synergy_ratio": syn_dps,
+                    "dps_lift": dps_lift,
+                    "ehp_lift": ehp_lift,
+                    "baseline_dps": d0,
+                    "combo_dps": dAB,
+                    "mode": "offense",
+                })
+            continue
+
+        # --------------------------------------------------------------
+        # 8. Skill-Granting Supports, Ascendancy Notables & Uniques
+        # --------------------------------------------------------------
+        if family == "skill_granting":
+            subkind = str(p.get("subkind") or "")
+            items_0 = _inject_screening_mod(base_items, base_attr_line)
+            if subkind == "skill_granting_support":
+                sname, sid = p["support_name"], p["support_id"]
+                nodes = [start_nid]
+                sup_group = dict(main_group)
+                sup_gems = list(main_group["gems"])
+                if not any(g.get("name", "").lower() == sname.lower() for g in sup_gems):
+                    sup_gems.append({"id": sid, "name": sname, "level": 1, "quality": 0})
+                sup_group["gems"] = sup_gems
+                d0, e0 = _eval_cached(("sgs0", ckey_str), _make_spec(items_0, nodes, [main_group]))
+                d1, e1 = _eval_cached(("sgs1", ckey_str, sname), _make_spec(items_0, nodes, [sup_group]))
+                if d1 >= 5000.0 and (d0 <= 0.0 or d1 / max(1.0, d0) >= min_synergy):
+                    lift = (d1 / max(1.0, d0)) if d0 > 0.0 else min(5.0, max(min_synergy, d1 / 10000.0))
+                    findings.append({
+                        "probe": p,
+                        "synergy_ratio": lift,
+                        "dps_lift": lift,
+                        "ehp_lift": e1 / max(1.0, e0),
+                        "baseline_dps": d0,
+                        "combo_dps": d1,
+                        "mode": "offense",
+                    })
+            elif subkind == "skill_granting_ascendancy":
+                nname = p["notable_name"]
+                npath = [int(n) for n in p["notable_path"]]
+                (d0, e0), (d1, e1) = _eval_pair_tree_fast(
+                    ("sga0", ckey_str),
+                    ("sga1", ckey_str, nname),
+                    _make_spec(items_0, [start_nid]),
+                    cls_id,
+                    asc_id,
+                    [start_nid, *npath],
+                )
+                if d1 >= 5000.0 and d0 > 0.0 and (d1 / d0) >= min_synergy:
+                    lift = d1 / d0
+                    findings.append({
+                        "probe": p,
+                        "synergy_ratio": lift,
+                        "dps_lift": lift,
+                        "ehp_lift": e1 / max(1.0, e0),
+                        "baseline_dps": d0,
+                        "combo_dps": d1,
+                        "mode": "offense",
+                    })
+            elif subkind == "skill_granting_item":
+                uname, uslot = p["unique_name"], p["unique_slot"]
+                raw_u = format_unique_for_pob(p["unique_raw"], slot=uslot, tier_name=tier_name)
+                items_1 = _inject_screening_mod(_replace_item_slot(base_items, uslot, raw_u), base_attr_line, avoid_slots=(uslot,))
+                nodes = [start_nid]
+                d0, e0 = _eval_cached(("sgi0", ckey_str), _make_spec(items_0, nodes))
+                d1, e1 = _eval_cached(("sgi1", ckey_str, uname), _make_spec(items_1, nodes))
+                if d1 >= 5000.0 and d0 > 0.0 and (d1 / d0) >= min_synergy:
+                    lift = d1 / d0
+                    findings.append({
+                        "probe": p,
+                        "synergy_ratio": lift,
+                        "dps_lift": lift,
+                        "ehp_lift": e1 / max(1.0, e0),
+                        "baseline_dps": d0,
+                        "combo_dps": d1,
+                        "mode": "offense",
+                    })
 
     return findings
 
@@ -2097,7 +2813,7 @@ def _finding_to_blueprint(
     asc_name = str(p["ascendancy_name"])
     cls_name = str(p["class_name"])
     sk_name = str(p["skill_name"])
-    gem = game_data.active_gems_by_name.get(sk_name) or game_data.find_gem(sk_name)
+    gem = game_data.active_gems_by_name.get(sk_name) or game_data.gems_by_name.get(sk_name)
     tags = set(p.get("tags") or [])
 
     locked_uniques: list[str] = []
@@ -2106,6 +2822,11 @@ def _finding_to_blueprint(
     stat_axis = ""
     empty_offhand = bool(p.get("empty_offhand", False))
     giants_blood_shield = bool(p.get("giants_blood_shield", False))
+    trigger_host = str(p.get("trigger_host", "") or "")
+    trigger_payload = str(p.get("trigger_payload", "") or "")
+    required_ascendancy_notable = str(p.get("required_ascendancy_notable", "") or "")
+    rule_ids = [str(r) for r in (p.get("rule_ids") or []) if str(r).strip()]
+    rule_tier = int(p.get("rule_tier", 1) or 1)
     pieces: list[str] = []
     label = ""
     slug_parts: list[str] = []
@@ -2183,6 +2904,7 @@ def _finding_to_blueprint(
         uname = str(p["unique_name"])
         nname = str(p["notable_name"])
         locked_uniques = [uname]
+        required_ascendancy_notable = nname
         pieces = [uname, f"{asc_name}: {nname}"]
         label = f"{uname} + {nname}"
         slug_parts = [uname, nname]
@@ -2196,6 +2918,58 @@ def _finding_to_blueprint(
                 f"{uname} + {asc_name}'s {nname} achieved {syn:.2f}x superadditive DPS synergy "
                 f"({dps_lift:.2f}x DPS lift) on {sk_name}."
             )
+    elif family == "energy_meta_chain":
+        pieces = [sk_name, trigger_host, trigger_payload]
+        label = f"{trigger_host} + {trigger_payload}"
+        slug_parts = [trigger_host, trigger_payload]
+        summary = (
+            f"{sk_name} driving {trigger_host} -> {trigger_payload} delivered {dps_lift:.2f}x "
+            f"Mana-sustained joint DPS lift on {asc_name}."
+        )
+    elif family == "conversion_chain":
+        tname = str(p.get("target_name") or p.get("target_element") or "ailment")
+        if p.get("subkind") == "keystone_conversion":
+            kname = str(p["keystone_name"])
+            locked_keystones = [kname]
+            pieces = [kname, tname]
+            label = f"{kname} -> {tname}"
+            slug_parts = [kname, tname]
+            src_label = kname
+        else:
+            uname = str(p["unique_name"])
+            locked_uniques = [uname]
+            pieces = [uname, tname]
+            label = f"{uname} -> {tname}"
+            slug_parts = [uname, tname]
+            src_label = uname
+        summary = (
+            f"{src_label} conversion/ailment unlock ({tname}) measured {syn:.2f}x superadditive "
+            f"DPS scaling ({dps_lift:.2f}x lift) on {asc_name} {sk_name}."
+        )
+    elif family == "skill_granting":
+        subkind = str(p.get("subkind") or "")
+        granted = str(p.get("granted_skill") or "")
+        if subkind == "skill_granting_support":
+            sname = str(p["support_name"])
+            locked_supports = [sname]
+            pieces = [sname, granted] if granted else [sname]
+            label = f"{sname} ({granted})" if granted else sname
+            slug_parts = [sname, granted or "support"]
+        elif subkind == "skill_granting_ascendancy":
+            nname = str(p["notable_name"])
+            required_ascendancy_notable = nname
+            pieces = [f"{asc_name}: {nname}", granted] if granted else [f"{asc_name}: {nname}"]
+            label = f"{nname} ({granted})" if granted else nname
+            slug_parts = [nname, granted or "ascendancy"]
+        else:
+            uname = str(p["unique_name"])
+            locked_uniques = [uname]
+            pieces = [uname, granted] if granted else [uname]
+            label = f"{uname} ({granted})" if granted else uname
+            slug_parts = [uname, granted or "item"]
+        summary = (
+            f"Skill-granting chain {label} delivered {dps_lift:.2f}x DPS lift on {asc_name} {sk_name}."
+        )
     else:
         uname = str(p["unique_name"])
         sname = str(p["support_name"])
@@ -2209,13 +2983,17 @@ def _finding_to_blueprint(
             f"({dps_lift:.2f}x DPS lift) on {asc_name} {sk_name}."
         )
 
-    off_p, def_p = _infer_profiles_for_blueprint(
-        skill=gem,
-        class_name=cls_name,
-        tags=tags,
-        locked_keystones=locked_keystones,
-        stat_axis=stat_axis,
-        giants_blood_shield=giants_blood_shield,
+    off_p, def_p = (
+        _infer_profiles_for_blueprint(
+            skill=gem,
+            class_name=cls_name,
+            tags=tags,
+            locked_keystones=locked_keystones,
+            stat_axis=stat_axis,
+            giants_blood_shield=giants_blood_shield,
+        )
+        if gem is not None
+        else ("", "")
     )
 
     return ComboBlueprint(
@@ -2238,6 +3016,11 @@ def _finding_to_blueprint(
         combo_dps=combo_dps,
         summary=summary,
         pieces=pieces,
+        trigger_host=trigger_host,
+        trigger_payload=trigger_payload,
+        required_ascendancy_notable=required_ascendancy_notable,
+        rule_ids=rule_ids,
+        rule_tier=rule_tier,
     )
 
 
@@ -2265,6 +3048,9 @@ def _deduplicate_and_rank_blueprints(
             tuple(sorted(k.lower() for k in bp.locked_keystones)),
             tuple(sorted(s.lower() for s in bp.locked_supports)),
             bp.stat_axis,
+            bp.trigger_host.lower(),
+            bp.trigger_payload.lower(),
+            bp.required_ascendancy_notable.lower(),
         )
         cell_key = (bp.ascendancy_name.lower(), bp.main_skill.lower())
         if core_counts[core_key] >= 2 or cell_counts[cell_key] >= 2:
@@ -2294,11 +3080,19 @@ def discover_combos(
     min_synergy: float = 1.18,
     cache_dir: Path = CACHE_DIR,
     progress_cb: Callable[[int, int, str], None] | None = None,
+    db_path: DbInput = None,
+    include_experimental: bool = False,
 ) -> list[ComboBlueprint]:
     """Run 2-stage patch-agnostic black-box combo discovery and save top blueprints to cache.
 
-    Stage 1 (<0.5s, 0 PoB2 calls): Mod-graph classification & budget-legal candidate generation.
+    Stage 1 (<0.5s, 0 PoB2 calls): Mod-graph & SQLite edge candidate generation.
     Stage 2 (~20-90s across workers): Parallel persistent-PoBWorker black-box superadditivity probing.
+
+    Strict registry isolation:
+    - Official `discovered_combos.json` NEVER receives `rule_tier != 1` blueprints.
+    - When `include_experimental=True`, Tier-2 blueprints are saved separately to
+      `discovered_combos_experimental.json`.
+    - Tier-3 (`disproved`) blueprints are ALWAYS excluded.
     """
     tier = BUDGET_TIERS.get(budget_name, BUDGET_TIERS["endgame"])
     econ = economy or EconomySnapshot(league="Standard", fetched_at=0.0)
@@ -2312,9 +3106,13 @@ def discover_combos(
         economy=econ,
         tier=tier,
         max_probes=max(1, int(max_probes)),
+        db_path=db_path,
+        include_experimental=include_experimental,
     )
     if not probes:
         save_discovered_combos([], cache_dir=cache_dir)
+        if include_experimental:
+            save_experimental_combos([], cache_dir=cache_dir)
         return []
 
     raw_contexts = _build_screening_contexts(game_data, probes, tier)
@@ -2339,6 +3137,8 @@ def discover_combos(
 
     if not valid_probes:
         save_discovered_combos([], cache_dir=cache_dir)
+        if include_experimental:
+            save_experimental_combos([], cache_dir=cache_dir)
         return []
 
     spirit_gem_ids = {sg.name: sg.id for sg in game_data.spirit_gems}
@@ -2398,7 +3198,10 @@ def discover_combos(
                     progress_cb(done_probes, total_probes, f"Probed {done_probes}/{total_probes} ({len(all_findings)} hits)")
 
     raw_blueprints = [_finding_to_blueprint(game_data, f) for f in all_findings]
-    top_pair_blueprints = _deduplicate_and_rank_blueprints(raw_blueprints, top_k=max(1, int(top_k)))
+    official_raw = [bp for bp in raw_blueprints if int(bp.rule_tier) == 1]
+    experimental_raw = [bp for bp in raw_blueprints if int(bp.rule_tier) == 2]
+
+    top_pair_blueprints = _deduplicate_and_rank_blueprints(official_raw, top_k=max(1, int(top_k)))
 
     # Stage 3 (Paper #7 — Kang et al. NeurIPS 2024 Sparse Mobius Transform in log-space):
     # Expand top surviving 2-piece pairs (A, B) against tag-bridging 3rd pieces C and compute
@@ -2416,10 +3219,13 @@ def discover_combos(
             min_synergy=float(min_synergy),
         )
         if triple_bps:
-            raw_blueprints.extend(triple_bps)
+            official_raw.extend(bp for bp in triple_bps if int(bp.rule_tier) == 1)
 
-    top_blueprints = _deduplicate_and_rank_blueprints(raw_blueprints, top_k=max(1, int(top_k)))
+    top_blueprints = _deduplicate_and_rank_blueprints(official_raw, top_k=max(1, int(top_k)))
     save_discovered_combos(top_blueprints, cache_dir=cache_dir, tree_version=game_data.tree_version)
+    if include_experimental:
+        top_exp = _deduplicate_and_rank_blueprints(experimental_raw, top_k=max(1, int(top_k)))
+        save_experimental_combos(top_exp, cache_dir=cache_dir, tree_version=game_data.tree_version)
 
     if progress_cb:
         progress_cb(total_probes, total_probes, f"Discovered {len(top_blueprints)} verified combos")

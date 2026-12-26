@@ -1259,20 +1259,22 @@ def audit_site_exports(
                         f"{bid}: TTK {aud_ttk:.1f}s implies {implied_dps:,.0f} DPS vs displayed {aud_dps:,.0f} ({implied_dps / aud_dps:.2f}x)"
                     )
 
-        # 20. Dead Archmage (Channelling / Totem), Pyromantic Pact + Mana Gems clash, and Wildsurge on Sustained Storms
+        # 20. Dead Archmage (Channelling / Totem), Infernal Flame + Mana Gems clash, and Wildsurge on Sustained Storms
         from poe2_engine.data_extractor import has_pyromantic_pact
 
         mg_tags_aud = {t.lower() for t in (mg.tags if mg is not None else ())}
-        has_pyro_aud = has_pyromantic_pact(game_data, alloc_node_ids_aud)
+        has_infernal_flame_aud = has_pyromantic_pact(game_data, alloc_node_ids_aud) or bool(
+            data.get("hasInfernalFlame")
+        )
         if "archmage" in all_gems and ("channelling" in mg_tags_aud or "totem" in mg_tags_aud):
             violations["dead_archmage_on_channelling_or_totem"].append(
                 f"{bid}: Archmage equipped on {main_name} (tags={sorted(mg_tags_aud & {'channelling', 'totem'})})"
             )
-        if has_pyro_aud:
+        if has_infernal_flame_aud:
             pyro_clashes = sorted(all_gems & {"archmage", "mana remnants", "mana tempest", "clarity i", "clarity ii"})
             if pyro_clashes:
                 violations["pyromantic_pact_mana_gem_clash"].append(
-                    f"{bid}: Pyromantic Pact paired with {pyro_clashes}"
+                    f"{bid}: Infernal Flame paired with {pyro_clashes}"
                 )
         if "storm" in mg_tags_aud and "duration" in mg_tags_aud:
             has_wildsurge_aud = any(

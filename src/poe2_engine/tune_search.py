@@ -45,6 +45,36 @@ CHOICE_SHARE = 0.65  # Of the time stays for the other edits. Only Master at Arm
 WITHER = "Withering Presence"
 
 
+def _item_base_name(raw: str) -> str:
+    """Extract the base item type name from a PoB2 raw item text block."""
+    lines = [ln.strip() for ln in (raw or "").splitlines() if ln.strip()]
+    if len(lines) >= 3 and lines[0].startswith(("Rarity: RARE", "Rarity: UNIQUE")):
+        return lines[2]
+    if len(lines) >= 2 and lines[0].startswith("Rarity:"):
+        return lines[1]
+    return ""
+
+
+def _rare_caster_weapon_family(gd, raw: str) -> str:
+    """Return `'Staff'` or `'Wand'` if `raw` is a rare caster Staff or Wand, else `''`."""
+    if not raw or not raw.strip().startswith("Rarity: RARE"):
+        return ""
+    base = _item_base_name(raw).lower()
+    if not base:
+        return ""
+    for b in gd.bases_by_type.get("Wand", ()):
+        if str(b.get("name", "")).strip().lower() == base:
+            return "Wand"
+    for b in gd.bases_by_type.get("Staff", ()):
+        if (
+            b.get("subType") != "Warstaff"
+            and "quarterstaff" not in str(b.get("name", "")).lower()
+            and str(b.get("name", "")).strip().lower() == base
+        ):
+            return "Staff"
+    return ""
+
+
 def _entry_with(gd, entry, spec, asc_name, extra_divines=0.0, before=None):
     """The entry for an edited loadout, with every descriptive field taken from the spec itself."""
     sets = {int(n): int(v) for n, v in (spec.get("weaponSets") or {}).items()}
@@ -79,8 +109,31 @@ def _entry_with(gd, entry, spec, asc_name, extra_divines=0.0, before=None):
             out.charge_setup = dict(entry.charge_setup, verified_groups=deepcopy(spec["skills"][1:]))
     if before is not None:
         old = {i["slot"]: i["raw"] for i in before["items"]}
-        rares = {i["slot"]: i["raw"] for i in spec["items"] if i["raw"] != old.get(i["slot"])}
-        out.custom_rare_items = {**(entry.custom_rare_items or {}), **rares}
+        now_items = {i["slot"]: i["raw"] for i in spec["items"]}
+        dropped_slots = set(old) - set(now_items)
+        merged_rares = {k: v for k, v in (entry.custom_rare_items or {}).items() if k not in dropped_slots}
+        if "Weapon 2" not in now_items:
+            merged_rares.pop("Weapon 2", None)
+        if "Weapon 2 Swap" not in now_items:
+            merged_rares.pop("Weapon 2 Swap", None)
+        rares = {
+            slot: raw for slot, raw in now_items.items()
+            if raw != old.get(slot) and "Rarity: UNIQUE" not in raw
+        }
+        merged_rares.update(rares)
+        out.custom_rare_items = merged_rares
+        if now_items.get("Weapon 1") != old.get("Weapon 1"):
+            w1_family = _rare_caster_weapon_family(gd, now_items.get("Weapon 1", ""))
+            if w1_family:
+                out.weapon_family = w1_family
+                if w1_family == "Staff" and "Weapon 2" not in now_items:
+                    out.synthesis_offhand = ""
+                    out.empty_offhand = False
+                elif w1_family == "Wand" and "Weapon 2" in now_items:
+                    w2_base = _item_base_name(now_items["Weapon 2"]).lower()
+                    if any(str(x.get("name", "")).strip().lower() == w2_base for x in gd.bases_by_type.get("Focus", ())):
+                        out.synthesis_offhand = ""
+                        out.empty_offhand = False
         if spec.get("jewelTemplate") != before.get("jewelTemplate"):
             out.custom_jewel_raw = spec["jewelTemplate"]
         anoint = next((ANOINT.search(i["raw"]) for i in spec["items"] if i["slot"] == "Amulet"), None)
@@ -384,6 +437,150 @@ def _choice_edits(gd, asc_name, spec, locked):
         yield f"{name(old)} > {name(new)}", dict(spec, nodes=[n for n in spec["nodes"] if int(n) != old] + [new])
 
 
+def _weapon_layout_edits(worker, gd, b, spec, *, locks: set[str] | frozenset[str] = frozenset()):
+    """Swap an unrestricted spell caster between rare Wand (+ optional rare offhand) and rare caster Staff."""
+    if b.gem is None or not spec.get("items"):
+        return []
+    tags = set(b.gem.tags)
+    if b.gem.weapon_types or "spell" not in tags or (tags & {"attack", "trap", "meta", "hazard", "minion"}):
+        return []
+    locks_low = {str(x).casefold() for x in locks}
+    if locks_low & {"weapon 1", "weapon 2", "wand", "staff"}:
+        return []
+
+    by_slot = {str(it.get("slot", "")): str(it.get("raw", "")) for it in spec["items"]}
+    w1_raw = by_slot.get("Weapon 1", "")
+    w2_raw = by_slot.get("Weapon 2", "")
+    if not w1_raw or "Rarity: UNIQUE" in w1_raw or (w2_raw and "Rarity: UNIQUE" in w2_raw):
+        return []
+
+    cur_family = _rare_caster_weapon_family(gd, w1_raw)
+    if cur_family not in ("Wand", "Staff"):
+        return []
+    is_wand = cur_family == "Wand"
+    # Keep Disciple of Varashta Staff+Focus untouched here; only swap pure 2H Staff (no Weapon 2).
+    if not is_wand and w2_raw:
+        return []
+    if is_wand and w2_raw:
+        if not w2_raw.strip().startswith("Rarity: RARE"):
+            return []
+        w2_base = _item_base_name(w2_raw).lower()
+        legal_offhand = any(
+            str(x.get("name", "")).strip().lower() == w2_base
+            for off_t in ("Focus", "Shield", "Sceptre")
+            for x in gd.bases_by_type.get(off_t, ())
+        )
+        if not legal_offhand:
+            return []
+
+    from . import gear, uniques
+
+    target_weapon = "Staff" if is_wand else "Wand"
+    g_plan = getattr(b, "gear", None)
+    rare_tier = getattr(g_plan, "rare_tier", "") or getattr(b.tier, "rare_tier", "endgame")
+    char_level = int(spec.get("level") or getattr(b.tier, "character_level", 90))
+    def_profile = getattr(g_plan, "defense_profile", "") or None
+    off_profile = getattr(g_plan, "offense_profile", "") or None
+    stat_axis = getattr(g_plan, "stat_axis", "") or ""
+    asc_name = getattr(getattr(b, "asc", None), "name", "") or ""
+    alt_plan = gear.synthesize_gear_plan(
+        gd,
+        b.gem,
+        tier_name=rare_tier,
+        char_level=char_level,
+        ascendancy_name=asc_name,
+        defense_profile_override=def_profile,
+        offense_profile_override=off_profile,
+        weapon_type_override=target_weapon,
+        stat_axis=stat_axis,
+    )
+    alt_by_slot = {str(it.get("slot", "")): str(it.get("raw", "")) for it in alt_plan.items}
+    new_w1 = alt_by_slot.get("Weapon 1", "")
+    new_w2 = alt_by_slot.get("Weapon 2", "")
+    if not new_w1 or (target_weapon == "Wand" and not new_w2):
+        return []
+
+    # Preserve distinct Weapon Set 2 swaps; mirror swaps that previously matched Weapon 1 / Weapon 2.
+    w1_swap_raw = by_slot.get("Weapon 1 Swap", "")
+    w2_swap_raw = by_slot.get("Weapon 2 Swap", "")
+    has_distinct_w1_swap = bool(w1_swap_raw and w1_swap_raw != w1_raw)
+    has_distinct_w2_swap = bool(w2_swap_raw and w2_swap_raw != w2_raw)
+    had_mirrored_w1_swap = bool(w1_swap_raw and w1_swap_raw == w1_raw)
+    had_mirrored_w2_swap = bool(w2_swap_raw and w2_swap_raw == w2_raw)
+
+    new_items: list[dict[str, Any]] = []
+    saw_w2 = False
+    saw_w2_swap = False
+    for it in spec["items"]:
+        sl = str(it.get("slot", ""))
+        if sl == "Weapon 1":
+            new_items.append(dict(it, raw=new_w1))
+        elif sl == "Weapon 2":
+            saw_w2 = True
+            if target_weapon == "Wand" and new_w2:
+                new_items.append(dict(it, raw=new_w2))
+            # Omit Weapon 2 when swapping Wand -> Staff
+        elif sl == "Weapon 1 Swap":
+            new_items.append(dict(it, raw=new_w1) if had_mirrored_w1_swap else dict(it))
+        elif sl == "Weapon 2 Swap":
+            saw_w2_swap = True
+            if has_distinct_w2_swap:
+                new_items.append(dict(it))
+            elif target_weapon == "Wand" and new_w2 and (had_mirrored_w2_swap or had_mirrored_w1_swap):
+                new_items.append(dict(it, raw=new_w2))
+            # Omit mirrored Weapon 2 Swap when swapping Wand -> Staff
+        else:
+            new_items.append(dict(it))
+    if target_weapon == "Wand" and new_w2 and not saw_w2:
+        w1_pos = next((idx for idx, it in enumerate(new_items) if it.get("slot") == "Weapon 1"), 0)
+        new_items.insert(w1_pos + 1, {"slot": "Weapon 2", "raw": new_w2})
+    if target_weapon == "Wand" and new_w2 and had_mirrored_w1_swap and not saw_w2_swap:
+        w1s_pos = next((idx for idx, it in enumerate(new_items) if it.get("slot") == "Weapon 1 Swap"), len(new_items) - 1)
+        new_items.insert(w1s_pos + 1, {"slot": "Weapon 2 Swap", "raw": new_w2})
+
+    trial = dict(spec, items=new_items)
+    if worker is not None and hasattr(worker, "evaluate_spec"):
+        ev_trial = worker.evaluate_spec(dict(trial, includeExports=False))
+        if not ev_trial.ok:
+            return []
+        protected = {"Weapon 1", "Weapon 2"} | {
+            str(it.get("slot", ""))
+            for it in trial["items"]
+            if "Rarity: UNIQUE" in str(it.get("raw", ""))
+        }
+        target_res = float(getattr(b.tier, "target_min_ele_res", 75.0) or 75.0)
+        trial_reb, ev_reb = uniques.rebalance_spec_for_uniques(
+            worker, trial, ev_trial, protected, target_ele_res=target_res
+        )
+        if ev_reb.ok:
+            trial = trial_reb
+            ev_trial = ev_reb
+        if ev_trial.ok and (
+            ev_trial.stats.req_str > ev_trial.stats.str_val + 0.5
+            or ev_trial.stats.req_dex > ev_trial.stats.dex_val + 0.5
+            or ev_trial.stats.req_int > ev_trial.stats.int_val + 0.5
+        ):
+            trial_attr, ev_attr, _ = uniques.repair_rare_item_attributes(
+                worker, gd, trial, ev_trial, rare_tier=rare_tier, target_ele_res=target_res
+            )
+            if ev_attr.ok:
+                trial = trial_attr
+        # Restore distinct Weapon Set 2 swaps if suffix rebalancing synced them to Weapon 1/2
+        if has_distinct_w1_swap or has_distinct_w2_swap:
+            restored_items = []
+            for it in trial["items"]:
+                sl = str(it.get("slot", ""))
+                if sl == "Weapon 1 Swap" and has_distinct_w1_swap:
+                    restored_items.append(dict(it, raw=w1_swap_raw))
+                elif sl == "Weapon 2 Swap" and has_distinct_w2_swap:
+                    restored_items.append(dict(it, raw=w2_swap_raw))
+                else:
+                    restored_items.append(it)
+            trial = dict(trial, items=restored_items)
+
+    return [(f"{cur_family} > {target_weapon}", trial)]
+
+
 def _wither_aura(worker, gd, b, spec):
     """The loadout with Withering Presence when it burns and has the Spirit to spare.
 
@@ -484,13 +681,22 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
         settle(trial, spent, [("with", WITHER)], row)
     # This takes about half of the time, so it waits until the small edits have found nothing on this loadout.
     if depth == 1 and not locks & {n.casefold() for n in energy_trigger.HOSTS}:
-        for name, trial in energy_trigger.trials(worker, gd, b, b.spec, locked_spirit_gems=locks):
+        for name, trial in energy_trigger.trials(worker, gd, b, b.spec, locked_spirit_gems=locks, one_button=entry.one_button):
             evaluator.invalidate()
             if left() < FULL_PRICE + 5:
                 break
             row = dict(family="trigger", tried=1, steps=[f"with {name}"])
             log.append(row)
             settle(trial, spent, [("with", name)], row)
+        evaluator.invalidate()
+    if depth <= 1 and (layout_edits := _weapon_layout_edits(worker, gd, b, b.spec, locks=locks)):
+        for name, trial in layout_edits:
+            evaluator.invalidate()
+            if left() < FULL_PRICE + 5:
+                break
+            row = dict(family="weapon_layout", tried=1, steps=[name])
+            log.append(row)
+            settle(trial, spent, [("weapon_layout", name)], row)
         evaluator.invalidate()
     if not depth and (choices := list(_choice_edits(gd, b.asc.name, b.spec, locks))):
         now, ev = estimate(b.spec, 0.0, None)

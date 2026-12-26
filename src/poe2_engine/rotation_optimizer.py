@@ -2177,8 +2177,14 @@ def optimize_clear_rotation(
             ]
             cand_spec = alone(cand, eq_sups, cand_cfg)
         else:
+            from poe2_engine.clear_support_screen import (
+                classify_support_row_deltas,
+                supplement_clear_and_repeat_pool,
+            )
+            from poe2_engine.data_extractor import support_family_keys
+
             # Lineage supports are left out. Nothing here pays for them or sees one that the build already uses.
-            pool = [
+            base_pool = [
                 s for s in game_data.get_compatible_supports(
                     cand, max_level=tier.character_level, limit=18,
                     offense_profile=gear.offense_profile, allow_lineage=False,
@@ -2186,7 +2192,18 @@ def optimize_clear_rotation(
                 if game_data.can_support_gem(cand, s)
                 and not game_data.gem_has_skill_type(s, "SkillConsumesFreeze")
             ]
-            seed_sups = pool[:max_sups]
+            pool = supplement_clear_and_repeat_pool(
+                cand,
+                base_pool[:16],
+                game_data,
+                max_level=tier.character_level,
+                allow_lineage=False,
+                include_clear=True,
+                include_repeat=False,
+                exclude_consume_freeze=True,
+                extra_limit=8,
+            )
+            seed_sups = base_pool[:max_sups]
             cand_spec = alone(cand, seed_sups, cand_cfg)
             try:
                 ev_seed = _eval_pack(cand_spec)
@@ -2196,36 +2213,62 @@ def optimize_clear_rotation(
                     # Strip supports on group 1 first so score_supports ranks all candidate IDs cleanly from base skill
                     bare_spec = copy.deepcopy(cand_spec)
                     bare_spec["skills"][0]["gems"] = [bare_spec["skills"][0]["gems"][0]]
-                    _eval_pack(bare_spec)
+                    ev_bare = _eval_pack(bare_spec)
                     batch_res = worker.score_supports(
-                        candidate_ids=[s.id for s in pool[:16]],
+                        candidate_ids=[s.id for s in pool],
                         socket_group_index=1,
                         support_level=1,
                         support_quality=tier.gem_quality,
                     )
-                    batch_rows = sorted(
-                        list((batch_res.get("scores") or {}).values()) if isinstance(batch_res, dict) else [],
-                        key=lambda r: float(r.get("dps", 0.0) or 0.0),
-                        reverse=True,
-                    )
+                    scores_map = (batch_res.get("scores") or {}) if isinstance(batch_res, dict) else {}
                     chosen_sups: list[GemInfo] = []
                     used_fams: set[str] = set()
-                    for row in batch_rows:
-                        if float(row.get("dps", 0.0) or 0.0) <= 0.0:
-                            continue
-                        r_name = str(row.get("name", "") or "")
-                        sg = game_data.support_gems_by_name.get(r_name) or game_data.gems_by_name.get(r_name)
-                        if sg is None or not game_data.can_support_gem(cand, sg):
-                            continue
-                        if game_data.gem_has_skill_type(sg, "SkillConsumesFreeze"):
-                            continue
-                        fams = set(sg.gem_families or (sg.name.lower(),))
-                        if fams & used_fams:
-                            continue
-                        chosen_sups.append(sg)
-                        used_fams.update(fams)
-                        if len(chosen_sups) >= max_sups:
-                            break
+                    if ev_bare.ok and scores_map:
+                        deltas = sorted(
+                            classify_support_row_deltas(cand, ev_bare.stats, scores_map, game_data=game_data),
+                            key=lambda d: (d.pack_throughput_ratio, d.dps_ratio, d.support_name),
+                            reverse=True,
+                        )
+                        for delta in deltas:
+                            if delta.dps_ratio <= 0.0:
+                                continue
+                            sg = (
+                                game_data.support_gems_by_name.get(delta.support_name)
+                                or game_data.gems_by_name.get(delta.support_name)
+                            )
+                            if sg is None or not game_data.can_support_gem(cand, sg):
+                                continue
+                            if game_data.gem_has_skill_type(sg, "SkillConsumesFreeze"):
+                                continue
+                            fams = set(support_family_keys(sg))
+                            if fams & used_fams:
+                                continue
+                            chosen_sups.append(sg)
+                            used_fams.update(fams)
+                            if len(chosen_sups) >= max_sups:
+                                break
+                    else:
+                        batch_rows = sorted(
+                            list(scores_map.values()),
+                            key=lambda r: float(r.get("dps", 0.0) or 0.0),
+                            reverse=True,
+                        )
+                        for row in batch_rows:
+                            if float(row.get("dps", 0.0) or 0.0) <= 0.0:
+                                continue
+                            r_name = str(row.get("name", "") or "")
+                            sg = game_data.support_gems_by_name.get(r_name) or game_data.gems_by_name.get(r_name)
+                            if sg is None or not game_data.can_support_gem(cand, sg):
+                                continue
+                            if game_data.gem_has_skill_type(sg, "SkillConsumesFreeze"):
+                                continue
+                            fams = set(support_family_keys(sg))
+                            if fams & used_fams:
+                                continue
+                            chosen_sups.append(sg)
+                            used_fams.update(fams)
+                            if len(chosen_sups) >= max_sups:
+                                break
                     if chosen_sups:
                         cand_spec = alone(cand, chosen_sups, cand_cfg)
                 elif ev_seed.ok:
@@ -2331,12 +2374,28 @@ def rescore_main_supports_for_witnessed_state(
         if game_data.can_support_gem(main_gem, s)
         and (can_freeze_pinnacle or not game_data.gem_has_skill_type(s, "SkillConsumesFreeze"))
     ]
+    from poe2_engine.clear_support_screen import (
+        classify_support_row_deltas,
+        supplement_clear_and_repeat_pool,
+    )
+
     seen_ids = {s.id for s in compat_pool}
     for cs in current_supports:
         if cs.id not in seen_ids and game_data.can_support_gem(main_gem, cs):
             if can_freeze_pinnacle or not game_data.gem_has_skill_type(cs, "SkillConsumesFreeze"):
                 compat_pool.append(cs)
                 seen_ids.add(cs.id)
+    compat_pool = supplement_clear_and_repeat_pool(
+        main_gem,
+        compat_pool,
+        game_data,
+        max_level=tier.character_level,
+        allow_lineage=allow_lin,
+        include_clear=False,
+        include_repeat=True,
+        exclude_consume_freeze=not can_freeze_pinnacle,
+        extra_limit=6,
+    )
     if not compat_pool:
         return [
             cs for cs in current_supports
@@ -2359,19 +2418,20 @@ def rescore_main_supports_for_witnessed_state(
         support_level=1,
         support_quality=tier.gem_quality,
     )
-    rows = sorted(
-        list((batch_res.get("scores") or {}).values()) if isinstance(batch_res, dict) else [],
-        key=lambda r: float(r.get("dps", 0.0) or 0.0),
+    scores_map = (batch_res.get("scores") or {}) if isinstance(batch_res, dict) else {}
+    deltas = classify_support_row_deltas(main_gem, ev_base.stats, scores_map, game_data=game_data)
+    delta_by_name = {d.support_name: d for d in deltas}
+    ranked_deltas = sorted(
+        deltas,
+        key=lambda d: (d.boss_effective_ratio, d.dps_ratio, d.pack_throughput_ratio, d.support_name),
         reverse=True,
     )
     picked: list[GemInfo] = []
     used_fams: set[str] = set()
-    for row in rows:
-        r_dps = float(row.get("dps", 0.0) or 0.0)
-        if r_dps <= base_dps * 1.005:
+    for delta in ranked_deltas:
+        if delta.dps_ratio <= 0.0 or delta.boss_effective_ratio <= 1.005:
             continue
-        r_name = str(row.get("name", "") or "")
-        sg = game_data.support_gems_by_name.get(r_name) or game_data.gems_by_name.get(r_name)
+        sg = game_data.support_gems_by_name.get(delta.support_name) or game_data.gems_by_name.get(delta.support_name)
         if sg is None or not game_data.can_support_gem(main_gem, sg):
             continue
         if sg.is_lineage and not allow_lin:
@@ -2384,6 +2444,45 @@ def rescore_main_supports_for_witnessed_state(
         picked.append(sg)
         used_fams.update(fams)
         if len(picked) >= max_s:
+            break
+    # Preserve an already-equipped coverage support when it delivers significant pack clear lift
+    # without hurting boss effective DPS past the 0.80x retention threshold.
+    if not any((delta_by_name.get(g.name) is not None and delta_by_name[g.name].is_coverage_support) for g in picked):
+        equipped_cov = []
+        for cs in current_supports:
+            d_cs = delta_by_name.get(cs.name)
+            if d_cs is None or not d_cs.is_coverage_support:
+                continue
+            if d_cs.dps_ratio <= 0.0 or d_cs.boss_effective_ratio < 0.80 or d_cs.pack_throughput_ratio < 1.10:
+                continue
+            if not game_data.can_support_gem(main_gem, cs):
+                continue
+            if cs.is_lineage and not allow_lin:
+                continue
+            if not can_freeze_pinnacle and game_data.gem_has_skill_type(cs, "SkillConsumesFreeze"):
+                continue
+            equipped_cov.append((d_cs.pack_throughput_ratio, cs, d_cs))
+        equipped_cov.sort(key=lambda item: (-item[0], -item[2].boss_effective_ratio, item[1].name))
+        for _, cs, d_cs in equipped_cov:
+            cs_fams = set(support_family_keys(cs))
+            if len(picked) < max_s:
+                if (cs_fams & used_fams) or not affordable(cs, picked):
+                    continue
+                picked.append(cs)
+                used_fams.update(cs_fams)
+                break
+            weakest = picked[-1]
+            d_weak = delta_by_name.get(weakest.name)
+            weak_boss = float(d_weak.boss_effective_ratio) if d_weak is not None else 1.0
+            weak_pack = float(d_weak.pack_throughput_ratio) if d_weak is not None else 1.0
+            if (d_cs.boss_effective_ratio / max(1e-6, weak_boss)) < 0.80 or d_cs.pack_throughput_ratio <= weak_pack:
+                continue
+            kept = picked[:-1]
+            kept_fams = set().union(*(support_family_keys(g) for g in kept)) if kept else set()
+            if (cs_fams & kept_fams) or not affordable(cs, kept):
+                continue
+            picked = [*kept, cs]
+            used_fams = kept_fams | cs_fams
             break
     # Fill any remaining sockets from legal current_supports / compat_pool that do not hurt DPS
     for fallback_s in [*current_supports, *compat_pool]:

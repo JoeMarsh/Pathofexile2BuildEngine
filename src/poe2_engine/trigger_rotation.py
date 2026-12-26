@@ -45,7 +45,7 @@ def triggered_stats(gd, gem, ev, evaluate, *, one_button=False, pack=False, payo
         from .spark_hits import paid_spark_stats
 
         st, spark_note = paid_spark_stats(gem, ev, st)
-        st, trig_note = paid_stats(gd, gem, ev, st)
+        st, trig_note = paid_stats(gd, gem, ev, st, one_button=one_button)
         note = ", ".join(filter(None, (spark_note, trig_note)))
     main = _compatible(ev, gem.name) if ev.ok and not pack else []
     if len(main) == 1 and _rate(main[0]) > 0 and st.effective_dps > 0:

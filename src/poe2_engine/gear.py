@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache, partial
 import json
 from pathlib import Path
@@ -938,17 +938,56 @@ def _pick_weapon_base(
             b
             for b in game_data.bases_by_type.get("Staff", [])
             if b.get("subType") != "Warstaff"
-            and "quarterstaff" not in b["name"].lower()
+            and "quarterstaff" not in str(b.get("name", "")).lower()
             and not _is_excluded_special_base(b)
         ]
         cands = [b for b in all_st if int(b.get("reqLevel", 1)) <= max_req_level] or all_st
         if cands:
-            # Prefer element-neutral standard Staves (avoiding no_*_spell_mods tag locks!)
-            for pname in ("Roaring Staff", "Permafrost Staff", "Reflecting Staff", "Sanctified Staff", "Chiming Staff", "Dark Staff"):
-                hit = next((b for b in cands if str(b.get("name", "")).strip().lower() == pname.lower()), None)
-                if hit is not None:
-                    return str(hit["name"])
-            cands.sort(key=lambda b: ("runeforged" not in b["name"].lower(), int(b.get("reqLevel", 1))), reverse=True)
+            elem = _element_for_skill(main_gem, game_data).lower() if main_gem is not None else ""
+            is_true_phys = bool(main_gem is not None and elem == "physical" and "physical" in set(main_gem.tags))
+            has_elem_lock = elem in ("fire", "cold", "lightning", "chaos") or is_true_phys
+
+            def _no_spell_tags(b: dict[str, Any]) -> set[str]:
+                return {
+                    str(t).lower()
+                    for t in (b.get("tags") or ())
+                    if str(t).lower().startswith("no_") and str(t).lower().endswith("_spell_mods")
+                }
+
+            def _staff_compat(b: dict[str, Any]) -> bool:
+                no_tags = _no_spell_tags(b)
+                if not no_tags:
+                    return True
+                if not has_elem_lock:
+                    return False
+                return f"no_{elem}_spell_mods" not in no_tags
+
+            compat = [b for b in cands if _staff_compat(b)]
+            if compat:
+                # Prefer element-neutral standard Staves (0 no_*_spell_mods locks) at highest level
+                neutral = [b for b in compat if not _no_spell_tags(b)]
+                pick_pool = neutral or compat
+                pick_pool.sort(
+                    key=lambda b: (
+                        "runeforged" not in str(b.get("name", "")).lower(),
+                        int(b.get("reqLevel", 1)),
+                        str(b.get("name", "")),
+                    ),
+                    reverse=True,
+                )
+                return str(pick_pool[0]["name"])
+            # Fallback outside level cap only to avoid violating no_<elem>_spell_mods locks
+            compat_all = [b for b in all_st if _staff_compat(b)]
+            if compat_all:
+                compat_all.sort(
+                    key=lambda b: (
+                        bool(_no_spell_tags(b)),
+                        int(b.get("reqLevel", 1)),
+                        str(b.get("name", "")),
+                    )
+                )
+                return str(compat_all[0]["name"])
+            cands.sort(key=lambda b: ("runeforged" not in str(b.get("name", "")).lower(), int(b.get("reqLevel", 1))), reverse=True)
             return str(cands[0]["name"])
     elif weapon_type == "Wand":
         # Prefer element-neutral Wands (avoiding Volatile/Frigid/Galvanic/Bone/Withered `no_*_spell_mods` tag locks!)
@@ -4605,12 +4644,16 @@ def optimize_weapon_base_pob(
     gear_plan: GearPlan,
     char_level: int = 95,
     max_candidates: int = 8,
+    payoff_ctx: Any = None,
+    base_spec: dict[str, Any] | None = None,
 ) -> tuple[GearPlan, bool]:
     """Run a live ~25ms PoB2 weapon-base tournament across top level-eligible bases via `ENGINE_SCORE_ITEMS`.
 
     Grafts the synthesized rare affixes/runes of `Weapon 1` onto up to `max_candidates` distinct
     bases (covering top Crit, Attack Speed, Base Damage, and distinct Implicits) and keeps the
     PoB2-measured winner without relying on hardcoded base-name priority tuples.
+    When `payoff_ctx` is active (`payoff_ctx.kind != "none"`) and `base_spec` is provided, scores the top
+    weapon bases on joint driver+payoff output via `driver_payoff.apply_joint_stats_to_eval`.
     """
     if not hasattr(worker, "score_items") or gear_plan.weapon_type in ("Unarmed", "None", ""):
         return gear_plan, False
@@ -4654,6 +4697,24 @@ def optimize_weapon_base_pob(
     if len(pool) <= 1:
         return gear_plan, False
 
+    w1_raw = str(gear_plan.items[w1_idx].get("raw", ""))
+    lines = w1_raw.splitlines()
+    if len(lines) < 4 or not lines[0].startswith("Rarity:"):
+        return gear_plan, False
+    cur_base_name = lines[2].strip()
+    imp_idx = next((i for i, ln in enumerate(lines) if ln.startswith("Implicits:")), None)
+    if imp_idx is None:
+        return gear_plan, False
+    try:
+        old_imp_cnt = int(lines[imp_idx].split(":", 1)[1].strip())
+    except Exception:
+        old_imp_cnt = 0
+    explicit_text = "\n".join(lines[imp_idx + 1 + max(0, old_imp_cnt) :])
+    if wtype in ("Wand", "Staff"):
+        pool = [b for b in pool if _base_allows_explicit_mods(b, explicit_text)]
+    if len(pool) <= 1:
+        return gear_plan, False
+
     def _wep_stats(b: dict[str, Any]) -> tuple[float, float, float]:
         wp = b.get("weapon") or {}
         pavg = 0.5 * (float(wp.get("PhysicalMin", 0) or 0) + float(wp.get("PhysicalMax", 0) or 0))
@@ -4680,33 +4741,19 @@ def optimize_weapon_base_pob(
         if len(chosen_bases) >= max_candidates:
             break
 
-    w1_raw = str(gear_plan.items[w1_idx].get("raw", ""))
-    lines = w1_raw.splitlines()
-    if len(lines) < 4 or not lines[0].startswith("Rarity:"):
-        return gear_plan, False
-    cur_base_name = lines[2].strip()
-    imp_idx = next((i for i, ln in enumerate(lines) if ln.startswith("Implicits:")), None)
-    if imp_idx is None:
-        return gear_plan, False
-    try:
-        old_imp_cnt = int(lines[imp_idx].split(":", 1)[1].strip())
-    except Exception:
-        old_imp_cnt = 0
-    header_mid = lines[3:imp_idx]  # sockets / runes / quality lines
-    explicit_mods = lines[imp_idx + 1 + max(0, old_imp_cnt) :]
-
     lookup_btype = (
         "Staff"
         if wtype in ("Quarterstaff", "Staff")
         else (("Trap" if "Trap" in game_data.bases_by_type else "TrapTool") if wtype in ("Trap", "TrapTool") else wtype)
     )
+    rare_tier = gear_plan.rare_tier or "endgame"
     cands_payload: list[dict[str, Any]] = []
     raw_by_base: dict[str, str] = {}
     for b in chosen_bases:
         bname = str(b.get("name", "")).strip()
         if not bname or bname == cur_base_name:
             continue
-        cand_raw = swap_rare_item_base_raw(game_data, w1_raw, bname, lookup_btype, tier_name="endgame")
+        cand_raw = swap_rare_item_base_raw(game_data, w1_raw, bname, lookup_btype, tier_name=rare_tier)
         if not cand_raw:
             continue
         raw_by_base[bname] = cand_raw
@@ -4717,20 +4764,81 @@ def optimize_weapon_base_pob(
     res = worker.score_items(cands_payload)
     if not res.get("ok") or not res.get("baseline"):
         return gear_plan, False
-    base_dps = float(res["baseline"].get("dps", 0.0) or 0.0)
-    best_bname = ""
-    best_dps = base_dps * 1.005
+
+    valid_scores: list[tuple[float, str]] = []
     for bname, sc in (res.get("scores") or {}).items():
-        if not isinstance(sc, dict):
+        if not isinstance(sc, dict) or bname not in raw_by_base:
             continue
         if float(sc.get("reqDeficit", 0.0) or 0.0) > 0.0:
             continue
         if float(sc.get("spiritUnreserved", 0.0) or 0.0) < -0.5:
             continue
-        cdps = float(sc.get("dps", 0.0) or 0.0)
+        valid_scores.append((float(sc.get("dps", 0.0) or 0.0), bname))
+
+    base_dps = float(res["baseline"].get("dps", 0.0) or 0.0)
+    best_bname = ""
+    best_dps = base_dps * 1.005
+    for cdps, bname in valid_scores:
         if cdps > best_dps:
             best_dps = cdps
             best_bname = bname
+
+    # When a driver+payoff context is active, re-score the top 3 valid bases on joint driver+payoff output.
+    if (
+        payoff_ctx is not None
+        and getattr(payoff_ctx, "kind", "none") != "none"
+        and base_spec is not None
+        and hasattr(worker, "evaluate_spec")
+        and valid_scores
+    ):
+        try:
+            from .driver_payoff import apply_joint_stats_to_eval
+            from .rotation_optimizer import mana_sustainability_factor
+        except ImportError:
+            apply_joint_stats_to_eval = None
+            mana_sustainability_factor = None
+
+        driver_gem = getattr(payoff_ctx, "driver_gem", None)
+        if apply_joint_stats_to_eval is not None and driver_gem is not None:
+            needs_witness = bool(getattr(payoff_ctx, "needs_group_witness", False))
+
+            def _joint_score(spec_in: dict[str, Any]) -> float:
+                ev = worker.evaluate_spec(
+                    dict(spec_in, includeGroupWitness=needs_witness, includeExports=False)
+                )
+                if not ev.ok or ev.stats.spirit_unreserved < -0.5:
+                    return 0.0
+                if (
+                    ev.stats.req_str > ev.stats.str_val + 0.5
+                    or ev.stats.req_dex > ev.stats.dex_val + 0.5
+                    or ev.stats.req_int > ev.stats.int_val + 0.5
+                ):
+                    return 0.0
+                ev_adj = apply_joint_stats_to_eval(game_data, driver_gem, ev, payoff_ctx)
+                st_adj = ev_adj.stats
+                if mana_sustainability_factor is not None and st_adj.speed > 0:
+                    mf = mana_sustainability_factor(st_adj.mana_cost, st_adj.speed, st_adj)[0]
+                    return st_adj.effective_dps * mf
+                return st_adj.effective_dps
+
+            base_joint = _joint_score(base_spec)
+            top_names = [bn for _, bn in sorted(valid_scores, key=lambda x: (-x[0], x[1]))[:3]]
+            joint_best_name = ""
+            joint_best_val = base_joint * 1.005
+            for bname in top_names:
+                cand_raw = raw_by_base[bname]
+                cand_items = []
+                for it in base_spec.get("items") or ():
+                    sl = it.get("slot")
+                    if sl == "Weapon 1" or (sl == "Weapon 1 Swap" and it.get("raw") == w1_raw):
+                        cand_items.append(dict(it, raw=cand_raw))
+                    else:
+                        cand_items.append(it)
+                jval = _joint_score(dict(base_spec, items=cand_items))
+                if jval > joint_best_val:
+                    joint_best_val = jval
+                    joint_best_name = bname
+            best_bname = joint_best_name
 
     if not best_bname or best_bname not in raw_by_base:
         return gear_plan, False
@@ -4742,22 +4850,5 @@ def optimize_weapon_base_pob(
     for it in new_items:
         if it.get("slot") == "Weapon 1 Swap" and it.get("raw") == old_w1_raw:
             it["raw"] = win_raw
-    updated = GearPlan(
-        items=new_items,
-        estimated_divines=gear_plan.estimated_divines,
-        weapon_type=gear_plan.weapon_type,
-        defense_profile=gear_plan.defense_profile,
-        offense_profile=gear_plan.offense_profile,
-        equipped_uniques=list(gear_plan.equipped_uniques),
-        jewel_raw=gear_plan.jewel_raw,
-        unique_jewel_raw=gear_plan.unique_jewel_raw,
-        anoint_notable=gear_plan.anoint_notable,
-        character_runes=dict(gear_plan.character_runes),
-        empty_offhand=gear_plan.empty_offhand,
-        jewel_pool=list(gear_plan.jewel_pool),
-        giants_blood_shield=gear_plan.giants_blood_shield,
-        dual_wield=gear_plan.dual_wield,
-        stat_axis=gear_plan.stat_axis,
-        skill_minion_id=gear_plan.skill_minion_id,
-    )
+    updated = replace(gear_plan, items=new_items)
     return updated, True

@@ -6853,6 +6853,8 @@ function ENGINE_SCORE_SUPPORTS(jsonParams)
 							speed = safeNum(o.Speed),
 							areaOfEffectMod = safeNum(o.AreaOfEffectMod),
 							projectileCount = safeNum(o.ProjectileCount),
+							projectileSpeedMod = safeNum(o.ProjectileSpeedMod or 1),
+							skillDuration = safeNum(o.Duration),
 							chainCount = safeNum(o.ChainMax),
 							pierceCount = safeNum(o.PierceCount),
 							forkCount = safeNum(o.ForkCountMax),

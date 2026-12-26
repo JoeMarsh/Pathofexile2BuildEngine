@@ -2926,6 +2926,10 @@ def _run_loadout(
     blueprint = task.get("blueprint")
     if not isinstance(blueprint, dict):
         blueprint = None
+    if blueprint is not None:
+        _bp_tier = int(blueprint.get("rule_tier", 1) or 1)
+        if _bp_tier >= 3 or (_bp_tier >= 2 and not task.get("experimental_search")):
+            blueprint = None
     package_proposal = blueprint if task.get("package_search") else None
     package_trace = None
     package_rejections = []
@@ -2936,7 +2940,12 @@ def _run_loadout(
         if package_rejections:
             # Use an independent baseline for the episode, never the rejected proposal.
             blueprint = None
-    bp_partner = str(blueprint.get("partner_skill") or "").strip() if package_proposal and blueprint else ""
+    bp_stage1_family = str(blueprint.get("stage1_package_family") or "").strip() if blueprint else ""
+    bp_partner = (
+        str(blueprint.get("partner_skill") or "").strip()
+        if blueprint and (package_proposal or (bp_stage1_family and not one_button))
+        else ""
+    )
 
     bp_locked_uniques: list[str] = (
         [str(u).strip() for u in (blueprint.get("locked_uniques") or ()) if str(u).strip()]
@@ -2969,6 +2978,19 @@ def _run_loadout(
     bp_defense = str(blueprint.get("defense_profile") or "").strip() if blueprint else ""
     bp_empty_offhand = bool(blueprint.get("empty_offhand", False)) if blueprint else False
     bp_giants_blood = bool(blueprint.get("giants_blood_shield", False)) if blueprint else False
+    bp_weapon_family = str(blueprint.get("weapon_family") or "").strip() if blueprint else ""
+    bp_trigger_payload = str(blueprint.get("trigger_payload") or "").strip() if blueprint else ""
+    bp_trigger_supports: list[str] = (
+        [str(s).strip() for s in (blueprint.get("trigger_supports") or ()) if str(s).strip()]
+        if blueprint
+        else []
+    )
+    bp_frenzy_refill = bp_stage1_family == "frenzy_refill_core"
+    if bp_frenzy_refill:
+        # Greentusk + Engage belong to the swap set handled by try_charge_setup, never Set-1 Weapon 1.
+        bp_locked_uniques = [u for u in bp_locked_uniques if u.lower() != "greentusk"]
+        if bp_partner.lower() == "engage":
+            bp_partner = ""
 
     economy = EconomySnapshot.from_dict(task["economy"])
     tier = _resolve_tier_with_level(
@@ -3290,20 +3312,22 @@ def _run_loadout(
             & {"spear", "one hand sword", "one hand axe", "one hand mace", "dagger", "claw", "flail"}
         )
     )
+    is_1h_dw_preferred = bool(gem_wts_low & {"dagger", "one hand sword", "claw"}) and not bool(gem_wts_low & {"spear"})
     use_empty_offhand = False
     if is_1h_martial_attack:
         if parent_dict and parent_dict.get("budget_tier") == budget_name:
             saved_eoh = bool(parent_dict.get("empty_offhand", False))
             use_empty_offhand = (not saved_eoh) if rng.random() < 0.35 else saved_eoh
         elif off_override == "elemental_hit":
-            use_empty_offhand = rng.random() < 0.55
+            use_empty_offhand = rng.random() < (0.35 if is_1h_dw_preferred else 0.55)
         else:
-            use_empty_offhand = rng.random() < 0.30
+            use_empty_offhand = rng.random() < (0.20 if is_1h_dw_preferred else 0.30)
 
     # Searchable `Giant's Blood` (+ Tower Shield OR Dual-2H Weapons, e.g. Warlug dual Greatswords!) & Dual-1H axis
     use_giants_blood = False
     two_hand_options = ()
     use_dual_wield = False
+    handled_2h_gb = False
     is_2h_gb_melee = (
         (
             (
@@ -3328,6 +3352,7 @@ def _run_loadout(
         except Exception:
             gb_hops = 999
         if gb_hops <= 24:
+            handled_2h_gb = True
             two_hand_options = giants_blood_weapon_types(gem, game_data, tier.character_level)
             if parent_dict and parent_dict.get("budget_tier") == budget_name:
                 saved_gb = bool(parent_dict.get("giants_blood_shield", False))
@@ -3360,12 +3385,17 @@ def _run_loadout(
                 use_empty_offhand = False
                 if use_giants_blood or playstyle == "hardcore":
                     def_override = "life_armour"
-    elif is_1h_martial_attack and not use_empty_offhand and bool(gem_wts_low & {"one hand sword", "one hand axe", "one hand mace", "dagger", "claw", "flail"}):
+    if not handled_2h_gb and is_1h_martial_attack and not use_empty_offhand and bool(gem_wts_low & {"one hand sword", "one hand axe", "one hand mace", "dagger", "claw", "flail"}):
         if parent_dict and parent_dict.get("budget_tier") == budget_name:
             saved_dw1 = bool(parent_dict.get("dual_wield", False))
-            use_dual_wield = (not saved_dw1) if rng.random() < 0.30 else saved_dw1
+            if task.get("is_finals_polish"):
+                use_dual_wield = saved_dw1
+            else:
+                mut_dw1 = 0.25 if (saved_dw1 and is_1h_dw_preferred) else 0.30
+                use_dual_wield = (not saved_dw1) if rng.random() < mut_dw1 else saved_dw1
         else:
-            use_dual_wield = rng.random() < (0.35 if playstyle != "hardcore" else 0.15)
+            dw_p = (0.62 if playstyle != "hardcore" else 0.25) if is_1h_dw_preferred else (0.40 if playstyle != "hardcore" else 0.15)
+            use_dual_wield = rng.random() < dw_p
 
     # Blueprint overrides: lock combo stat_axis, offense/defense profiles, empty_offhand, Giant's Blood, and weapon unique
     stat_axis = ""
@@ -3383,10 +3413,17 @@ def _run_loadout(
             def_override = bp_defense
         if bp_empty_offhand:
             use_empty_offhand = True
-        if "dual_wield" in blueprint and is_2h_gb_melee:
+        if "dual_wield" in blueprint and (
+            is_2h_gb_melee
+            or (
+                is_1h_martial_attack
+                and bool(gem_wts_low & {"one hand sword", "one hand axe", "one hand mace", "dagger", "claw", "flail"})
+            )
+        ):
             use_dual_wield = bool(blueprint["dual_wield"])
-            use_giants_blood = False
-            use_empty_offhand = False
+            if use_dual_wield:
+                use_giants_blood = False
+                use_empty_offhand = False
         if bp_giants_blood:
             use_giants_blood = True
             use_dual_wield = False
@@ -3411,9 +3448,25 @@ def _run_loadout(
         if (bp_weapon_override or "").startswith("One Hand"):
             use_giants_blood = False
 
+    valid_bp_wf: str | None = None
+    if bp_weapon_family:
+        if gem.weapon_types:
+            if bp_weapon_family in gem.weapon_types or (bp_weapon_family == "Quarterstaff" and "Staff" in gem.weapon_types):
+                valid_bp_wf = bp_weapon_family
+        elif bp_weapon_family in ("Staff", "Wand", "Sceptre") and game_data.bases_by_type.get(bp_weapon_family):
+            valid_bp_wf = bp_weapon_family
+    if valid_bp_wf == "Staff":
+        use_dual_wield = False
+        use_empty_offhand = False
+        use_giants_blood = False
+
     # A two-handed plan must survive base selection, further mutations and export.
     # Preserve ordinary one-handed dual wield as a separate candidate.
-    family = bp_weapon_override
+    family = bp_weapon_override or valid_bp_wf
+    if not family and use_dual_wield and not handled_2h_gb:
+        from .gear import DUAL_WIELD_1H_TYPES, GIANTS_BLOOD_2H_TYPES, _weapon_type_for_skill
+        if _weapon_type_for_skill(gem, game_data) in GIANTS_BLOOD_2H_TYPES:
+            family = next((wt for wt in (gem.weapon_types or ()) if wt in DUAL_WIELD_1H_TYPES), None)
     if not family and two_hand_options and (use_giants_blood or use_dual_wield):
         inherited = (parent_dict or {}).get("weapon_family")
         if inherited in two_hand_options:
@@ -3423,10 +3476,39 @@ def _run_loadout(
 
     selection = {} if task.get("discovery_trace") else None
     from .discovery_trace import caster_layout
-    explore_family, explore_offhand = caster_layout(game_data, gem, seed) if (
-        task.get("explore_layouts") and tier.rare_tier == "endgame" and not (family or parent_dict or blueprint or use_empty_offhand
-                                            or use_dual_wield or use_giants_blood)
-    ) else (None, None)
+    explore_family, explore_offhand = (None, None)
+    if not (family or blueprint or use_empty_offhand or use_dual_wield or use_giants_blood):
+        if parent_dict is None:
+            explore_family, explore_offhand = caster_layout(game_data, gem, seed)
+        elif parent_dict.get("budget_tier") == budget_name and not gem.weapon_types and (
+            bool(gem_tags_set & {"spell", "minion"})
+            and not (gem_tags_set & {"attack", "trap", "meta", "hazard"})
+        ):
+            from .gear import _weapon_type_for_skill
+            def_w = _weapon_type_for_skill(gem, game_data)
+            if def_w in ("Wand", "Sceptre"):
+                has_staff = any(
+                    (
+                        not isinstance(b, dict)
+                        or (b.get("subType") != "Warstaff" and "quarterstaff" not in str(b.get("name", "")).lower())
+                    )
+                    for b in (game_data.bases_by_type.get("Staff") or ())
+                )
+                caster_opts: list[tuple[str | None, str | None]] = [(def_w, None)]
+                if def_w == "Wand" and has_staff:
+                    caster_opts.append(("Staff", None))
+                if game_data.bases_by_type.get("Shield"):
+                    caster_opts.append((def_w, "Shield"))
+                if def_w == "Wand" and game_data.bases_by_type.get("Sceptre"):
+                    caster_opts.append((def_w, "Sceptre"))
+                parent_wf = str(parent_dict.get("weapon_family") or "").strip() or None
+                parent_oh = str(parent_dict.get("synthesis_offhand") or "").strip() or None
+                if task.get("is_finals_polish") or rng.random() < 0.70:
+                    explore_family, explore_offhand = parent_wf, parent_oh
+                else:
+                    cur_opt = (parent_wf or def_w, parent_oh)
+                    alts = [opt for opt in caster_opts if opt != cur_opt] or caster_opts
+                    explore_family, explore_offhand = rng.choice(alts)
     family = family or explore_family
     base_trace = [] if selection is not None else None
     gear = synthesize_gear_plan(
@@ -3505,9 +3587,14 @@ def _run_loadout(
         )]
     parent_cp_name = str(parent_dict.get("combo_partner") or "").strip() if parent_dict else ""
     if bp_partner:
-        combo_pair = next((c for c in combo_cands if c.partner_skill == bp_partner), None)
+        combo_pair = next((c for c in combo_cands if c.partner_skill.lower() == bp_partner.lower()), None)
+        if combo_pair is None and not package_proposal:
+            combo_pair = sg_tr.resolve_combo_partner(
+                gem, one_button=one_button, preferred_partner=bp_partner, weapon_type=gear.weapon_type,
+            )
         if combo_pair is None:
-            package_rejections.append("partner_ineligible")
+            if package_proposal:
+                package_rejections.append("partner_ineligible")
             bp_locked_partner_supports = []
     elif not combo_cands:
         combo_pair = None
@@ -3525,26 +3612,127 @@ def _run_loadout(
         # Discovery exploration: test primary + all weapon-compatible candidates so MAP-Elites discovers the true optimal partner!
         combo_pair = combo_cands[0] if rng.random() < 0.45 else rng.choice(combo_cands)
     combo_rot_mult = combo_pair.rotation_dps_mult if combo_pair is not None else 1.0
+
+    from . import energy_trigger as _et_pre
+    from .official_credit import allowed as _credit_allowed_pre
+
+    pre_trigger_host: GemInfo | None = None
+    pre_trigger_group: dict[str, Any] | None = None
+    if bp_trigger_payload and bp_locked_spirit_gems:
+        _host_name = next((n for n in bp_locked_spirit_gems if n in _et_pre.HOSTS), "")
+        _host_g = game_data.gems_by_name.get(_host_name) if _host_name else None
+        _pay_g = game_data.gems_by_name.get(bp_trigger_payload)
+        _rule_ok = bool(
+            _host_g is not None and _pay_g is not None
+            and (
+                (_et_pre.can_drive(gem) and _et_pre.open_rule(_host_g.name, _pay_g.name))
+                or (
+                    not one_button
+                    and _credit_allowed_pre(
+                        _et_pre.RULE,
+                        _et_pre.SECOND_DRIVER_PART,
+                        actor=_host_g.name,
+                        action=_pay_g.name,
+                        source="trainer",
+                    )
+                )
+            )
+        )
+        if (
+            _rule_ok
+            and _host_g is not None and _pay_g is not None
+            and _host_g.unlock_level <= tier.character_level
+            and _pay_g.unlock_level <= tier.character_level
+            and _host_g.spirit_cost <= spirit_cap
+            and _pay_g.name.lower() != gem.name.lower()
+            and _et_pre.is_payload(game_data, _pay_g)
+        ):
+            _allow_lin_pre = is_lineage_allowed_for_tier(getattr(tier, "name", budget_name), tier.character_level) and not tier.is_ssf
+            _t_gems: list[dict[str, Any]] = [
+                {"id": _host_g.id, "name": _host_g.name, "level": tier.gem_level, "quality": tier.gem_quality},
+                {"id": _pay_g.id, "name": _pay_g.name, "level": tier.gem_level, "quality": tier.gem_quality},
+            ]
+            _used_tfams: set[str] = set()
+            from .data_extractor import support_family_keys as _sfk_pre
+            for _ts_name in bp_trigger_supports:
+                if len(_t_gems) >= 6:
+                    break
+                _ts_g = game_data.support_gems_by_name.get(_ts_name) or game_data.gems_by_name.get(_ts_name)
+                if (
+                    _ts_g is None or not _ts_g.is_support
+                    or _ts_g.unlock_level > tier.character_level
+                    or (_ts_g.is_lineage and not _allow_lin_pre)
+                ):
+                    continue
+                if not (game_data.can_support_gem(_pay_g, _ts_g) or game_data.can_support_gem(_host_g, _ts_g)):
+                    continue
+                _fams = _sfk_pre(_ts_g)
+                if _fams & _used_tfams:
+                    continue
+                _used_tfams.update(_fams)
+                _t_gems.append({"id": _ts_g.id, "name": _ts_g.name, "level": 1, "quality": 0})
+            pre_trigger_host = _host_g
+            pre_trigger_group = {
+                "label": f"{_et_pre.LABEL}{_pay_g.name} by {_host_g.name})",
+                "enabled": True,
+                "includeInFullDPS": False,
+                "mainActiveSkill": 2,
+                "pinMainActiveSkill": True,
+                "set1": True,
+                "set2": True,
+                "gems": _t_gems,
+            }
+
+    eff_spirit_cap = max(0, spirit_cap - (pre_trigger_host.spirit_cost if pre_trigger_host else 0))
     spirit_gems = _pick_spirit_gems(
-        game_data, gem, max_spirit=spirit_cap, defense_profile=gear.defense_profile,
+        game_data, gem, max_spirit=eff_spirit_cap, defense_profile=gear.defense_profile,
         playstyle=playstyle, weapon_type=gear.weapon_type,
         offense_profile=gear.offense_profile, gear=gear, one_button=one_button,
     )
+    pre_companion_groups: list[dict[str, Any]] = []
     if bp_locked_spirit_gems and not ("minion" in gem_tags_set and gem.spirit_cost > 0):
         seeded_sp: list[GemInfo] = []
         used_sp_cost = 0
         for sp_nm in bp_locked_spirit_gems:
-            sg_obj = game_data.gems_by_name.get(sp_nm)
-            if sg_obj is None or sg_obj.spirit_cost <= 0 or sg_obj.unlock_level > tier.character_level:
+            if pre_trigger_host is not None and sp_nm.lower() == pre_trigger_host.name.lower():
                 continue
-            if used_sp_cost + sg_obj.spirit_cost <= spirit_cap and sg_obj not in seeded_sp:
+            sg_obj = game_data.gems_by_name.get(sp_nm)
+            if sg_obj is None or sg_obj.unlock_level > tier.character_level:
+                continue
+            _is_pers_comp = {"companion", "persistent"} <= set(sg_obj.tags)
+            if _is_pers_comp and sg_obj.spirit_cost <= 0:
+                comp_est = int(round(max(30, eff_spirit_cap) * 0.35))
+                if used_sp_cost + comp_est <= eff_spirit_cap:
+                    from .optimizer import default_captured_minion
+                    cm_def = default_captured_minion(game_data, sg_obj, asc.name)
+                    if cm_def is not None:
+                        pre_companion_groups.append({
+                            "label": f"Companion ({sg_obj.name})",
+                            "enabled": True,
+                            "includeInFullDPS": True,
+                            "mainActiveSkill": 1,
+                            "set1": True,
+                            "set2": True,
+                            "gems": [{
+                                "id": sg_obj.id,
+                                "name": sg_obj.name,
+                                "level": tier.gem_level,
+                                "quality": tier.gem_quality,
+                                "skillMinion": cm_def.id,
+                            }],
+                        })
+                        used_sp_cost += comp_est
+                continue
+            if sg_obj.spirit_cost <= 0:
+                continue
+            if used_sp_cost + sg_obj.spirit_cost <= eff_spirit_cap and sg_obj not in seeded_sp:
                 seeded_sp.append(sg_obj)
                 used_sp_cost += sg_obj.spirit_cost
         for sg_auto in spirit_gems:
-            if sg_auto not in seeded_sp and used_sp_cost + sg_auto.spirit_cost <= spirit_cap and len(seeded_sp) < 5:
+            if sg_auto not in seeded_sp and used_sp_cost + sg_auto.spirit_cost <= eff_spirit_cap and len(seeded_sp) < 5:
                 seeded_sp.append(sg_auto)
                 used_sp_cost += sg_auto.spirit_cost
-        if seeded_sp:
+        if seeded_sp or pre_companion_groups:
             spirit_gems = seeded_sp
     same_partner_as_parent = bool(
         parent_dict
@@ -3562,10 +3750,14 @@ def _run_loadout(
         parent_p_sups = []
     utility_groups = _pick_utility_skill_groups(
         game_data, gem, gem_level=tier.gem_level, gem_quality=tier.gem_quality,
-        one_button=one_button, combo_pair=combo_pair, spirit_gems=spirit_gems, max_spirit=spirit_cap,
+        one_button=one_button, combo_pair=combo_pair, spirit_gems=spirit_gems, max_spirit=eff_spirit_cap,
         partner_supports_override=parent_p_sups or None, weapon_type=gear.weapon_type,
         offense_profile=gear.offense_profile, ascendancy_name=asc.name, gear=gear,
     )
+    if pre_trigger_group is not None:
+        utility_groups = [*utility_groups, copy.deepcopy(pre_trigger_group)]
+    if pre_companion_groups:
+        utility_groups = [*utility_groups, *copy.deepcopy(pre_companion_groups)]
     if selection is not None:
         selection.update(partner_eligible=[p.partner_skill for p in combo_cands],
                          partner_pick=combo_pair.partner_skill if combo_pair else None,
@@ -3771,11 +3963,33 @@ def _run_loadout(
         grant_seed = [n for n in sup_seed_nodes if n in game_data.ascendancy_graphs.get(asc.name, ())
                       ] if gear.searched_payoff else []
 
+    from .driver_payoff import PayoffContext, apply_joint_stats_to_eval, detect_payoff_context
+
+    def _detect_payoff(
+        cur_supports: list[GemInfo],
+        cur_nodes: list[int],
+        cur_attr: dict[str, int] | None = None,
+        cur_utils: list[dict[str, Any]] | None = None,
+    ) -> PayoffContext:
+        probe = _build_spec_dict(
+            cls, asc, tier.character_level, gem, cur_supports, spirit_gems, gear,
+            cur_nodes, cur_attr or {}, tier.gem_level, tier.gem_quality, earned_cfg,
+            utility_groups=utility_groups if cur_utils is None else cur_utils,
+            game_data=game_data, main_count=main_count, one_button=one_button,
+        )
+        return detect_payoff_context(
+            game_data, gem, probe["skills"],
+            one_button=one_button, gear=gear,
+            main_socket_group=int(probe.get("mainSocketGroup") or 1),
+        )
+
     # 1. Support gem selection / mutation (strict Lineage budget gate & Minion Instability ban!)
     allow_lin = is_lineage_allowed_for_tier(getattr(tier, "name", budget_name), tier.character_level)
     is_minion_main = "minion" in set(gem.tags)
     bp_pref_sups: set[str] | None = set(bp_locked_supports) if bp_locked_supports else None
     bp_cont_bonus = 0.45 if bp_pref_sups else 0.08
+    pre_sup_objs = [game_data.gems_by_name[n] for n in bp_locked_supports if n in game_data.gems_by_name]
+    payoff_ctx = _detect_payoff(pre_sup_objs, sup_seed_nodes)
     if blueprint is not None:
         supports, _ = optimize_support_gems(
             worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
@@ -3784,7 +3998,7 @@ def _run_loadout(
             preferred_supports=bp_pref_sups, continuity_bonus=bp_cont_bonus,
             one_button=one_button,
             screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
-            reserve_mana=reserve_mana,
+            reserve_mana=reserve_mana, payoff_ctx=payoff_ctx,
         )
     elif mode == "from_zero" and parent_dict is None:
         from poe2_engine.data_extractor import support_family_keys
@@ -3825,7 +4039,7 @@ def _run_loadout(
                 sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=32,
                 config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
                 screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
-                reserve_mana=reserve_mana,
+                reserve_mana=reserve_mana, payoff_ctx=payoff_ctx,
             )
     else:
         supports, _ = optimize_support_gems(
@@ -3833,7 +4047,7 @@ def _run_loadout(
             sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=32,
             config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
             screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
-            reserve_mana=reserve_mana,
+            reserve_mana=reserve_mana, payoff_ctx=payoff_ctx,
         )
 
     if any(s.name.lower() == "rakiata's flow" for s in supports):
@@ -3905,6 +4119,13 @@ def _run_loadout(
             combo_pair, utility_groups, parent_p_sups, base_spec, ev_seed = pick
             combo_rot_mult = combo_pair.rotation_dps_mult
             earned_cfg = base_spec["config"]
+    payoff_ctx = detect_payoff_context(
+        game_data, gem, base_spec["skills"],
+        one_button=one_button, gear=gear,
+        main_socket_group=int(base_spec.get("mainSocketGroup") or 1),
+    )
+    if payoff_ctx.kind != "none" and payoff_ctx.needs_group_witness:
+        base_spec["includeGroupWitness"] = True
     worker.evaluate_spec(base_spec)
 
     # In from_zero mode with no parent, start from a shallow random walk before SA mutates it
@@ -3950,6 +4171,7 @@ def _run_loadout(
         stat_axis=stat_axis,
         locked_keystones=bp_locked_keystones or None,
         jewel_raw=gear.jewel_raw,
+        payoff_ctx=payoff_ctx,
     )
 
     # Eliminate duplicate amulet anoint if the chosen anoint notable is already allocated on the passive tree!
@@ -3981,12 +4203,13 @@ def _run_loadout(
     # Safeguard: if pre-tree support optimization left empty sockets (e.g. crit supports unlocked by full tree,
     # or a keystone like Hollow Palm discovered during SA), re-optimize supports on the full passive tree!
     if len(supports) < tier.support_slots and tree_sol.evaluation.ok and tree_sol.evaluation.stats.effective_dps > 0:
+        payoff_ctx = _detect_payoff(supports, tree_sol.all_nodes, tree_sol.attribute_choices)
         re_sups, _ = optimize_support_gems(
             worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
             tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots, candidate_limit=32,
             config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
             screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
-            reserve_mana=reserve_mana,
+            reserve_mana=reserve_mana, payoff_ctx=payoff_ctx,
         )
         if len(re_sups) > len(supports):
             supports = re_sups
@@ -4160,6 +4383,14 @@ def _run_loadout(
             )
             if any(s.name.lower() == "rakiata's flow" for s in supports):
                 cand_utils_ep = strip_rakiata_conflicting_utilities(cand_utils_ep)
+            if pre_trigger_group is not None and not any(
+                str(g.get("label", "")).startswith(_et_pre.LABEL) for g in cand_utils_ep
+            ):
+                cand_utils_ep = [*cand_utils_ep, copy.deepcopy(pre_trigger_group)]
+            if pre_companion_groups and not any(
+                str(g.get("label", "")).startswith("Companion (") for g in cand_utils_ep
+            ):
+                cand_utils_ep = [*cand_utils_ep, *copy.deepcopy(pre_companion_groups)]
             qol_spec_ep = _build_spec_dict(
                 cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
                 tree_sol.all_nodes, tree_sol.attribute_choices,
@@ -4202,8 +4433,19 @@ def _run_loadout(
 
     # 3b-ii. Live PoB2 Weapon Base Tournament (~25ms via ENGINE_SCORE_ITEMS)
     if not is_stage1_screen and tree_sol.evaluation.ok:
+        payoff_ctx = _detect_payoff(supports, tree_sol.all_nodes, tree_sol.attribute_choices)
+        wb_base_spec = _build_spec_dict(
+            cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+            tree_sol.all_nodes, tree_sol.attribute_choices,
+            tier.gem_level, tier.gem_quality, earned_cfg,
+            utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+            one_button=one_button,
+        )
+        if payoff_ctx.kind != "none" and payoff_ctx.needs_group_witness:
+            wb_base_spec["includeGroupWitness"] = True
         opt_gear_wb, wb_changed = optimize_weapon_base_pob(
-            worker, game_data, gear, char_level=tier.character_level
+            worker, game_data, gear, char_level=tier.character_level,
+            payoff_ctx=payoff_ctx, base_spec=wb_base_spec,
         )
         if wb_changed:
             wb_spec = _build_spec_dict(
@@ -4213,16 +4455,39 @@ def _run_loadout(
                 utility_groups=utility_groups, game_data=game_data, main_count=main_count,
                 one_button=one_button,
             )
+            if payoff_ctx.kind != "none" and payoff_ctx.needs_group_witness:
+                wb_spec["includeGroupWitness"] = True
             ev_wb = worker.evaluate_spec(wb_spec)
             if ev_wb.ok:
-                sc_wb = score_evaluation(
-                    ev_wb, tier, gem, opt_gear_wb.estimated_divines,
-                    combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
-                )
-                if sc_wb.overall >= tree_sol.score.overall:
-                    gear = opt_gear_wb
-                    tree_sol.evaluation = ev_wb
-                    tree_sol.score = sc_wb
+                if payoff_ctx.kind != "none":
+                    ev_wb_base = (
+                        tree_sol.evaluation
+                        if (not payoff_ctx.needs_group_witness or tree_sol.evaluation.group_witnesses)
+                        else worker.evaluate_spec(wb_base_spec)
+                    )
+                    sc_wb = score_evaluation(
+                        apply_joint_stats_to_eval(game_data, gem, ev_wb, payoff_ctx),
+                        tier, gem, opt_gear_wb.estimated_divines,
+                        combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
+                    )
+                    sc_wb_base = score_evaluation(
+                        apply_joint_stats_to_eval(game_data, gem, ev_wb_base if ev_wb_base.ok else tree_sol.evaluation, payoff_ctx),
+                        tier, gem, gear.estimated_divines,
+                        combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
+                    )
+                    if sc_wb.overall >= sc_wb_base.overall:
+                        gear = opt_gear_wb
+                        tree_sol.evaluation = ev_wb
+                        tree_sol.score = sc_wb
+                else:
+                    sc_wb = score_evaluation(
+                        ev_wb, tier, gem, opt_gear_wb.estimated_divines,
+                        combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
+                    )
+                    if sc_wb.overall >= tree_sol.score.overall:
+                        gear = opt_gear_wb
+                        tree_sol.evaluation = ev_wb
+                        tree_sol.score = sc_wb
 
     # 3b-iii. Coupled Eternal Rage -> Rageforged II upgrade if Spirit Optimizer enabled Rage
     if (
@@ -4383,7 +4648,14 @@ def _run_loadout(
                 utility_groups=utility_groups, game_data=game_data, main_count=main_count,
                 one_button=one_button,
             )
-            worker.evaluate_spec(polish_spec)
+            payoff_ctx = detect_payoff_context(
+                game_data, gem, polish_spec["skills"],
+                one_button=one_button, gear=gear,
+                main_socket_group=int(polish_spec.get("mainSocketGroup") or 1),
+            )
+            if payoff_ctx.kind != "none" and payoff_ctx.needs_group_witness:
+                polish_spec["includeGroupWitness"] = True
+            ev_pol_base = worker.evaluate_spec(polish_spec)
             has_shield_u = any(
                 str(it.get("slot", "")) == "Weapon 2"
                 and any(tok in str(it.get("raw", "")).lower() for tok in ("shield", "buckler", "targe"))
@@ -4410,8 +4682,17 @@ def _run_loadout(
                 has_shield=has_shield_u,
                 stat_axis=stat_axis,
                 locked_keystones=bp_locked_keystones or None,
+                payoff_ctx=payoff_ctx,
             )
-            if polished.evaluation.ok and polished.score.overall > tree_sol.score.overall:
+            pol_base_overall = (
+                score_evaluation(
+                    apply_joint_stats_to_eval(game_data, gem, ev_pol_base, payoff_ctx),
+                    tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
+                ).overall
+                if (payoff_ctx.kind != "none" and ev_pol_base.ok)
+                else tree_sol.score.overall
+            )
+            if polished.evaluation.ok and polished.score.overall > pol_base_overall:
                 tree_sol = polished
                 gear = _ensure_non_duplicate_anoint(gear, game_data, gem, tier.rare_tier, tree_sol.all_nodes, supports=supports)
                 if is_minion_main and gem.spirit_cost > 0:
@@ -4466,6 +4747,7 @@ def _run_loadout(
         # (e.g. Blood Price granting Blood Magic, Original Sin Chaos conversion, Crown of Eyes, etc.),
         # re-optimize main supports so obsolete pre-unique gems (like Efficiency II) upgrade organically!
         if new_u_names != prev_u_names and tree_sol.evaluation.ok:
+            payoff_ctx = _detect_payoff(supports, tree_sol.all_nodes, tree_sol.attribute_choices)
             re_u_sups, _ = optimize_support_gems(
                 worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
                 tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots,
@@ -4473,7 +4755,7 @@ def _run_loadout(
                 preferred_supports=bp_pref_sups, continuity_bonus=bp_cont_bonus,
                 one_button=one_button, main_count=main_count,
                 screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
-                reserve_mana=reserve_mana,
+                reserve_mana=reserve_mana, payoff_ctx=payoff_ctx,
             )
             if re_u_sups and [s.name for s in re_u_sups] != [s.name for s in supports]:
                 re_u_util = (
@@ -4493,6 +4775,8 @@ def _run_loadout(
                     utility_groups=re_u_util, game_data=game_data, main_count=main_count,
                     one_button=one_button,
                 )
+                if payoff_ctx.kind != "none" and payoff_ctx.needs_group_witness:
+                    re_u_spec["includeGroupWitness"] = True
                 ev_ru = worker.evaluate_spec(re_u_spec)
                 if ev_ru.ok:
                     re_u_cfg2 = infer_earned_config(
@@ -4523,13 +4807,43 @@ def _run_loadout(
                             rep_attr_ru = tree_sol.attribute_choices
                     else:
                         rep_attr_ru = tree_sol.attribute_choices
-                    sc_ru = score_evaluation(
-                        ev_ru, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
-                    )
-                    improves_score = sc_ru.overall > tree_sol.score.overall + 0.05
+                    if payoff_ctx.kind != "none":
+                        ev_ru_base = tree_sol.evaluation
+                        if payoff_ctx.needs_group_witness and not ev_ru_base.group_witnesses:
+                            _ru_base_spec = _build_spec_dict(
+                                cls, asc, tier.character_level, gem, supports, spirit_gems, gear,
+                                tree_sol.all_nodes, tree_sol.attribute_choices,
+                                tier.gem_level, tier.gem_quality, earned_cfg,
+                                utility_groups=utility_groups, game_data=game_data, main_count=main_count,
+                                one_button=one_button,
+                            )
+                            _ru_base_spec["includeGroupWitness"] = True
+                            _ev_rb = worker.evaluate_spec(_ru_base_spec)
+                            if _ev_rb.ok:
+                                ev_ru_base = _ev_rb
+                        if payoff_ctx.needs_group_witness and not ev_ru.group_witnesses:
+                            re_u_spec["attributeChoices"] = rep_attr_ru
+                            re_u_spec["includeGroupWitness"] = True
+                            _ev_rw = worker.evaluate_spec(re_u_spec)
+                            if _ev_rw.ok:
+                                ev_ru = _ev_rw
+                        sc_ru = score_evaluation(
+                            apply_joint_stats_to_eval(game_data, gem, ev_ru, payoff_ctx),
+                            tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
+                        )
+                        sc_ru_base = score_evaluation(
+                            apply_joint_stats_to_eval(game_data, gem, ev_ru_base, payoff_ctx),
+                            tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle,
+                        )
+                    else:
+                        sc_ru = score_evaluation(
+                            ev_ru, tier, gem, gear.estimated_divines, combo_rotation_mult=combo_rot_mult, playstyle=playstyle
+                        )
+                        sc_ru_base = tree_sol.score
+                    improves_score = sc_ru.overall > sc_ru_base.overall + 0.05
                     clears_violation = (
-                        len(sc_ru.violations) < len(tree_sol.score.violations)
-                        and sc_ru.overall >= tree_sol.score.overall - 0.5
+                        len(sc_ru.violations) < len(sc_ru_base.violations)
+                        and sc_ru.overall >= sc_ru_base.overall - 0.5
                     )
                     if improves_score or clears_violation:
                         supports = re_u_sups
@@ -4564,7 +4878,7 @@ def _run_loadout(
                     candidate_limit=32, config=earned_cfg, utility_groups=utility_groups,
                     one_button=one_button, preferred_supports={s.name for s in supports},
                     screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
-                    reserve_mana=reserve_mana,
+                    reserve_mana=reserve_mana, payoff_ctx=payoff_ctx,
                 )
                 if re_mana_sups and any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in re_mana_sups):
                     re_m_util = (
@@ -4867,12 +5181,13 @@ def _run_loadout(
             has_rakiatas_flow=any(s.name.lower() == "rakiata's flow" for s in supports),
         )
         if any(s.name.lower() in ("biting frost", "biting frost i", "biting frost ii") for s in supports) and not earned_cfg.get("conditionEnemyFrozen"):
+            payoff_ctx = _detect_payoff(supports, tree_sol.all_nodes, tree_sol.attribute_choices)
             re_bf_sups, _ = optimize_support_gems(
                 worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
                 tree_sol.all_nodes, tree_sol.attribute_choices, tier, max_supports=tier.support_slots,
                 candidate_limit=24, config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
                 screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
-                reserve_mana=reserve_mana,
+                reserve_mana=reserve_mana, payoff_ctx=payoff_ctx,
             )
             if re_bf_sups:
                 supports = re_bf_sups
@@ -5339,7 +5654,7 @@ def _run_loadout(
 
     from .charge_discovery import try_charge_setup
     charge_setup = None
-    if not is_stage1_screen and not one_button and enable_weapon_sets and enable_uniques:
+    if (not is_stage1_screen or bp_frenzy_refill) and not one_button and enable_weapon_sets and enable_uniques:
         charged = try_charge_setup(worker, game_data, final_spec, gem, tier, economy,
                                    eff_max_div - gear.estimated_divines - equipped_lineage_cost(game_data, final_spec, economy))
         if charged:
@@ -5519,11 +5834,15 @@ def _run_loadout(
             tree_sol.ws2_evaluation = None
         if ver_rep.valid and not blueprint and not preserve_slots:
             from . import energy_trigger
-            triggered = energy_trigger.try_fresh_trigger(
-                worker, game_data, gem, tier, final_spec, ver_rep,
-                one_button=one_button,
-                locked_spirit_gems=bp_locked_spirit_gems,
-                run_partner_ablation=bool(combo_pair is not None and not one_button),
+            triggered = (
+                None
+                if energy_trigger.trigger_group(final_spec)
+                else energy_trigger.try_fresh_trigger(
+                    worker, game_data, gem, tier, final_spec, ver_rep,
+                    one_button=one_button,
+                    locked_spirit_gems=bp_locked_spirit_gems,
+                    run_partner_ablation=bool(combo_pair is not None and not one_button),
+                )
             )
             if triggered:
                 final_spec, ver_rep = triggered
@@ -5772,7 +6091,8 @@ def _run_loadout(
         has_all_u = all(u.lower() in eq_u_low for u in bp_locked_uniques) if bp_locked_uniques else True
         has_all_ks = all(k.lower() in ks_low_set for k in bp_locked_keystones) if bp_locked_keystones else True
         axis_ok = (not bp_stat_axis) or (stat_axis == bp_stat_axis)
-        if has_all_u and has_all_ks and axis_ok and (not bp_req_asc_notable or bp_req_asc_notable.lower() in asc_names):
+        charge_ok = (not bp_frenzy_refill) or (charge_setup is not None)
+        if has_all_u and has_all_ks and axis_ok and charge_ok and (not bp_req_asc_notable or bp_req_asc_notable.lower() in asc_names):
             discovered_combo_meta = _blueprint_to_badge_dict(blueprint, stat_axis=stat_axis)
     elif parent_dict and isinstance(parent_dict.get("discovered_combo"), dict) and parent_dict.get("budget_tier") == budget_name:
         # Preserve discovered_combo badge across follow-up MAP-Elites polish ONLY when the combo pieces stay intact
@@ -5825,6 +6145,16 @@ def _run_loadout(
         if ver_rep.witnessed_effective_dps > 0.0
         else st.effective_dps
     )
+    _fin_heads = {
+        g["gems"][0]["name"]
+        for g in (final_spec.get("skills") or ())
+        if g.get("gems") and g.get("enabled", True)
+    }
+    for _h_name in _et_pre.HOSTS:
+        if _h_name in _fin_heads and all(s.name != _h_name for s in spirit_gems):
+            _h_gem = game_data.gems_by_name.get(_h_name)
+            if _h_gem is not None:
+                spirit_gems.append(_h_gem)
 
     entry = ArchiveEntry(
         archetype_key=arm_key,
@@ -5873,7 +6203,16 @@ def _run_loadout(
         empty_offhand=bool(gear.empty_offhand),
         giants_blood_shield=bool(getattr(gear, "giants_blood_shield", False)),
         dual_wield=bool(getattr(gear, "dual_wield", False)),
-        weapon_family=gear.weapon_type if explore_family or family in two_hand_options else "",
+        weapon_family=(
+            gear.weapon_type
+            if (
+                explore_family
+                or family in two_hand_options
+                or bp_weapon_family
+                or gear.weapon_type == "Staff"
+            )
+            else ""
+        ),
         stat_axis=stat_axis,
         discovered_combo=discovered_combo_meta,
         custom_jewel_raw=saved_custom_jewel_raw,
@@ -6877,6 +7216,37 @@ def _train_on_simulator(
                 _, seed_asc, seed_gem = arch_map[candidate]
                 combined_raw_bps.extend(discovery_blueprints(game_data, seed_asc.name, seed_gem))
         try:
+            from poe2_engine.mechanic_primitives import default_game_sqlite_path
+            from poe2_engine.stage1_packages import generate_stage1_packages
+
+            stage1_db_path: Path | None = None
+            if run is not None:
+                _m_gi = (getattr(run, "manifest", None) or {}).get("game_index") or {}
+                _m_p = _m_gi.get("path") if isinstance(_m_gi, dict) else None
+                if _m_p and Path(_m_p).is_file():
+                    stage1_db_path = Path(_m_p)
+            if stage1_db_path is None:
+                stage1_db_path = default_game_sqlite_path()
+
+            stage1_pkgs = generate_stage1_packages(
+                game_data,
+                archetypes,
+                economy,
+                budget_name,
+                db_path=stage1_db_path,
+                one_button=one_button,
+                experimental_search=experimental_search,
+            )
+            stage1_bps = [
+                pkg.to_blueprint_dict()
+                for pkg in stage1_pkgs
+                if int(pkg.tier) == 1 or (experimental_search and int(pkg.tier) == 2)
+            ]
+            combined_raw_bps.extend(stage1_bps)
+            cache_audit["stage1_packages"] = len(stage1_bps)
+        except Exception as exc:
+            cache_audit["stage1_packages_error"] = str(exc)
+        try:
             from poe2_engine.mechanism_engine import load_or_discover_mechanism_seeds
 
             v2_seeds = load_or_discover_mechanism_seeds(
@@ -6911,6 +7281,9 @@ def _train_on_simulator(
             cache_audit["raw"] = len(combined_raw_bps)
             seen_bp_ids: set[str] = set()
             for bp_dict in combined_raw_bps:
+                bp_tier = int(bp_dict.get("rule_tier", 1) or 1)
+                if bp_tier >= 3 or (bp_tier >= 2 and not experimental_search):
+                    continue
                 bp_id = str(bp_dict.get("id") or "")
                 if bp_id and bp_id in seen_bp_ids:
                     continue
@@ -6926,7 +7299,12 @@ def _train_on_simulator(
                     _res_u, bp_cost, _ = _resolve_blueprint_uniques(
                         game_data, economy, bp_uniques, empty_offhand=bool(bp_dict.get("empty_offhand", False))
                     )
-                    if bp_cost > eff_max_div * 1.05:
+                    eff_bp_cost = (
+                        2.0 * bp_cost
+                        if bp_dict.get("stage1_package_family") == "frenzy_refill_core"
+                        else bp_cost
+                    )
+                    if eff_bp_cost > eff_max_div * 1.05:
                         continue
                 legal_seed_pool.append((bp_key, bp_dict))
                 if bp_id:
@@ -7686,6 +8064,7 @@ def _export_elites(
             giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
             dual_wield=bool(getattr(e, "dual_wield", False)),
             weapon_type_override=wtype_override_ex or getattr(e, "weapon_family", "") or None,
+            explore_offhand=getattr(e, "synthesis_offhand", "") or None,
             stat_axis=str(getattr(e, "stat_axis", "") or ""),
         )
         gear = _apply_saved_uniques(
@@ -8278,6 +8657,7 @@ def save_multi_category_report(
                         giants_blood_shield=bool(getattr(e, "giants_blood_shield", False)),
                         dual_wield=bool(getattr(e, "dual_wield", False)),
                         weapon_type_override=wtype_override_mc or getattr(e, "weapon_family", "") or None,
+                        explore_offhand=getattr(e, "synthesis_offhand", "") or None,
                         stat_axis=str(getattr(e, "stat_axis", "") or ""),
                     )
                     gear = _apply_saved_uniques(

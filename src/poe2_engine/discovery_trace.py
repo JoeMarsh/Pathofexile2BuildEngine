@@ -2,8 +2,21 @@
 from hashlib import sha256
 
 
+def _has_caster_staff(gd) -> bool:
+    """True when GameData has at least one non-Warstaff caster Staff base."""
+    staves = gd.bases_by_type.get("Staff") or ()
+    return any(
+        not isinstance(b, dict)
+        or (
+            b.get("subType") != "Warstaff"
+            and "quarterstaff" not in str(b.get("name", "")).lower()
+        )
+        for b in staves
+    )
+
+
 def caster_layout(gd, gem, seed):
-    """Stratify unrestricted casters across two-hand, defensive and default layouts."""
+    """Stratify unrestricted casters across Staff, Shield, Sceptre and default Focus layouts across all budgets."""
     tags = set(gem.tags)
     if gem.weapon_types or tags & {"attack", "trap", "meta", "hazard"}:
         return None, None
@@ -13,7 +26,7 @@ def caster_layout(gd, gem, seed):
     default = _weapon_type_for_skill(gem, gd)
     if default not in ("Wand", "Sceptre"):
         return None, None
-    if seed % 4 == 1 and default == "Wand" and gd.bases_by_type.get("Staff"):
+    if seed % 4 == 1 and default == "Wand" and _has_caster_staff(gd):
         return "Staff", None
     if seed % 4 == 2 and gd.bases_by_type.get("Shield"):
         return default, "Shield"

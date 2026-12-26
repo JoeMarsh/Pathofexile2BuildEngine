@@ -1292,6 +1292,7 @@ class PoBWorker:
         active_weapon_set: int | None = None,
         include_exports: bool = False,
         export_name: str | None = None,
+        include_group_witness: bool = False,
     ) -> EvaluationResult:
         payload: dict[str, Any] = {
             "classId": class_id,
@@ -1303,6 +1304,8 @@ class PoBWorker:
             payload["weaponSets"] = weapon_sets
         if active_weapon_set is not None:
             payload["activeWeaponSet"] = active_weapon_set
+        if include_group_witness:
+            payload["includeGroupWitness"] = True
         if include_exports:
             payload["includeExports"] = True
             if export_name:

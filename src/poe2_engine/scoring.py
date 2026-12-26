@@ -352,10 +352,10 @@ def score_evaluation(
     # Anti-synergy check: Chaos Inoculation (1 Life) + Mind Over Matter WITHOUT Eldritch Battery (ES > 100).
     # In PoE2, Damage hits Energy Shield BEFORE Mana/Life, so MoM behind 1 Life protects 0 ES while halving Mana Recovery Rate!
     is_ci_mom_no_eb = bool(getattr(s, "chaos_immune", False) and mom_frac >= 0.50 and s.energy_shield > 100.0)
-    is_pyro_mom = bool(getattr(s, "has_infernal_flame", False) and mom_frac >= 0.50)
-    if is_pyro_mom:
+    is_infernal_flame_mom = bool(getattr(s, "has_infernal_flame", False) and mom_frac >= 0.50)
+    if is_infernal_flame_mom:
         mom_mana = 0.0
-        violations.append("Pyromantic Pact + Mind Over Matter removes Mana pool while halving recovery")
+        violations.append("Infernal Flame + Mind Over Matter removes Mana pool while halving recovery")
         penalty += 42.0
     elif is_ci_mom_no_eb:
         mom_mana = 0.0
@@ -367,7 +367,11 @@ def score_evaluation(
     if is_chaos_immune and s.life <= 1.5 and s.energy_shield >= 1000.0 and s.phys_max_hit < 250.0:
         violations.append(f"Lethal ES-bypass with Chaos Inoculation (PhysMaxHit {s.phys_max_hit:.0f} with 1 Life)")
         penalty += 180.0
-    pool = s.life + s.energy_shield + mom_mana
+    # Match sim.py _effective_max_life: use unreserved Life when positive and <= max Life (e.g. Beidat's Gaze/Will).
+    raw_life = float(s.life)
+    lu = float(getattr(s, "life_unreserved", 0.0) or 0.0)
+    eff_life = lu if 0.0 < lu <= raw_life else raw_life
+    pool = eff_life + s.energy_shield + mom_mana
     min_pool = 200.0 if campaign_mode else (3000.0 if ps == "hardcore" else 1800.0)
     if pool < min_pool:
         violations.append(f"Low Effective Pool ({pool:.0f} < {min_pool:.0f})")
@@ -414,7 +418,7 @@ def score_evaluation(
         eff_total_ehp *= (1.0 - evade) / max(0.05, 1.0 - after[0]) / max(0.05, after[2])
     if is_ci_mom_no_eb and pool > 0.0:
         # Strip phantom Mana-behind-1-Life inflation from PoB2 MaxHit / TotalEHP on non-EB CI builds
-        raw_pool_with_mana = max(pool, s.life + s.energy_shield + unreserved_mana * mom_frac)
+        raw_pool_with_mana = max(pool, eff_life + s.energy_shield + unreserved_mana * mom_frac)
         ci_mom_strip = min(1.0, pool / max(1.0, raw_pool_with_mana))
         eff_phys_max_hit *= ci_mom_strip
         eff_ele_max_hit *= ci_mom_strip
@@ -575,15 +579,15 @@ def score_evaluation(
             if life_burn > 5.0 and life_rec < 0.5 * life_burn:
                 # Match verifier.py:1153 unfunded_life_cost_drain gate so Blood Price / Life-cost uniques
                 # cannot slip past scoring on 0-regen / 0-leech builds.
-                drain_frac = max(0.0, net_life_drain) / max(100.0, s.life)
+                drain_frac = max(0.0, net_life_drain) / max(100.0, eff_life)
                 penalty += min(160.0, 45.0 + drain_frac * 220.0)
                 violations.append(
                     f"Unfunded Life Cost Drain ({life_rec:.0f}/{life_burn:.0f} life/s)"
                 )
             else:
-                free_life_drain = 0.0 if ps == "hardcore" else max(25.0, s.life * 0.10)
+                free_life_drain = 0.0 if ps == "hardcore" else max(25.0, eff_life * 0.10)
                 if net_life_drain > free_life_drain:
-                    drain_frac = net_life_drain / max(100.0, s.life)
+                    drain_frac = net_life_drain / max(100.0, eff_life)
                     penalty += min(140.0, (25.0 if ps == "hardcore" else 15.0) + drain_frac * (260.0 if ps == "hardcore" else 220.0))
                     if drain_frac >= (0.05 if ps == "hardcore" else 0.22):
                         violations.append(

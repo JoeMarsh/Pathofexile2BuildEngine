@@ -868,6 +868,7 @@ def _pick_utility_skill_groups(
     allocated_keystones: set[str] | None = None,
     allow_lineage: bool = False,
     gear: GearPlan | None = None,
+    has_infernal_flame: bool = False,
 ) -> list[dict[str, Any]]:
     """Build honest PoE2 utility/debuff & Producer->Consumer combo groups.
 
@@ -1327,7 +1328,7 @@ def _pick_utility_skill_groups(
 
         alloc_ks_low = {str(k).strip().lower() for k in (allocated_keystones or ())}
         has_no_mana_casting = (
-            "pyromantic pact" in alloc_ks_low
+            has_infernal_flame
             or "blood magic" in alloc_ks_low
             or requires_mana_fuel_spending(main_gem)
             or "totem" in tags
@@ -1885,7 +1886,7 @@ def _spirit_buff_compatible(
         return is_spell and "fire" in tags
     if b == "archmage":
         # PoE2 Archmage ("Non-Channelling Spells", scaled off Maximum Mana):
-        # 0.0% DPS on Channelling spells, does not apply to Totems, and anti-synergizes with Pyromantic Pact!
+        # 0.0% DPS on Channelling spells, does not apply to Totems, and anti-synergizes with Infernal Flame!
         return (
             is_spell
             and has_ele
@@ -2547,7 +2548,7 @@ def prune_unwitnessed_utility_groups(
     has_blood_magic: bool = False,
     main_gem: GemInfo | None = None,
 ) -> list[dict[str, Any]]:
-    """Prune dead conditional utility groups (e.g. Charged Staff without Power Charges, Archmage/Mana Tempest with Pyromantic Pact) and align curses."""
+    """Prune dead conditional utility groups (e.g. Charged Staff without Power Charges, Archmage/Mana Tempest with Infernal Flame) and align curses."""
     if not utility_groups:
         return []
     out: list[dict[str, Any]] = []
@@ -3408,7 +3409,7 @@ def _build_spec_dict(
     from poe2_engine.granted_synergies import granted_support_sockets, is_item_main_skill, item_skill_grant
 
     has_brutality = any("brutality" in s.name.lower() for s in supports)
-    has_pyro_spec = has_pyromantic_pact(game_data, nodes)
+    has_infernal_flame_spec = has_pyromantic_pact(game_data, nodes)
     has_bm_spec = bool(
         (
             game_data is not None
@@ -3440,8 +3441,8 @@ def _build_spec_dict(
     eff_spirit_gems = [
         sg for sg in spirit_gems
         if not (has_brutality and sg.name.lower() in _brutality_blocked_spirit)
-        and not (sg.name.lower() == "archmage" and (is_chan_or_totem_spec or has_pyro_spec))
-        and not ((has_pyro_spec or has_bm_spec) and sg.name.lower() in ("mana remnants", "clarity i", "clarity ii"))
+        and not (sg.name.lower() == "archmage" and (is_chan_or_totem_spec or has_infernal_flame_spec))
+        and not ((has_infernal_flame_spec or has_bm_spec) and sg.name.lower() in ("mana remnants", "clarity i", "clarity ii"))
         and not (has_ci_spec and sg.name.lower() == "berserk")
     ]
 
@@ -3475,13 +3476,13 @@ def _build_spec_dict(
         else utility_groups
     )
     eff_utility_groups = strip_unique_conflicting_curses(eff_utility_groups, gear, nodes, game_data)
-    if has_pyro_spec or "totem" in main_tags_spec:
+    if has_infernal_flame_spec or "totem" in main_tags_spec:
         eff_utility_groups = [
             grp for grp in (eff_utility_groups or ())
             if not (
                 grp.get("gems")
                 and str(grp["gems"][0].get("name", "")).strip().lower()
-                in ({"mana tempest", "archmage", "mana remnants"} if has_pyro_spec else {"mana tempest"})
+                in ({"mana tempest", "archmage", "mana remnants"} if has_infernal_flame_spec else {"mana tempest"})
             )
         ]
     used_active_names: set[str] = {main_gem.name.lower()}
@@ -3532,7 +3533,7 @@ def _build_spec_dict(
         if game_data is not None and level >= 70:
             local_sp_fams: set[str] = set()
             for sname, scost_fallback in SPIRIT_SUPPORT_MAP.get(sg_low, []):
-                if (has_pyro_spec or has_bm_spec) and sname.lower().startswith(("clarity ", "mysticism ")):
+                if (has_infernal_flame_spec or has_bm_spec) and sname.lower().startswith(("clarity ", "mysticism ")):
                     continue
                 fams = _support_fams(game_data, sname)
                 if fams & local_sp_fams:
@@ -4029,6 +4030,8 @@ def optimize_support_gems(
     support_allowance: float | None = None,
     economy: EconomySnapshot | None = None,
     reserve_mana: bool = False,
+    payoff_ctx: Any = None,
+    screen_clear_supports: bool = True,
 ) -> tuple[list[GemInfo], EvaluationResult]:
     """Greedily pick the best unique support gems verified directly by PoB2 DPS gain.
 
@@ -4744,6 +4747,60 @@ def optimize_support_gems(
                     continue
                 candidates.append(pg)
                 cand_names.add(pg.name)
+
+    _payoff_kind = str(getattr(payoff_ctx, "kind", "none") or "none") if payoff_ctx is not None else "none"
+    _payoff_active = payoff_ctx is not None and _payoff_kind != "none"
+    _needs_gw = bool(_payoff_active and getattr(payoff_ctx, "needs_group_witness", False))
+    _em_host_obj = getattr(payoff_ctx, "host_gem", None) if _payoff_kind == "energy_meta" else None
+    _em_host_name = str(getattr(_em_host_obj, "name", _em_host_obj) or "").strip().lower()
+    _is_coea_payoff = _payoff_kind == "energy_meta" and (
+        _em_host_name == "cast on elemental ailment"
+        or (
+            not _em_host_name
+            and any(
+                str((grp.get("gems") or [{}])[0].get("name", "")).strip().lower() == "cast on elemental ailment"
+                for grp in (utility_groups or ())
+                if grp.get("enabled", True)
+            )
+        )
+    )
+    if _payoff_kind == "energy_meta":
+        from poe2_engine import energy_trigger as _et_mod
+
+        cand_names_em = {c.name for c in candidates}
+        for a_sup in _et_mod._ailment_supports(game_data, main_gem, max_gem_level):
+            if a_sup.name in cand_names_em or a_sup.name not in _valid_main_support_names:
+                continue
+            if a_sup.is_lineage and not allow_lin:
+                continue
+            alow = a_sup.name.lower()
+            if alow in ("minion instability", "hourglass"):
+                continue
+            if alow in _SOLO_CAP_SUPPORTS and eff_max_supports > _SOLO_CAP_SUPPORTS[alow]:
+                continue
+            if is_ci_build and alow in ("lifetap", "extraction"):
+                continue
+            candidates.append(a_sup)
+            cand_names_em.add(a_sup.name)
+        for e_sup in game_data.support_gems_by_name.values():
+            if (
+                e_sup.name not in cand_names_em
+                and e_sup.name in _valid_main_support_names
+                and e_sup.unlock_level <= max_gem_level
+                and (allow_lin or not e_sup.is_lineage)
+                and "energy" in (e_sup.description or "").lower()
+                and game_data.can_support_gem(main_gem, e_sup)
+            ):
+                elow = e_sup.name.lower()
+                if elow in ("minion instability", "hourglass"):
+                    continue
+                if elow in _SOLO_CAP_SUPPORTS and eff_max_supports > _SOLO_CAP_SUPPORTS[elow]:
+                    continue
+                if is_ci_build and elow in ("lifetap", "extraction"):
+                    continue
+                candidates.append(e_sup)
+                cand_names_em.add(e_sup.name)
+
     required = toads.with_support(game_data, main_gem, [], eff_max_supports)
     chosen: list[GemInfo] = list(required)
     used_names: set[str] = set()
@@ -4775,7 +4832,29 @@ def optimize_support_gems(
         return m_drain / max(1.0, m_rec)
 
     def _eval_dps_metric(ev: EvaluationResult, *, enforce_mana: bool = False) -> float:
+        if not ev.ok:
+            return 0.0
         s = ev.stats
+        l_cost = max(0.0, float(getattr(s, "life_cost", 0.0) or 0.0))
+        cur_life = float(getattr(s, "life", 0.0) or 0.0)
+        if l_cost > 0.0 and not is_minion_main and not getattr(s, "blood_magic", False) and not getattr(s, "has_infernal_flame", False):
+            # CI / 1-Life AND PoE2 1.0.0c Lich Eternal Life (while ES > 0) CANNOT pay Life costs!
+            if is_ci_build or cur_life <= 50.0 or (getattr(s, "eternal_life", False) and float(getattr(s, "energy_shield", 0.0) or 0.0) > 100.0):
+                return 0.0
+        if _payoff_active:
+            try:
+                from poe2_engine.driver_payoff import evaluate_joint_value
+            except ImportError:
+                evaluate_joint_value = None
+            if evaluate_joint_value is not None:
+                jv = evaluate_joint_value(
+                    game_data, main_gem, ev, payoff_ctx, upkeep_mana=upkeep_mana,
+                )
+                return float(jv.sustained_dps if enforce_mana else jv.realized_dps)
+        if payoff_ctx is None and main_gem.name.lower() == "spark":
+            from poe2_engine.spark_hits import paid_spark_stats
+
+            s, _ = paid_spark_stats(main_gem, ev, s)
         dps = float(s.effective_dps or 0.0)
         if dps <= 0.0:
             return 0.0
@@ -4783,12 +4862,7 @@ def optimize_support_gems(
         if is_minion_main or getattr(s, "blood_magic", False) or getattr(s, "has_infernal_flame", False):
             return dps
         spd = max(0.25, float(s.speed or 1.0))
-        l_cost = max(0.0, float(getattr(s, "life_cost", 0.0) or 0.0))
-        cur_life = float(getattr(s, "life", 0.0) or 0.0)
         if l_cost > 0.0:
-            # CI / 1-Life AND PoE2 1.0.0c Lich Eternal Life (while ES > 0) CANNOT pay Life costs!
-            if is_ci_build or cur_life <= 50.0 or (getattr(s, "eternal_life", False) and float(getattr(s, "energy_shield", 0.0) or 0.0) > 100.0):
-                return 0.0
             l_drain = l_cost * spd
             l_rec = (
                 max(0.0, float(s.life_regen or 0.0))
@@ -4810,12 +4884,16 @@ def optimize_support_gems(
         tier.gem_level, tier.gem_quality, cfg, utility_groups=utility_groups, game_data=game_data,
         main_count=main_count, one_button=one_button,
     )
+    if _needs_gw:
+        base_spec["includeGroupWitness"] = True
     best_eval = worker.evaluate_spec(base_spec)
     if best_eval.ok and float(getattr(best_eval.stats, "life", 0.0) or 0.0) <= 50.0:
         is_ci_build = True
     # Witness live per-group Freeze buildup once (~1ms) so Biting Frost (which sets CannotFreeze on Main Skill!)
     # is ONLY considered when an external non-herald primer skill genuinely freezes Pinnacle bosses (>= 5.0%/s).
     _base_witnesses = worker.witness_groups() if best_eval.ok else []
+    if _needs_gw and best_eval.ok and not best_eval.group_witnesses and _base_witnesses:
+        best_eval = replace(best_eval, group_witnesses=_base_witnesses)
     upkeep_mana = utility_upkeep(_base_witnesses, one_button)
     _has_external_freeze_witness = (not one_button) and any(
         gw.index != 1
@@ -4845,6 +4923,7 @@ def optimize_support_gems(
         one_button=one_button, weapon_set=best_eval.active_weapon_set,
     ) > 0
 
+    clear_candidates: list[GemInfo] = []
     # Full-catalog PoB2 in-Lua batch screening: probe ONLY legal obtainability-verified supports not already in
     # `candidates` (avoiding 200+ redundant BuildOutput() calls per pass while preserving 100% catalog coverage).
     if not _is_meta_trigger(main_gem) and not _is_meta_totem(main_gem) and (
@@ -4868,10 +4947,75 @@ def optimize_support_gems(
             if untested_legal_ids
             else {}
         )
-        batch_sups = list((batch_res.get("scores") or {}).values()) if isinstance(batch_res, dict) else []
+        batch_scores = (batch_res.get("scores") or {}) if isinstance(batch_res, dict) else {}
+        batch_sups = list(batch_scores.values())
         if batch_sups:
+            repeat_hit_names: set[str] = set()
+            coverage_deltas: list[Any] = []
+            try:
+                from poe2_engine.clear_support_screen import classify_support_row_deltas
+            except ImportError:
+                classify_support_row_deltas = None
+            if classify_support_row_deltas is not None and best_eval.ok and hasattr(best_eval.stats, "area_of_effect_mod"):
+                row_deltas = classify_support_row_deltas(main_gem, best_eval.stats, batch_scores)
+                for d in row_deltas:
+                    if getattr(d, "is_repeat_hit_support", False):
+                        repeat_hit_names.add(str(d.support_name))
+                    if getattr(d, "is_coverage_support", False) and float(getattr(d, "pack_throughput_ratio", 0.0) or 0.0) > 1.15:
+                        coverage_deltas.append(d)
+                coverage_deltas.sort(
+                    key=lambda d: (float(getattr(d, "pack_throughput_ratio", 0.0) or 0.0), str(getattr(d, "support_name", ""))),
+                    reverse=True,
+                )
+            elif best_eval.ok and main_gem.name.lower() == "spark":
+                from poe2_engine.spark_hits import paid_spark_multiplier
+
+                base_st_sp = best_eval.stats
+                base_sp_mult = paid_spark_multiplier(
+                    main_gem.name,
+                    float(getattr(base_st_sp, "skill_duration", 0.0) or 0.0),
+                    float(getattr(base_st_sp, "projectile_speed_mod", 1.0) or 1.0),
+                    float(getattr(base_st_sp, "projectile_count", 1.0) or 1.0),
+                    action="screen_base",
+                )
+                for row in batch_sups:
+                    r_dur = float(row.get("skillDuration", 0.0) or getattr(base_st_sp, "skill_duration", 0.0) or 0.0)
+                    r_pspd = float(row.get("projectileSpeedMod", 0.0) or getattr(base_st_sp, "projectile_speed_mod", 1.0) or 1.0)
+                    r_pcnt = float(row.get("projectileCount", 0.0) or getattr(base_st_sp, "projectile_count", 1.0) or 1.0)
+                    r_mult = paid_spark_multiplier(main_gem.name, r_dur, r_pspd, r_pcnt, action="screen_row")
+                    if r_mult > max(1.0, base_sp_mult) * 1.02:
+                        r_nm_sp = str(row.get("name", "") or "")
+                        if r_nm_sp:
+                            repeat_hit_names.add(r_nm_sp)
+
+            def _batch_support_eligible(r_name: str, *, require_new: bool = True) -> GemInfo | None:
+                sg = game_data.support_gems_by_name.get(r_name) or game_data.gems_by_name.get(r_name)
+                if sg is None or not sg.is_support or sg.name not in _valid_main_support_names:
+                    return None
+                if require_new and sg.name in existing_names:
+                    return None
+                if sg.unlock_level > max_gem_level or (sg.is_lineage and not allow_lin):
+                    return None
+                sl = sg.name.lower()
+                if sl in ("minion instability", "hourglass") or ("grants_active_skill" in set(sg.tags) and not sg.is_lineage):
+                    return None
+                if "conditional" in set(sg.tags):
+                    return None
+                if sl in _SOLO_CAP_SUPPORTS and eff_max_supports > _SOLO_CAP_SUPPORTS[sl]:
+                    return None
+                if is_ci_build and sl in ("lifetap", "extraction"):
+                    return None
+                if is_minion_skill and _is_persistent_buff_only_sup(sg):
+                    return None
+                if "close combat" in sl and not (is_close_range_attack or is_minion_main):
+                    return None
+                if "caltrops" in sl and not is_spear_skill:
+                    return None
+                return sg
+
             for row in batch_sups:
                 r_dps = float(row.get("dps", 0.0) or 0.0)
+                r_name = str(row.get("name", "") or "")
                 # A break provider can be neutral in the intact-Armour
                 # batch and still cross the threshold in a full trial.
                 raises_break = recheck_break and (
@@ -4880,31 +5024,28 @@ def optimize_support_gems(
                 raises_rage = recheck_break and (
                     float(row.get("minionRageOnHit", 0) or 0) > best_eval.stats.minion_rage_on_hit
                 )
-                if r_dps <= best_raw_dps * 1.005 and not (raises_break or raises_rage):
+                is_repeat_hit = r_name in repeat_hit_names
+                if r_dps <= best_raw_dps * 1.005 and not (raises_break or raises_rage or is_repeat_hit):
                     continue
-                r_name = str(row.get("name", "") or "")
-                sg = game_data.support_gems_by_name.get(r_name) or game_data.gems_by_name.get(r_name)
-                if sg is None or not sg.is_support or sg.name in existing_names or sg.name not in _valid_main_support_names:
-                    continue
-                if sg.unlock_level > max_gem_level or (sg.is_lineage and not allow_lin):
-                    continue
-                sl = sg.name.lower()
-                if sl in ("minion instability", "hourglass") or ("grants_active_skill" in set(sg.tags) and not sg.is_lineage):
-                    continue
-                if "conditional" in set(sg.tags):
-                    continue
-                if sl in _SOLO_CAP_SUPPORTS and eff_max_supports > _SOLO_CAP_SUPPORTS[sl]:
-                    continue
-                if is_ci_build and sl in ("lifetap", "extraction"):
-                    continue
-                if is_minion_skill and _is_persistent_buff_only_sup(sg):
-                    continue
-                if "close combat" in sl and not (is_close_range_attack or is_minion_main):
-                    continue
-                if "caltrops" in sl and not is_spear_skill:
+                sg = _batch_support_eligible(r_name, require_new=True)
+                if sg is None:
                     continue
                 candidates.append(sg)
                 existing_names.add(sg.name)
+
+            if coverage_deltas:
+                seen_clear: set[str] = set()
+                for d in coverage_deltas:
+                    d_name = str(getattr(d, "support_name", "") or "")
+                    if not d_name or d_name in seen_clear:
+                        continue
+                    sg_c = _batch_support_eligible(d_name, require_new=False)
+                    if sg_c is None:
+                        continue
+                    clear_candidates.append(sg_c)
+                    seen_clear.add(sg_c.name)
+                    if len(clear_candidates) >= 6:
+                        break
 
     _partner_owns_shock = (not one_button) and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_SHOCK_ENABLERS)
     _partner_owns_chill = not one_button and _has_unblocked_ailment_enabler(utility_groups, _SECONDARY_CHILL_ENABLERS)
@@ -4923,19 +5064,34 @@ def optimize_support_gems(
         or ("herald of thunder" in _sp_low_for_ef and "lightning" in main_tags_eval and not _partner_owns_shock)
     )
 
+    _coea_blocked_sups: set[str] = set()
+    if _is_coea_payoff:
+        from poe2_engine import energy_trigger as _et_mod
+
+        _coea_blocked_sups = {n.lower() for n in _et_mod.NO_AILMENTS}
+
     # Calculated Traps disables proximity triggering. Gate the final pool
     # so preferred supports and exhaustive searches obey the same restriction.
-    if any(c.name == "Calculated Traps" for c in candidates) and not resolve_stat_set_conditions_from_groups(
+    _has_trap_detonator = resolve_stat_set_conditions_from_groups(
         cfg, utility_groups, one_button=one_button, game_data=game_data
-    )["has_detonator"]:
+    )["has_detonator"]
+    if any(c.name == "Calculated Traps" for c in candidates) and not _has_trap_detonator:
         candidates = [c for c in candidates if c.name != "Calculated Traps"]
+    if clear_candidates and not _has_trap_detonator:
+        clear_candidates = [c for c in clear_candidates if c.name != "Calculated Traps"]
 
-    candidates = [
-        c for c in candidates
-        if not (_blocks_brutality and "brutality" in c.name.lower())
-        and not (not supplied and game_data.gem_has_skill_type(c, "ConsumesRage"))
-        and not (_blocks_no_ele_ailments and c.name.lower() in _NO_ELE_AILMENT_SUPPORTS)
-    ]
+    def _keep_legal_cand(c: GemInfo) -> bool:
+        clow = c.name.lower()
+        return (
+            not (_blocks_brutality and "brutality" in clow)
+            and not (not supplied and game_data.gem_has_skill_type(c, "ConsumesRage"))
+            and not (_blocks_no_ele_ailments and clow in _NO_ELE_AILMENT_SUPPORTS)
+            and clow not in _coea_blocked_sups
+        )
+
+    candidates = [c for c in candidates if _keep_legal_cand(c)]
+    if clear_candidates:
+        clear_candidates = [c for c in clear_candidates if _keep_legal_cand(c)]
 
     def _cfg_for_support_trial(trial_sups: list[GemInfo]) -> dict[str, Any]:
         out_c = dict(cfg)
@@ -4959,6 +5115,8 @@ def optimize_support_gems(
 
     if support_allowance is not None:
         candidates = [s for s in candidates if _affordable_supports([s], support_allowance, economy, screen)]
+        if clear_candidates:
+            clear_candidates = [s for s in clear_candidates if _affordable_supports([s], support_allowance, economy, None)]
 
     # Phase 1: Pick pure DAMAGE supports first! Keep pure mana-cost supports (Lifetap / Efficiency / Inspiration)
     # out of the greedy damage-support loop so we NEVER double-tax main links with Lifetap + Efficiency II
@@ -4969,14 +5127,34 @@ def optimize_support_gems(
         and not (is_ci_build and sup.name.lower() in ("lifetap", "extraction"))
     ]
 
+    _fast_accepts_gw = False
+    if _needs_gw:
+        import inspect as _inspect_opt
+
+        try:
+            _sig_fast = _inspect_opt.signature(worker.evaluate_skills_fast).parameters
+            _fast_accepts_gw = (
+                "include_group_witness" in _sig_fast
+                or any(p.kind is _inspect_opt.Parameter.VAR_KEYWORD for p in _sig_fast.values())
+            )
+        except (TypeError, ValueError):
+            _fast_accepts_gw = False
+
+    def _call_eval_skills_fast(skills_arg, main_grp_arg, cfg_arg):
+        if _needs_gw and _fast_accepts_gw:
+            return worker.evaluate_skills_fast(
+                skills_arg, main_grp_arg, cfg_arg, include_group_witness=True,
+            )
+        return worker.evaluate_skills_fast(skills_arg, main_grp_arg, cfg_arg)
+
     # Single-pass screening of damage candidate supports using fast Lua skill-only eval (keeps items/tree warm!)
     def _trial_evaluation(spec, links):
         nonlocal last_cfg
         from .spell_delivery import above_ninety_mana
 
         trial_cfg = spec["config"]
-        result = worker.evaluate_skills_fast(spec["skills"], spec["mainSocketGroup"],
-                                             trial_cfg if trial_cfg != last_cfg else None)
+        result = _call_eval_skills_fast(spec["skills"], spec["mainSocketGroup"],
+                                        trial_cfg if trial_cfg != last_cfg else None)
         last_cfg = trial_cfg
         if not result.ok:
             return result
@@ -4993,7 +5171,7 @@ def optimize_support_gems(
                 earned["multiplierUruksSmeltingStacks"] = stacks
         if earned:
             last_cfg = dict(trial_cfg, **earned)
-            result = worker.evaluate_skills_fast(spec["skills"], spec["mainSocketGroup"], last_cfg)
+            result = _call_eval_skills_fast(spec["skills"], spec["mainSocketGroup"], last_cfg)
         return result
 
     # Compare against a baseline with the same threshold test. The batch
@@ -5317,6 +5495,100 @@ def optimize_support_gems(
                 lifetap_considered=lt_needed, replaced=picked_sub is not None)
         if picked_sub is not None:
             chosen, used_names, best_eval, _ = picked_sub
+
+    # Phase 3 (2D): Compact pack-clear support swap check when no separate Set-2 clear skill is assigned.
+    _has_separate_clear_skill = any(
+        grp.get("enabled", True)
+        and str(grp.get("label", "") or "").strip().lower().startswith(("clear", "set-2 clear"))
+        for grp in (utility_groups or ())
+    )
+    if (
+        screen_clear_supports
+        and not _is_meta_trigger(main_gem)
+        and clear_candidates
+        and len(chosen) >= 2
+        and not _has_separate_clear_skill
+        and best_eval.ok
+    ):
+        try:
+            from poe2_engine.clear_support_screen import screen_clear_support_swaps
+        except ImportError:
+            screen_clear_support_swaps = None
+        if screen_clear_support_swaps is not None:
+            import inspect as _inspect_cs
+
+            _can_run_clear_swap = True
+            if getattr(screen_clear_support_swaps, "__module__", "") == "poe2_engine.clear_support_screen":
+                try:
+                    _w_fast_params = _inspect_cs.signature(worker.evaluate_skills_fast).parameters
+                    _w_has_varkw = any(
+                        p.kind is _inspect_cs.Parameter.VAR_KEYWORD for p in _w_fast_params.values()
+                    )
+                    if not _w_has_varkw and not (
+                        {"include_group_witness", "include_exports"} <= set(_w_fast_params)
+                    ):
+                        _can_run_clear_swap = False
+                except (TypeError, ValueError, AttributeError):
+                    _can_run_clear_swap = False
+            if _can_run_clear_swap:
+                clear_spec = _build_spec_dict(
+                    cls, asc, level, main_gem, chosen, spirit_gems, gear, nodes, attribute_choices,
+                    tier.gem_level, tier.gem_quality, _cfg_for_support_trial(chosen), utility_groups=utility_groups,
+                    game_data=game_data, main_count=main_count, one_button=one_button,
+                )
+                swap_kwargs: dict[str, Any] = {
+                    "tier": tier,
+                    "economy": economy,
+                    "support_allowance": support_allowance,
+                }
+                try:
+                    _cs_params = _inspect_cs.signature(screen_clear_support_swaps).parameters
+                    _cs_varkw = any(
+                        p.kind is _inspect_cs.Parameter.VAR_KEYWORD for p in _cs_params.values()
+                    )
+                    if _payoff_active and (_cs_varkw or "payoff_ctx" in _cs_params):
+                        swap_kwargs["payoff_ctx"] = payoff_ctx
+                    if required and (_cs_varkw or "required_supports" in _cs_params):
+                        swap_kwargs["required_supports"] = [s.name for s in required]
+                    if upkeep_mana > 0.0 and (_cs_varkw or "upkeep_mana" in _cs_params):
+                        swap_kwargs["upkeep_mana"] = upkeep_mana
+                except (TypeError, ValueError):
+                    pass
+                swap_res = screen_clear_support_swaps(
+                    worker,
+                    game_data,
+                    clear_spec,
+                    main_gem,
+                    chosen,
+                    clear_candidates,
+                    **swap_kwargs,
+                )
+                if swap_res is not None:
+                    swapped_sups, swap_meta = swap_res
+                    if swapped_sups and [s.name for s in swapped_sups] != [s.name for s in chosen]:
+                        meta_eval = (
+                            swap_meta
+                            if isinstance(swap_meta, EvaluationResult)
+                            else (swap_meta.get("evaluation") if isinstance(swap_meta, dict) else None)
+                        )
+                        if isinstance(meta_eval, EvaluationResult) and meta_eval.ok:
+                            chosen = list(swapped_sups)
+                            best_eval = meta_eval
+                        else:
+                            swapped_spec = _build_spec_dict(
+                                cls, asc, level, main_gem, list(swapped_sups), spirit_gems, gear, nodes, attribute_choices,
+                                tier.gem_level, tier.gem_quality, _cfg_for_support_trial(list(swapped_sups)),
+                                utility_groups=utility_groups, game_data=game_data,
+                                main_count=main_count, one_button=one_button,
+                            )
+                            ev_swap = _trial_evaluation(swapped_spec, list(swapped_sups))
+                            if ev_swap.ok:
+                                chosen = list(swapped_sups)
+                                best_eval = ev_swap
+                        if screen is not None and isinstance(swap_meta, dict):
+                            screen["clear_swap"] = {
+                                k: v for k, v in swap_meta.items() if k != "evaluation"
+                            }
 
     if screen is not None:
         screen["selected"] = [s.name for s in chosen]
