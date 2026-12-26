@@ -1550,6 +1550,8 @@ pub struct CSearchTreeCand {
     pub mod_len: u32,
     pub tag_start: u32,
     pub tag_len: u32,
+    pub skip_src_start: u32,
+    pub skip_src_len: u32,
     pub is_keystone: u8,
     pub delta_flags: u8, // b0=keystone, b1=jewel, b2=weapon, b3=skill_grant, b4=unsup
     pub _pad: [u8; 2],
@@ -1566,6 +1568,8 @@ pub struct CSearchEdit {
     pub mod_len: u32,
     pub tag_start: u32,
     pub tag_len: u32,
+    pub skip_src_start: u32,
+    pub skip_src_len: u32,
     pub cost_divines: f64,
 }
 
@@ -1654,32 +1658,47 @@ impl GpuBatchScoreProvider for ExternalCallbackProvider {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_delta_from_slices(
     all_mods: &[Mod],
     all_tags: &[CModTag],
+    all_skip_srcs: &[u32],
     mod_start: u32,
     mod_len: u32,
     tag_start: u32,
     tag_len: u32,
+    skip_src_start: u32,
+    skip_src_len: u32,
     delta_flags: u8,
 ) -> CandidateDelta {
     let ms = mod_start as usize;
     let me = ms.saturating_add(mod_len as usize).min(all_mods.len());
     let ts = tag_start as usize;
     let te = ts.saturating_add(tag_len as usize).min(all_tags.len());
+    let ss = skip_src_start as usize;
+    let se = ss.saturating_add(skip_src_len as usize).min(all_skip_srcs.len());
     let add_mods = if ms <= me { all_mods[ms..me].to_vec() } else { Vec::new() };
     let add_tags = if ts <= te {
         all_tags[ts..te].iter().map(ctag_to_modtag).collect()
     } else {
         Vec::new()
     };
+    let mut skip_source_ids = if ss <= se {
+        all_skip_srcs[ss..se].to_vec()
+    } else {
+        Vec::new()
+    };
+    if skip_source_ids.len() > 1 {
+        skip_source_ids.sort_unstable();
+        skip_source_ids.dedup();
+    }
     CandidateDelta {
         add_mods,
         add_tags,
         add_var_lists: Vec::new(),
         add_ramps: Vec::new(),
         skip_base_indices: Vec::new(),
-        skip_source_ids: Vec::new(),
+        skip_source_ids,
         touches_keystone: (delta_flags & (1 << 0)) != 0,
         touches_jewel_socket: (delta_flags & (1 << 1)) != 0,
         touches_weapon: (delta_flags & (1 << 2)) != 0,
@@ -1718,6 +1737,8 @@ pub unsafe extern "C" fn poe2_search_coupled_beam(
     n_all_mods: u32,
     all_tags: *const CModTag,
     n_all_tags: u32,
+    skip_source_ids: *const u32,
+    n_skip_source_ids: u32,
     tree_cands: *const CSearchTreeCand,
     n_tree_cands: u32,
     support_edits: *const CSearchEdit,
@@ -1757,11 +1778,18 @@ pub unsafe extern "C" fn poe2_search_coupled_beam(
         let tags_s = if n_all_tags > 0 && !all_tags.is_null() {
             slice::from_raw_parts(all_tags, n_all_tags as usize)
         } else { &[] };
+        let skip_srcs_s = if n_skip_source_ids > 0 && !skip_source_ids.is_null() {
+            slice::from_raw_parts(skip_source_ids, n_skip_source_ids as usize)
+        } else { &[] };
 
         let mut tree_vec = Vec::with_capacity(n_tree_cands as usize);
         if n_tree_cands > 0 && !tree_cands.is_null() {
             for tc in slice::from_raw_parts(tree_cands, n_tree_cands as usize) {
-                let d = build_delta_from_slices(mods_s, tags_s, tc.mod_start, tc.mod_len, tc.tag_start, tc.tag_len, tc.delta_flags);
+                let d = build_delta_from_slices(
+                    mods_s, tags_s, skip_srcs_s,
+                    tc.mod_start, tc.mod_len, tc.tag_start, tc.tag_len,
+                    tc.skip_src_start, tc.skip_src_len, tc.delta_flags,
+                );
                 tree_vec.push((tc.node_id, d, tc.is_keystone != 0));
             }
         }
@@ -1778,7 +1806,11 @@ pub unsafe extern "C" fn poe2_search_coupled_beam(
                         5 => EditKind::UniqueItem,
                         _ => default_kind,
                     };
-                    let delta = build_delta_from_slices(mods_s, tags_s, ce.mod_start, ce.mod_len, ce.tag_start, ce.tag_len, ce.delta_flags);
+                    let delta = build_delta_from_slices(
+                        mods_s, tags_s, skip_srcs_s,
+                        ce.mod_start, ce.mod_len, ce.tag_start, ce.tag_len,
+                        ce.skip_src_start, ce.skip_src_len, ce.delta_flags,
+                    );
                     v.push(CandidateEdit { id: ce.id, slot_group: ce.slot_group, kind, cost_divines: ce.cost_divines, delta });
                 }
             }

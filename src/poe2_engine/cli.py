@@ -35,6 +35,7 @@ from poe2_engine.site_exporter import export_static_site
 from poe2_engine.sim import simulate_build_suite
 from poe2_engine.synergy import extract_ascendancy_granted_skills, get_synergy_graph
 from poe2_engine.trainer import (
+    ArchiveEntry,
     MAPElitesArchive,
     archive_path_for_budget,
     query_multi_category_elites,
@@ -43,6 +44,12 @@ from poe2_engine.trainer import (
     run_discovered_combo_promotion,
     save_multi_category_report,
     train_on_simulator,
+)
+from poe2_engine.tune_search import (
+    VALID_SEARCH_BACKENDS,
+    normalize_search_backend,
+    resolve_search_backend,
+    tune_entry,
 )
 
 app = typer.Typer(
@@ -86,6 +93,20 @@ def _maybe_emit_portable_accel_notice() -> None:
 @app.callback()
 def _cli_startup() -> None:
     _maybe_emit_portable_accel_notice()
+
+
+def _resolve_cli_backend(backend: str) -> tuple[str, str, str | None]:
+    """Validate `--backend` / `POE2_SEARCH_BACKEND` and resolve fallback cleanly."""
+    try:
+        normalize_search_backend(backend)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--backend")
+    eff, req, reason = resolve_search_backend(backend)
+    if reason is not None:
+        console.print(
+            f"[yellow]Search backend '{req}' unavailable ({reason}); falling back cleanly to '{eff}'.[/yellow]"
+        )
+    return eff, req, reason
 
 
 @app.command()
@@ -618,6 +639,12 @@ def train(
         help="Private run folder. Pins inputs with a manifest and keeps every archive, cache, stream and output inside it."),
     steam_dir: Optional[Path] = typer.Option(None, "--steam-dir",
         help="With --run-dir: installed game folder used to validate the game index. Without it the run is labelled analysis."),
+    backend: str = typer.Option(
+        "auto",
+        "--backend",
+        envvar="POE2_SEARCH_BACKEND",
+        help=f"Search backend ({', '.join(VALID_SEARCH_BACKENDS)}). Default 'auto' uses Wave-2 Python/CSR/ModDB; 'rust-native'/'gpu-megabatch' opt into Arch-5 coupled beam with live PoB2 certification.",
+    ),
     league: str = typer.Option("Standard", help="League for cached economy pricing."),
 ) -> None:
     """Train persistent per-tier MAP-Elites archives in parallel (supports single tier, comma list, or --budget all)."""
@@ -626,6 +653,7 @@ def train(
         console.print("[red]--mode must be 'seeded' or 'from_zero'[/red]")
         raise typer.Exit(code=1)
 
+    eff_backend, _, _ = _resolve_cli_backend(backend)
     try:
         target_budgets = ["ssf"] if ssf else resolve_budget_list(budget)
         eff_playstyle = normalize_playstyle(playstyle)
@@ -684,6 +712,7 @@ def train(
                 rng_seed=search_seed,
                 discovery_only=discovery_only,
                 run=run,
+                backend=eff_backend,
             )
 
         if discovery_only:
@@ -1944,6 +1973,116 @@ def benchmark_waystone_maps_cmd(
         return
 
 
+@app.command()
+def tune(
+    budget: str = typer.Option(
+        "endgame",
+        "--budget",
+        help="Target archive budget tier: ssf, super_budget, league_start, mid_game, endgame.",
+    ),
+    rank: int = typer.Option(
+        1,
+        "--rank",
+        "-r",
+        help="Pick the #N ranked verified build from the archive when --ascendancy/--skill are omitted.",
+    ),
+    ascendancy: Optional[str] = typer.Option(None, "--ascendancy", "-a", help="Optional ascendancy filter."),
+    skill: Optional[str] = typer.Option(None, "--skill", "-s", help="Optional main skill filter."),
+    one_button: bool = typer.Option(False, "--one-button", "--lazy", help="Tune inside the 1-button archive."),
+    playstyle: str = typer.Option(
+        "balanced",
+        "--playstyle",
+        "-p",
+        help="Playstyle ruleset: 'softcore' (sc), 'balanced', or 'hardcore' (hc).",
+    ),
+    seconds: float = typer.Option(60.0, "--seconds", help="Time budget in seconds for tuning."),
+    depth: int = typer.Option(0, "--depth", help="Tuning search depth (0 = initial pass, 1+ = deeper lists/triggers)."),
+    boss_runs: int = typer.Option(120, "--boss-runs", help="Boss Monte Carlo trials for official pricing."),
+    map_runs: int = typer.Option(84, "--map-runs", help="Map Monte Carlo trials for official pricing."),
+    seed: int = typer.Option(50_000, "--seed", help="Simulation seed for official pricing."),
+    max_divines: Optional[float] = typer.Option(None, "--max-divines", help="Optional custom Divine Orb budget cap."),
+    supports_first: bool = typer.Option(False, "--supports-first", help="Screen support swaps before tree/affix edits."),
+    archive_path: Optional[Path] = typer.Option(None, "--archive", help="Optional explicit MAP-Elites archive JSON path."),
+    backend: str = typer.Option(
+        "auto",
+        "--backend",
+        envvar="POE2_SEARCH_BACKEND",
+        help=f"Search backend ({', '.join(VALID_SEARCH_BACKENDS)}). 'rust-native'/'gpu-megabatch' activate Arch-5 coupled beam with archive-threshold certification gating.",
+    ),
+    league: str = typer.Option("Standard", help="League for cached economy pricing."),
+) -> None:
+    """Tune an exact saved archive loadout via Python edits or Arch-5 native coupled beam with live PoB2 certification."""
+    eff_backend, req_backend, _ = _resolve_cli_backend(backend)
+    try:
+        eff_budget = resolve_budget_list(budget)[0]
+        eff_playstyle = normalize_playstyle(playstyle)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1)
+
+    target_archive_path = (
+        archive_path
+        if archive_path is not None
+        else archive_path_for_budget(eff_budget, CACHE_DIR, one_button=one_button, playstyle=eff_playstyle)
+    )
+    if not target_archive_path.exists():
+        console.print(f"[red]Archive not found: {target_archive_path}[/red]")
+        raise typer.Exit(code=1)
+    arch = MAPElitesArchive(path=target_archive_path)
+    arch.require_loaded()
+    pool = [e for e in arch.archetypes.values() if e.verified is True]
+    if ascendancy:
+        af = ascendancy.strip().lower()
+        pool = [e for e in pool if e.ascendancy_name.lower() == af]
+    if skill:
+        sf = skill.strip().lower()
+        pool = [e for e in pool if e.main_skill.lower() == sf]
+    pool.sort(key=lambda e: e.fitness, reverse=True)
+    if not pool:
+        console.print("[red]No matching verified archive build found to tune.[/red]")
+        raise typer.Exit(code=1)
+    idx = max(0, min(len(pool) - 1, rank - 1))
+    target = pool[idx]
+    cell_elite = arch.cells.get(target.behavior_cell)
+    archive_best = float(target.fitness)
+    if cell_elite is not None and cell_elite.verified is True:
+        archive_best = min(archive_best, float(cell_elite.fitness))
+
+    gd = load_game_data()
+    econ = load_economy_snapshot(league=league, allow_network=False)
+    w = PoBWorker()
+    try:
+        tuned_raw, info = tune_entry(
+            w,
+            gd,
+            econ,
+            target.to_dict(),
+            seed=seed,
+            boss_runs=boss_runs,
+            map_runs=map_runs,
+            seconds=seconds,
+            depth=depth,
+            max_divines=max_divines,
+            supports_first=supports_first,
+            backend=eff_backend,
+            archive_best_fitness=archive_best,
+        )
+    finally:
+        w.close()
+
+    tuned_entry = ArchiveEntry.from_dict(tuned_raw)
+    improved = tuned_entry.verified is True and tuned_entry.fitness > target.fitness
+    if improved:
+        arch.record(tuned_entry)
+        arch.save()
+    console.print(
+        f"[bold cyan]Tune Complete[/bold cyan] ({target.ascendancy_name} — {target.main_skill}) | "
+        f"backend={info.get('backend', eff_backend)} (requested={req_backend}) | "
+        f"fitness {info.get('start', target.fitness):.2f} -> [bold green]{info.get('end', tuned_entry.fitness):.2f}[/bold green] "
+        f"({info.get('seconds', 0.0)}s, saved={'yes' if improved else 'no'})"
+    )
+
+
 @app.command("train-unified")
 def train_unified_cmd(
     episodes: int = typer.Option(240, help="Total episodes across the unified Gate A -> Multi-Fork campaign."),
@@ -1954,6 +2093,12 @@ def train_unified_cmd(
     class_name: str | None = typer.Option(None, "--class", help="Optional class filter."),
     ascendancy: str | None = typer.Option(None, "--ascendancy", help="Optional ascendancy filter."),
     skill: str | None = typer.Option(None, "--skill", help="Optional skill filter."),
+    backend: str = typer.Option(
+        "auto",
+        "--backend",
+        envvar="POE2_SEARCH_BACKEND",
+        help=f"Search backend ({', '.join(VALID_SEARCH_BACKENDS)}).",
+    ),
     league: str = typer.Option("Standard", help="Economy league snapshot."),
 ) -> None:
     """Run the v3 Gate A -> Multi-Fork unified discovery campaign (Endgame SC + HC + Maxed SSF)."""
@@ -1961,11 +2106,12 @@ def train_unified_cmd(
 
     from poe2_engine.trainer import run_unified_fork_campaign
 
+    eff_backend, _, _ = _resolve_cli_backend(backend)
     gd = load_game_data()
     econ = load_economy_snapshot(league=league, allow_network=False)
     console.print(
         f"[bold cyan]Starting v3 Unified Gate-Fork Campaign[/bold cyan] "
-        f"(episodes={episodes}, workers={workers}, reset={reset}, one_button={one_button})"
+        f"(episodes={episodes}, workers={workers}, reset={reset}, one_button={one_button}, backend={eff_backend})"
     )
     res = run_unified_fork_campaign(
         game_data=gd,
@@ -1978,6 +2124,7 @@ def train_unified_cmd(
         class_filter=class_name,
         ascendancy_filter=ascendancy,
         skill_filter=skill,
+        backend=eff_backend,
     )
     console.print(f"[bold green]Unified Gate-Fork Campaign Complete:[/bold green] {json.dumps(res, indent=2)}")
 

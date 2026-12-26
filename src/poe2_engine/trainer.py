@@ -632,6 +632,19 @@ class MAPElitesArchive:
             self.skill_stale_pulls[sk] = self.skill_stale_pulls.get(sk, 0) + 1
             return False, False
 
+        # #8 Adversarial Stress Gate: reject lucky-seed glass cannons that failed high-precision
+        # adversarial stress verification before storing in the HC (or top-tier SC) archive.
+        adv_stress = (
+            entry.trial_account.get("adversarial_stress")
+            if isinstance(getattr(entry, "trial_account", None), dict)
+            else None
+        )
+        if isinstance(adv_stress, dict) and adv_stress.get("passed") is False:
+            self.arm_stale_pulls[k] = self.arm_stale_pulls.get(k, 0) + 1
+            sk = entry.main_skill
+            self.skill_stale_pulls[sk] = self.skill_stale_pulls.get(sk, 0) + 1
+            return False, False
+
         def improves(incumbent: ArchiveEntry | None, threshold: float = 0.0) -> bool:
             if incumbent is None or incumbent.verified is not True:
                 return True
@@ -2133,9 +2146,11 @@ def _tune_loadout(worker: PoBWorker, game_data: GameData, task: dict[str, Any]) 
         worker, game_data, EconomySnapshot.from_dict(task["economy"]), task["parent"], seed=PROMOTION_SEED,
         boss_runs=trials["boss"], map_runs=trials["map"], seconds=TUNE_SECONDS, depth=int(task["tune"]["depth"]),
         max_divines=task.get("max_divines_override"),
+        backend=task.get("search_backend"),
+        archive_best_fitness=task.get("archive_best_fitness"),
     )
     entry = ArchiveEntry.from_dict(raw)
-    entry.trial_account = dict(entry.trial_account, kind="tuning", finals=True)
+    entry.trial_account = dict(entry.trial_account or {}, kind="tuning", finals=True)
     entry.inputs = task.get("run_identity")
     return {"entry": entry.to_dict(), "sim": info.pop("sim"), "trials": entry.trial_account, "tuning": info, "blueprint_id": "",
             "verification": None, "label": f"[tune] {entry.class_name}/{entry.ascendancy_name} — {entry.main_skill}"}
@@ -3264,6 +3279,11 @@ def _run_loadout(
         all_profiles = ("es_hybrid", "evasion_es", "life_evasion", "life_armour")
         hc_profiles = ("es_hybrid", "evasion_es", "life_armour", "life_armour", "life_evasion")
     profile_bag = hc_profiles if playstyle == "hardcore" else all_profiles
+    warm_start = (
+        task.get("warm_start_elite")
+        if (parent_dict is None and blueprint is None and isinstance(task.get("warm_start_elite"), dict))
+        else None
+    )
     def_override: str | None = None
     if parent_dict and parent_dict.get("budget_tier") == budget_name:
         saved_dp = str(parent_dict.get("defense_profile") or "")
@@ -3274,6 +3294,8 @@ def _run_loadout(
             def_override = rng.choice(alts)
         else:
             def_override = saved_dp
+    elif warm_start and str(warm_start.get("defense_profile") or "") in all_profiles and rng.random() < 0.65:
+        def_override = str(warm_start["defense_profile"])
     elif is_lich:
         def_override = rng.choice(("ci_es", "es_hybrid", "es_hybrid", "ci_evasion_es", "evasion_es") if can_ci else ("es_hybrid", "es_hybrid", "es_hybrid", "evasion_es"))
     elif is_witchhunter:
@@ -3782,6 +3804,15 @@ def _run_loadout(
         if (parent_dict and parent_dict.get("budget_tier") == budget_name)
         else None
     )
+    if (
+        seed_nodes is None
+        and warm_start is not None
+        and warm_start.get("main_nodes")
+        and _class_start_distance(game_data, cls.name, str(warm_start.get("class_name") or "")) == 0
+    ):
+        warm_connected = _connected_warm_start_nodes(game_data, cls.start_node_id, warm_start["main_nodes"], max_passives)
+        if len(warm_connected) >= 8:
+            seed_nodes = warm_connected
 
     # Connected Tree Crossover: splice best branches from parent elite + strong same-class donor elite!
     if enable_crossover and blueprint is None and seed_nodes and donor_nodes and rng.random() < 0.40:
@@ -4042,10 +4073,24 @@ def _run_loadout(
                 reserve_mana=reserve_mana, payoff_ctx=payoff_ctx,
             )
     else:
+        warm_pref_sups: set[str] | None = None
+        if warm_start and warm_start.get("supports"):
+            compat_warm = {
+                str(n)
+                for n in warm_start["supports"]
+                if str(n) in game_data.gems_by_name
+                and (allow_lin or not game_data.gems_by_name[str(n)].is_lineage)
+                and (not is_minion_main or str(n).lower() != "minion instability")
+                and game_data.can_support_gem(gem, game_data.gems_by_name[str(n)])
+            }
+            if compat_warm:
+                warm_pref_sups = compat_warm
         supports, _ = optimize_support_gems(
             worker, game_data, cls, asc, tier.character_level, gem, spirit_gems, gear,
             sup_seed_nodes, {}, tier, max_supports=tier.support_slots, candidate_limit=32,
-            config=earned_cfg, utility_groups=utility_groups, one_button=one_button,
+            config=earned_cfg, utility_groups=utility_groups,
+            preferred_supports=warm_pref_sups, continuity_bonus=0.04 if warm_pref_sups else 0.08,
+            one_button=one_button,
             screen_log=support_screens, support_allowance=support_allowance(), economy=economy,
             reserve_mana=reserve_mana, payoff_ctx=payoff_ctx,
         )
@@ -6287,6 +6332,69 @@ def _run_loadout(
     from .rare_affix_optimizer import RARE_ROLLS
     final_spec["rareRolls"] = RARE_ROLLS
     preserve_verified_loadout(entry, final_spec)
+
+    # Optional Arch-5 post-Stage-1 native coupled beam refinement (`--backend rust-native` / `gpu-megabatch`)
+    sim_dict_out = sim_rep.to_dict()
+    task_backend = str(task.get("search_backend") or "auto").strip().lower()
+    if (
+        task_backend in ("rust-native", "gpu-megabatch")
+        and not is_stage1_screen
+        and entry.verified is True
+        and saved_priced_spec(entry) is not None
+        and not task.get("experimental_search")
+    ):
+        try:
+            from .tune_search import refine_with_native_beam, resolve_search_backend
+
+            eff_nb, _, _ = resolve_search_backend(task_backend)
+            if eff_nb in ("rust-native", "gpu-megabatch"):
+                arch_bar = _archive_bar_for_entry(entry, task)
+                native_out, native_info = refine_with_native_beam(
+                    worker,
+                    game_data,
+                    economy,
+                    entry.to_dict(),
+                    backend=eff_nb,
+                    seed=int(trials["seed"]),
+                    boss_runs=int(prom_b),
+                    map_runs=int(prom_m),
+                    archive_best_fitness=arch_bar,
+                    max_divines=max_divines_override,
+                )
+                if native_info.get("improved") and native_out.get("verified") is True:
+                    entry = ArchiveEntry.from_dict(native_out)
+                    entry.inputs = task.get("run_identity")
+                    if isinstance(native_info.get("sim"), dict):
+                        sim_dict_out = native_info["sim"]
+                if isinstance(entry.trial_account, dict):
+                    entry.trial_account["native_beam"] = {
+                        k: v for k, v in native_info.items() if k not in ("sim", "rounds")
+                    }
+        except Exception:
+            pass
+
+    # #8 HC / Top-Tier SC Finalist Adversarial Stress Gate (strictly on archive-beating winners; 0 ms inner loop)
+    if (
+        entry.verified is True
+        and not is_stage1_screen
+        and not task.get("experimental_search")
+        and _should_gate_episode_adversarial_stress(entry, task)
+        and not (
+            isinstance(entry.trial_account, dict)
+            and isinstance(entry.trial_account.get("adversarial_stress"), dict)
+            and entry.trial_account["adversarial_stress"].get("ran")
+        )
+    ):
+        from .tune_search import run_finalist_adversarial_stress_gate
+
+        adv_stress = run_finalist_adversarial_stress_gate(encounter, playstyle=entry.playstyle)
+        if adv_stress.get("ran"):
+            if isinstance(entry.trial_account, dict):
+                entry.trial_account["adversarial_stress"] = adv_stress
+            trials["adversarial_stress"] = adv_stress
+            if not adv_stress.get("passed", True) and entry.playstyle == "hardcore":
+                entry.hc_stress_passed = False
+
     from .discovery_review import observed_loadout
     observed = observed_loadout(
         game_data, final_spec, getattr(ev_fin2, "group_witnesses", ()) or (),
@@ -6310,7 +6418,7 @@ def _run_loadout(
            if support_screens is not None or dependency_log else {}),
         "_displaced_slots": sorted(before_unique_slots - {it.get("slot") for it in gear.items}),
         "entry": entry.to_dict(),
-        "sim": sim_rep.to_dict(),
+        "sim": sim_dict_out,
         "trials": trials,
         # A focused optimizer must replay the winning loadout, not synthesize
         # new gear from its archive summary. Do not retain specs in campaigns.
@@ -6865,6 +6973,282 @@ class TournamentController:
         }
 
 
+WARM_START_USE_PROBABILITY: float = 0.40  # Keeps >= 60% cold-start exploration active (strictly >= 50%).
+WARM_START_MAX_REGION_HOPS: int = 14  # Same start (0 hops) or adjacent sector (12 hops); refuses opposite tree (22-30 hops).
+_CLASS_START_DIST_CACHE: dict[tuple[int, str, str], int | None] = {}
+_SCALING_TAG_SUBSET = frozenset({
+    "fire", "cold", "lightning", "chaos", "physical", "projectile", "area",
+    "melee", "channelling", "duration", "dot", "poison", "bleed", "slam",
+    "strike", "warcry", "curse",
+})
+
+
+def _normalize_weapon_group(raw_wt: str) -> str | None:
+    w = str(raw_wt or "").strip().lower()
+    if not w or w == "none":
+        return None
+    if "crossbow" in w:
+        return "crossbow"
+    if "bow" in w:
+        return "bow"
+    if "quarterstaff" in w or "warstaff" in w:
+        return "quarterstaff"
+    if "mace" in w:
+        return "mace"
+    if "sword" in w:
+        return "sword"
+    if "axe" in w:
+        return "axe"
+    if "spear" in w:
+        return "spear"
+    if "flail" in w:
+        return "flail"
+    if "dagger" in w:
+        return "dagger"
+    if "claw" in w:
+        return "claw"
+    if "unarmed" in w:
+        return "unarmed"
+    if "shield" in w:
+        return "shield"
+    if any(tok in w for tok in ("wand", "staff", "sceptre", "focus")):
+        return "caster"
+    return w
+
+
+def _skill_delivery_profile(gem: GemInfo | None, weapon_family: str = "") -> tuple[str, set[str], set[str]]:
+    """Return `(delivery_family, weapon_groups, scaling_tags)` for warm-start compatibility checks."""
+    if gem is None:
+        wf = _normalize_weapon_group(weapon_family)
+        return ("other", {wf} if wf else set(), set())
+    tags = {str(t).strip().lower() for t in (getattr(gem, "tags", None) or ()) if t}
+    wgroups = {
+        g
+        for g in (_normalize_weapon_group(w) for w in (getattr(gem, "weapon_types", None) or ()))
+        if g is not None
+    }
+    wf_grp = _normalize_weapon_group(weapon_family)
+    if wf_grp is not None:
+        if not wgroups:
+            wgroups.add(wf_grp)
+        elif wf_grp in wgroups:
+            wgroups = {wf_grp}
+        else:
+            wgroups.add(wf_grp)
+    if "minion" in tags:
+        family = "minion"
+    elif "totem" in tags:
+        family = "totem"
+    elif "trap" in tags:
+        family = "trap"
+    elif "attack" in tags:
+        family = "attack"
+    elif "spell" in tags:
+        family = "spell"
+    elif wgroups:
+        family = "attack"
+    else:
+        family = "other"
+    return family, wgroups, (tags & _SCALING_TAG_SUBSET)
+
+
+def _class_start_distance(gd: GameData, cls_name_a: str, cls_name_b: str) -> int | None:
+    """Shortest hop distance between two classes' passive-tree starting nodes (0 = same/twin start, 12 = adjacent)."""
+    a_low = str(cls_name_a or "").strip().lower()
+    b_low = str(cls_name_b or "").strip().lower()
+    if not a_low or not b_low:
+        return None
+    if a_low == b_low:
+        return 0
+    key = (id(gd), min(a_low, b_low), max(a_low, b_low))
+    if key in _CLASS_START_DIST_CACHE:
+        return _CLASS_START_DIST_CACHE[key]
+    classes_by_name = {c.name.strip().lower(): c for c in gd.classes.values()}
+    ca, cb = classes_by_name.get(a_low), classes_by_name.get(b_low)
+    if ca is None or cb is None:
+        dist: int | None = None
+    elif ca.start_node_id == cb.start_node_id:
+        dist = 0
+    elif ca.start_node_id in gd.main_graph and cb.start_node_id in gd.main_graph:
+        import networkx as nx
+
+        try:
+            dist = int(nx.shortest_path_length(gd.main_graph, ca.start_node_id, cb.start_node_id))
+        except Exception:
+            dist = None
+    else:
+        dist = None
+    if len(_CLASS_START_DIST_CACHE) > 256:
+        _CLASS_START_DIST_CACHE.clear()
+    _CLASS_START_DIST_CACHE[key] = dist
+    return dist
+
+
+def _connected_warm_start_nodes(
+    gd: GameData,
+    start_node_id: int,
+    cand_nodes: list[int],
+    max_passives: int,
+) -> list[int]:
+    """Keep only valid main-tree nodes from `cand_nodes` connected to `start_node_id`."""
+    if start_node_id not in gd.main_graph:
+        return []
+    allowed = {int(n) for n in cand_nodes if int(n) in gd.main_graph and int(n) != start_node_id}
+    if not allowed:
+        return []
+    from collections import deque
+
+    visited: set[int] = {start_node_id}
+    ordered: list[int] = []
+    q: deque[int] = deque([start_node_id])
+    while q and len(ordered) < max_passives:
+        cur = q.popleft()
+        for nb in gd.main_graph.neighbors(cur):
+            if nb in allowed and nb not in visited:
+                visited.add(nb)
+                ordered.append(int(nb))
+                if len(ordered) >= max_passives:
+                    break
+                q.append(nb)
+    return ordered
+
+
+def _find_compatible_warm_start_elite(
+    archive: MAPElitesArchive,
+    cls_name: str,
+    asc_name: str,
+    skill_name: str,
+    budget_name: str,
+    gd: GameData,
+    *,
+    playstyle: str | None = None,
+    one_button: bool | None = None,
+) -> ArchiveEntry | None:
+    """Find a high-scoring verified archive elite compatible for cross-archetype warm-start hints.
+
+    Requires:
+      - Verified elite (`verified is True`, zero `verification_violations`) in the same budget tier.
+      - Compatible weapon/spell delivery family (e.g., Bow attack <-> Bow attack, Spell <-> Spell, Minion <-> Minion).
+      - Compatible class/starting region (`<= 14` tree hops: same class, twin start, or adjacent sector).
+      - Compatible ascendancy defense constraints (e.g., refuses `ci_*` for Blood Mage, 0-ES for Lich).
+    """
+    target_gem = gd.find_gem(skill_name)
+    if target_gem is None:
+        return None
+    t_family, t_wgroups, t_scaling = _skill_delivery_profile(target_gem)
+    target_key = f"{asc_name}::{skill_name}"
+    cls_low = str(cls_name or "").strip().lower()
+    asc_low = str(asc_name or "").strip().lower()
+    skill_low = str(skill_name or "").strip().lower()
+    eff_ps = normalize_playstyle(playstyle) if playstyle is not None else None
+
+    pool: dict[str, ArchiveEntry] = {}
+    for e in (getattr(archive, "archetypes", None) or {}).values():
+        pool[e.archetype_key] = e
+    for e in (getattr(archive, "cells", None) or {}).values():
+        pool.setdefault(e.archetype_key, e)
+
+    best_entry: ArchiveEntry | None = None
+    best_score = -1e9
+    for e in pool.values():
+        if e.archetype_key == target_key:
+            continue
+        if getattr(e, "verified", None) is not True or getattr(e, "verification_violations", None):
+            continue
+        if budget_name and e.budget_tier != budget_name:
+            continue
+        if eff_ps is not None:
+            if normalize_playstyle(e.playstyle) != eff_ps:
+                continue
+            if eff_ps == "hardcore" and not bool(getattr(e, "hc_stress_passed", False)):
+                continue
+        if one_button is not None and bool(getattr(e, "one_button", False)) != bool(one_button):
+            continue
+        if float(getattr(e, "fitness", 0.0) or 0.0) <= 0.0:
+            continue
+        if not (e.main_nodes or e.supports or e.defense_profile):
+            continue
+
+        cand_gem = gd.find_gem(e.main_skill)
+        if cand_gem is None:
+            continue
+        c_family, c_wgroups, c_scaling = _skill_delivery_profile(cand_gem, getattr(e, "weapon_family", ""))
+        if t_family != c_family:
+            continue
+        if t_family in ("attack", "totem") and (t_wgroups or c_wgroups):
+            if not (t_wgroups and c_wgroups and (t_wgroups & c_wgroups)):
+                continue
+        elif t_family == "spell":
+            t_non_caster = t_wgroups - {"caster"}
+            c_non_caster = c_wgroups - {"caster"}
+            if (t_non_caster or c_non_caster) and not (t_non_caster & c_non_caster):
+                continue
+
+        start_dist = _class_start_distance(gd, cls_name, e.class_name)
+        if start_dist is None or start_dist > WARM_START_MAX_REGION_HOPS:
+            continue
+
+        cand_dp = str(getattr(e, "defense_profile", "") or "").strip().lower()
+        if asc_low == "blood mage" and cand_dp in ("ci_es", "ci_evasion_es"):
+            continue
+        if asc_low in ("lich", "abyssal lich") and cand_dp in ("life_armour", "life_evasion"):
+            continue
+        if asc_low == "witchhunter" and cand_dp in ("ci_es", "ci_evasion_es", "es_hybrid"):
+            continue
+
+        score = float(e.fitness)
+        if str(e.class_name or "").strip().lower() == cls_low:
+            score += 12.0
+        elif start_dist == 0:
+            score += 8.0
+        if str(e.main_skill or "").strip().lower() == skill_low:
+            score += 15.0
+        score += 2.0 * len(t_scaling & c_scaling)
+        if bool(getattr(e, "hc_stress_passed", False)) and eff_ps == "hardcore":
+            score += 10.0
+
+        if score > best_score:
+            best_score = score
+            best_entry = e
+
+    return best_entry
+
+
+def _archive_bar_for_entry(entry: ArchiveEntry, task: dict[str, Any]) -> float | None:
+    """Safe archive fitness bar for `entry` (minimum of archetype and behavior-cell incumbents when both exist)."""
+    bars: list[float] = []
+    arch_best = task.get("archive_best_fitness")
+    if arch_best is not None:
+        bars.append(float(arch_best))
+    cell_map = task.get("archive_cell_best_by_cell")
+    if isinstance(cell_map, dict) and entry.behavior_cell in cell_map and cell_map[entry.behavior_cell] is not None:
+        bars.append(float(cell_map[entry.behavior_cell]))
+    return min(bars) if bars else None
+
+
+def _should_gate_episode_adversarial_stress(entry: ArchiveEntry, task: dict[str, Any]) -> bool:
+    """True strictly for archive-beating HC winners or top-tier SC finalists (0 ms inner-loop cost)."""
+    if "archive_best_fitness" not in task and not task.get("run_adversarial_stress"):
+        return False
+    arch_best = task.get("archive_best_fitness")
+    cell_map = task.get("archive_cell_best_by_cell")
+    cell_best = cell_map.get(entry.behavior_cell) if isinstance(cell_map, dict) else None
+    incumbent_hc_ok = bool(task.get("archive_incumbent_hc_passed", False))
+    beats_arch = (
+        arch_best is None
+        or float(entry.fitness) > float(arch_best)
+        or (entry.playstyle == "hardcore" and bool(entry.hc_stress_passed) and not incumbent_hc_ok)
+    )
+    beats_cell = (cell_best is None) or (float(entry.fitness) > float(cell_best))
+    if not (beats_arch or beats_cell):
+        return False
+    if entry.playstyle == "hardcore":
+        return True
+    from .tune_search import SC_TOP_TIER_FINALIST_FITNESS
+
+    return bool(is_finals_task(task) and float(entry.fitness) >= SC_TOP_TIER_FINALIST_FITNESS)
+
+
 def _prioritize_blueprints(pool, pulls):
     """Fill the first trial for each archetype before scheduling second trials."""
     scheduled = dict(pulls)
@@ -6921,6 +7305,7 @@ def train_on_simulator(
     hints: dict[str, dict[str, float]] | None = None,
     known_parents: dict[str, dict[str, Any]] | None = None,
     played_pairs: list[str] | None = None,
+    backend: str | None = None,
 ) -> TrainingSummary:
     """Train the MAP-Elites build archive using Parallel Batched UCB1 + Headless PoB2 + Boss/Map Simulator.
 
@@ -6940,7 +7325,7 @@ def train_on_simulator(
             one_button, playstyle, char_level_override, cache_dir, archive_path, experience_path, out_dir,
             progress_cb, episode_cb, cancel_event, tournament, use_discovered_combos, mechanism_seed_ratio,
             search_policy, rng_seed, discovery_only, candidate_cb, experimental_search, None, stream_path,
-            qualify_finalists, hints, known_parents, played_pairs)
+            qualify_finalists, hints, known_parents, played_pairs, backend)
     from .run_context import check_private
     cache_dir = run.cache_dir if Path(cache_dir) == CACHE_DIR else Path(cache_dir)
     experience_path = run.experience_path if Path(experience_path) == EXPERIENCE_PATH else Path(experience_path)
@@ -6962,7 +7347,7 @@ def train_on_simulator(
             one_button, playstyle, char_level_override, cache_dir, archive_path, experience_path, out_dir,
             progress_cb, episode_cb, cancel_event, tournament, use_discovered_combos, mechanism_seed_ratio,
             search_policy, rng_seed, discovery_only, candidate_cb, experimental_search, run, stream_path,
-            qualify_finalists, hints, known_parents, played_pairs)
+            qualify_finalists, hints, known_parents, played_pairs, backend)
 
 
 def _stream_fields(task: dict[str, Any], res: dict[str, Any] | None, entry: "ArchiveEntry | None",
@@ -7060,9 +7445,13 @@ def _train_on_simulator(
     hints: dict[str, dict[str, float]] | None = None,
     known_parents: dict[str, dict[str, Any]] | None = None,
     played_pairs: list[str] | None = None,
+    backend: str | None = None,
 ) -> TrainingSummary:
     from .discovery_scheduler import DiscoveryScheduler, POLICIES
     from .discovery_log import RunLog
+    from .tune_search import resolve_search_backend
+
+    eff_backend, req_backend, _backend_fallback = resolve_search_backend(backend)
     if search_policy not in POLICIES:
         raise ValueError(f"Unknown search policy {search_policy}")
     if discovery_only and reset_archive:
@@ -7402,6 +7791,29 @@ def _train_on_simulator(
     ) -> dict[str, Any]:
         cls, asc, gem = arch_map[arm_key]
         parent = archive.archetypes.get(arm_key)
+        warm_start_entry = None
+        if (
+            parent is None
+            and blueprint_dict is None
+            and archive.archetypes
+            and random.Random(f"warm:{rng_seed}:{ep_num}:{arm_key}").random() < WARM_START_USE_PROBABILITY
+        ):
+            warm_start_entry = _find_compatible_warm_start_elite(
+                archive,
+                cls.name,
+                asc.name,
+                gem.name,
+                budget_name,
+                game_data,
+                playstyle=ps,
+                one_button=one_button,
+            )
+        verified_parent = parent if (parent is not None and parent.verified is True) else None
+        cell_best_map = {
+            cell: float(e.fitness)
+            for cell, e in archive.cells.items()
+            if e.verified is True
+        }
         return {
             "ep_idx": ep_num,
             "experimental_search": experimental_search,
@@ -7428,9 +7840,15 @@ def _train_on_simulator(
             "economy": econ_dict,
             "cache_dir": str(cache_dir),
             "parent": parent.to_dict() if parent is not None else None,
+            "warm_start_elite": warm_start_entry.to_dict() if warm_start_entry is not None else None,
             "crossover_donor_nodes": _pick_crossover_donor(cls.id, arm_key),
             "blueprint": blueprint_dict,
             "qualify_finalists": bool(qualify_finalists),
+            "search_backend": eff_backend,
+            "requested_search_backend": req_backend,
+            "archive_best_fitness": float(verified_parent.fitness) if verified_parent is not None else None,
+            "archive_cell_best_by_cell": cell_best_map,
+            "archive_incumbent_hc_passed": bool(verified_parent.hc_stress_passed) if verified_parent is not None else False,
             **({"inputs": worker_inputs, "run_identity": run_identity} if run is not None else {}),
         }
 
@@ -7479,8 +7897,8 @@ def _train_on_simulator(
             return None
         task = _make_task(seq, key)
         # The lane's own build of this pair is missing or a failure, so it is no starting point.
-        task.update(parent=None, search_lane="first_look", package_search=False, early_partner_search=False,
-                    discovery_base_source=False)
+        task.update(parent=None, warm_start_elite=None, search_lane="first_look", package_search=False,
+                    early_partner_search=False, discovery_base_source=False)
         if scheduler:
             scheduler.adopt(seq, key)
         return task
@@ -8816,6 +9234,7 @@ def run_unified_fork_campaign(
     certify_top_n: int = 60,
     hc_cert_stage: str = "hc_finalist",
     progress_cb: Any = None,
+    backend: str | None = None,
 ) -> dict[str, Any]:
     """Single unified Gate A -> Multi-Fork discovery campaign (Endgame SC + HC + Maxed SSF).
 
@@ -8830,6 +9249,9 @@ def run_unified_fork_campaign(
     3. Independent Held-Out Finalist Certification:
        - Certifies top finalists in SC and HC archives via `certification.py` (with content-addressed cache).
     """
+    from .tune_search import resolve_search_backend
+
+    eff_backend, req_backend, backend_fallback = resolve_search_backend(backend)
     t0 = time.perf_counter()
     ep_total = max(12, int(total_episodes))
     ep_gate_a_sc = max(4, int(round(ep_total * 0.45)))
@@ -8854,6 +9276,7 @@ def run_unified_fork_campaign(
         skill_filter=skill_filter,
         all_skills=all_skills,
         progress_cb=progress_cb,
+        backend=eff_backend,
     )
 
     # Phase 1B: Gate A Dedicated HC-First Discovery (surfaces CI/ES, Block, Forged in Flame natively)
@@ -8873,6 +9296,7 @@ def run_unified_fork_campaign(
         skill_filter=skill_filter,
         all_skills=all_skills,
         progress_cb=progress_cb,
+        backend=eff_backend,
     )
 
     # Phase 2: Route Gate A winners into specialized Fork C (Hardcore) & Fork D (Maxed SSF 0-Unique)
@@ -8930,6 +9354,7 @@ def run_unified_fork_campaign(
         skill_filter=skill_filter,
         all_skills=all_skills,
         progress_cb=progress_cb,
+        backend=eff_backend,
     )
 
     # Fork D: Dedicated Maxed SSF (0-Unique, Lv 95, T15 + Pinnacle) optimization on strong 0-unique / base-scaling builds
@@ -8951,11 +9376,14 @@ def run_unified_fork_campaign(
         skill_filter=skill_filter,
         all_skills=all_skills,
         progress_cb=progress_cb,
+        backend=eff_backend,
     )
 
-    return {
+    out_summary: dict[str, Any] = {
         "elapsed_seconds": round(time.perf_counter() - t0, 1),
         "episodes_total": ep_total,
+        "backend": eff_backend,
+        "requested_backend": req_backend,
         "gate_a_sc_archetypes": sc_sum.archetypes_explored,
         "gate_a_hc_archetypes": hc_disc_sum.archetypes_explored,
         "fork_hc_archetypes": hc_fork_sum.archetypes_explored,
@@ -8963,3 +9391,6 @@ def run_unified_fork_campaign(
         "hc_candidates_routed": len(hc_fork_skills),
         "ssf_candidates_routed": len(ssf_fork_skills),
     }
+    if backend_fallback is not None:
+        out_summary["backend_fallback"] = backend_fallback
+    return out_summary

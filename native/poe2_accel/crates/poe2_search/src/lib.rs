@@ -41,7 +41,7 @@ pub use coupled_beam::{
 pub use link_beam::{search_support_links, LinkBeamResult, LinkSelection};
 pub use tree_search::{solve_tree_nonlinear, TreeSearchResult, TreeSwapCandidate};
 pub use types::{
-    CandidateEdit, EditKind, EvalStats, Playstyle, SearchConfig, SearchReport, SearchState,
+    CandidateEdit, Edit, EditKind, EvalStats, Playstyle, SearchConfig, SearchReport, SearchState,
     SimMetrics,
 };
 pub use unique_pairs::{sweep_unique_pairs, UniqueCombo, UniquePairResult};

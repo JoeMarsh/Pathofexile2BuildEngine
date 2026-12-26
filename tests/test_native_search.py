@@ -19,6 +19,121 @@ def test_native_search_api_available():
     assert isinstance(native_search.is_available(), bool)
 
 
+def test_map_slot_source_ids_and_negate_raw_mods_eliminate_double_counting():
+    snap = {
+        "sourceNames": [
+            "Base",
+            "Item:1:Engine Weapon, Honed Dagger",
+            "Item:2:Body Armour",
+            "Item:3:Engine Chest, Vile Robe",
+            "Item:4:Engine Ring I, Prismatic Ring",
+            "Item:5:Engine Jewel, Emerald",
+            "Tree:12345",
+        ],
+    }
+    spec = {
+        "items": [
+            {"slot": "Weapon 1", "raw": "Rarity: RARE\nEngine Weapon\nHoned Dagger\nImplicits: 0"},
+            {"slot": "Weapon 1 Swap", "raw": "Rarity: RARE\nEngine Weapon\nHoned Dagger\nImplicits: 0"},
+            {"slot": "Body Armour", "raw": "Rarity: RARE\nEngine Chest\nVile Robe\nImplicits: 0"},
+            {"slot": "Ring 1", "raw": "Rarity: RARE\nEngine Ring I\nPrismatic Ring\nImplicits: 0"},
+        ],
+        "jewelTemplate": "Rarity: RARE\nEngine Jewel\nEmerald\nImplicits: 0",
+    }
+    mapped = native_search._map_slot_source_ids(snap, spec)
+    assert mapped["Weapon 1"] == [1]
+    assert mapped["Body Armour"] == [2, 3]
+    assert mapped["Ring 1"] == [4]
+    assert mapped["Unique Jewel"] == [5]
+
+    neg_mods, unsup = native_search._negate_raw_mods([
+        {"s": 10, "t": 0, "v": 100.0, "f": 0, "k": 0},  # BASE -> -100
+        {"s": 11, "t": 1, "v": 25.0, "f": 0, "k": 0},   # INC  -> -25
+        {"s": 12, "t": 2, "v": 25.0, "f": 0, "k": 0},   # MORE +25% -> -20% (1/1.25 - 1)
+    ])
+    assert not unsup
+    assert neg_mods[0]["v"] == pytest.approx(-100.0)
+    assert neg_mods[1]["v"] == pytest.approx(-25.0)
+    assert neg_mods[2]["v"] == pytest.approx(-20.0)
+
+    bad_neg, bad_unsup = native_search._negate_raw_mods([{"s": 1, "t": 4, "v": True}])
+    assert bad_unsup is True and bad_neg == []
+
+
+def test_static_node_cache_remaps_stat_ids_across_snapshots():
+    class _FakeWorker:
+        tree_version = "1_0"
+
+        def __init__(self) -> None:
+            self.calls: list[tuple[object, object]] = []
+
+        def export_moddb_snapshot(self, include_nodes=None, include_candidate_mod_lines=None):
+            self.calls.append((include_nodes, include_candidate_mod_lines))
+            if len(self.calls) == 1:
+                return {
+                    "ok": True,
+                    "statNames": ["Life", "Damage", "CritChance"],
+                    "sourceNames": ["Base"],
+                    "playerMods": [],
+                    "skillMods": [],
+                    "enemyMods": [],
+                    "skillMeta": {},
+                    "baseline": {},
+                    "candidateNodes": {
+                        "101": {
+                            "id": 101,
+                            "name": "Test Notable",
+                            "type": "Notable",
+                            "isNotable": True,
+                            "mods": [{"s": 2, "t": 1, "v": 30.0, "f": 0, "k": 0}],  # CritChance at idx 2
+                        }
+                    },
+                    "candidateMods": [
+                        {
+                            "line": "+50 to maximum Life",
+                            "unsupported": False,
+                            "mods": [{"s": 0, "t": 0, "v": 50.0, "f": 0, "k": 0}],
+                        }
+                    ],
+                }
+            # Second build has DIFFERENT statNames order AND lacks "CritChance" initially!
+            return {
+                "ok": True,
+                "statNames": ["Damage", "Life"],
+                "sourceNames": ["Base"],
+                "playerMods": [],
+                "skillMods": [],
+                "enemyMods": [],
+                "skillMeta": {},
+                "baseline": {},
+            }
+
+    fw = _FakeWorker()
+    native_search.clear_static_node_cache(fw)
+    try:
+        # Cold call fetches node 101 and line "+50 to maximum Life".
+        s1, _rs1, hit1 = native_search._export_snapshot_with_cache(
+            fw, [101], ["+50 to maximum Life"], use_static_node_cache=True,
+        )
+        assert hit1 is False
+        assert fw.calls[0] == ([101], ["+50 to maximum Life"])
+        assert "101" in s1["candidateNodes"]
+
+        # Warm call passes include_nodes=None and include_candidate_mod_lines=None, and remaps stat IDs!
+        s2, _rs2, hit2 = native_search._export_snapshot_with_cache(
+            fw, [101], ["+50 to maximum Life"], use_static_node_cache=True,
+        )
+        assert hit2 is True
+        assert fw.calls[1] == (None, None)
+        # "Life" moved from 0 -> 1, and "CritChance" was appended at index 2!
+        assert s2["statNames"][1] == "Life"
+        assert s2["statNames"][2] == "CritChance"
+        assert s2["candidateNodes"]["101"]["mods"][0]["s"] == 2
+        assert s2["candidateMods"][0]["mods"][0]["s"] == 1
+    finally:
+        native_search.clear_static_node_cache(fw)
+
+
 def test_apply_finalist_respects_support_family_cap_and_unique_budget():
     from types import SimpleNamespace
 
@@ -167,6 +282,117 @@ def test_rust_native_coupled_beam_and_xml_certification():
         assert res_skip.baseline_reprice_ms == 0.0
         assert res_skip.finalist_certify_ms >= 0.0
         assert sum(1 for f in res_skip.finalists if f.verified) <= 1
+    finally:
+        w.close()
+
+
+@pytest.mark.skipif(
+    not (native_search.is_available() and ENTRIES_PATH.is_file() and os.environ.get("POE2_POB_ROOT")),
+    reason="Requires compiled poe2_accel.dll with poe2_search, live PoB2 Preview, and v335 control entries",
+)
+def test_static_node_cache_speedup_and_archive_threshold_gate():
+    rows = [json.loads(line) for line in ENTRIES_PATH.read_text(encoding="utf-8").splitlines() if line.strip()]
+    gd = load_game_data()
+    w = PoBWorker()
+    native_search.clear_static_node_cache(w)
+    try:
+        # 1. Cold call with impossible archive threshold -> caches static nodes AND skips certification!
+        res_cold = native_search.run_native_search_and_certify(
+            w, gd, rows[31],
+            backend="rust-native",
+            beam_width=8,
+            rounds=2,
+            max_unique_pairs=16,
+            use_static_node_cache=True,
+            min_screen_fitness=1e9,
+            seed=50000,
+        )
+        assert res_cold.certified_skipped is True
+        assert res_cold.certify_ms == 0.0
+        assert res_cold.baseline_reprice_ms == 0.0
+        assert res_cold.finalist_certify_ms == 0.0
+        assert res_cold.static_node_cache_hit is False
+        assert not any(f.verified for f in res_cold.finalists)
+
+        # 2. Warm 2nd call hits static passive-tree cache and cuts snapshot_ms dramatically!
+        res_warm = native_search.run_native_search_and_certify(
+            w, gd, rows[31],
+            backend="rust-native",
+            beam_width=8,
+            rounds=2,
+            max_unique_pairs=16,
+            use_static_node_cache=True,
+            min_screen_fitness=1e9,
+            seed=50000,
+        )
+        assert res_warm.certified_skipped is True
+        assert res_warm.certify_ms == 0.0
+        assert res_warm.static_node_cache_hit is True
+        assert res_warm.snapshot_ms < res_cold.snapshot_ms
+        assert res_warm.snapshot_ms < 45.0
+    finally:
+        native_search.clear_static_node_cache(w)
+        w.close()
+
+
+@pytest.mark.skipif(
+    not (native_search.is_available() and ENTRIES_PATH.is_file() and os.environ.get("POE2_POB_ROOT")),
+    reason="Requires compiled poe2_accel.dll with poe2_search, live PoB2 Preview, and v335 control entries",
+)
+def test_advise_next_upgrades_entry_and_xml_roundtrip():
+    rows = [json.loads(line) for line in ENTRIES_PATH.read_text(encoding="utf-8").splitlines() if line.strip()]
+    gd = load_game_data()
+    w = PoBWorker()
+    try:
+        # 1. Advise directly from an archive entry (idx=31 Oil Barrage).
+        adv = native_search.advise_next_upgrades(
+            w, gd, rows[31],
+            backend="rust-native",
+            playstyle="softcore",
+            top_n=5,
+            verify_top_k=3,
+            seed=50000,
+        )
+        assert adv["ok"] is True
+        assert adv["baseline"]["dps"] > 0.0
+        assert adv["baseline"]["ehp"] > 0.0
+        assert adv["upgrades"], "Expected at least one ranked upgrade recommendation"
+        top = adv["upgrades"][0]
+        assert top["verified"] is True
+        assert top["dps_gain_pct"] > 5.0
+        assert top["value_per_divine"] > 0.0
+        assert (top["xml_dps_drift_pct"] or 0.0) < 1e-4
+        assert (top["xml_ehp_drift_pct"] or 0.0) < 1e-4
+
+        # 2. Advise directly from exported PoB2 XML text (warm static cache!).
+        from poe2_engine import economy, trainer
+        from poe2_engine.archive_reprice import restore_priced_build
+
+        eco = economy.load_economy_snapshot(allow_network=False)
+        ed = rows[31].get("entry", rows[31])
+        b = restore_priced_build(w, gd, eco, trainer.ArchiveEntry.from_dict(ed))
+        ev_base = w.evaluate_spec(dict(b.spec, includeExports=True, includeGroupWitness=False))
+        assert ev_base.ok and ev_base.pob_xml
+
+        # Also verify expanded affix + rune pool covers weapon/armour runes & defensive suffixes.
+        aff_cands = native_search._collect_affix_candidates(gd, b.spec, "endgame", ev_base=ev_base)
+        items_by_slot = {it["slot"]: it["raw"] for it in b.spec["items"]}
+        rune_swaps = [c for c in aff_cands if native_search._is_rune_swap(items_by_slot.get(c[1], ""), c[4])]
+        assert rune_swaps, "Expected legal weapon/armour rune swap candidates"
+
+        adv_xml = native_search.advise_next_upgrades(
+            w, gd, ev_base.pob_xml,
+            backend="rust-native",
+            playstyle="softcore",
+            top_n=5,
+            verify_top_k=2,
+            seed=50000,
+        )
+        assert adv_xml["ok"] is True
+        assert adv_xml["static_node_cache_hit"] is True
+        assert adv_xml["timing_ms"]["search_ms"] < 500.0
+        assert adv_xml["baseline"]["dps"] > 0.0
+        assert isinstance(adv_xml["upgrades"], list)
     finally:
         w.close()
 

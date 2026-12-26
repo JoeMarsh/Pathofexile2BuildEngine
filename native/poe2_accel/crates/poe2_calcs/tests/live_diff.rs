@@ -14,9 +14,6 @@ use poe2_calcs::{
 };
 use poe2_moddb::{ActorKind, ConversionMatrix, EvalContext, Mod, ModDB, ModTag, ModType, STAT_UNSET};
 
-const FIXTURE_DIR: &str =
-    r"C:\Users\trypo\.gemini\antigravity\brain\fdd048d0-5c1d-4cde-aa21-e40b1c5a80eb\scratch\stage3_v2_tsv";
-
 struct Fixture {
     label: String,
     is_minion: bool,
@@ -691,9 +688,16 @@ fn print_summary(title: &str, fields: &[&str], field_errs: &HashMap<&str, Vec<f6
 
 #[test]
 fn live_diff_against_25_pob2_preview_builds() {
-    let dir = Path::new(FIXTURE_DIR);
+    let fixture_dir = match std::env::var("POE2_STAGE3_FIXTURE_DIR") {
+        Ok(val) if !val.trim().is_empty() => val,
+        _ => {
+            eprintln!("POE2_STAGE3_FIXTURE_DIR not set — skipping live diff test");
+            return;
+        }
+    };
+    let dir = Path::new(&fixture_dir);
     if !dir.exists() {
-        eprintln!("Fixture dir missing: {FIXTURE_DIR} — skipping");
+        eprintln!("Fixture dir missing: {fixture_dir} — skipping");
         return;
     }
 

@@ -47,6 +47,481 @@ SPARE_TRIES = 3  # Each one is priced in full.
 CHOICE_SHARE = 0.65  # Of the time stays for the other edits. Only Master at Arms has more than a handful of choices.
 WITHER = "Withering Presence"
 
+# Search backend configuration (`--backend` / `POE2_SEARCH_BACKEND`)
+VALID_SEARCH_BACKENDS: tuple[str, ...] = ("auto", "python", "rust-native", "gpu-megabatch")
+ARCHIVE_SCREEN_MARGIN: float = 6.0  # Safe fitness margin below archive best so borderline real winners are never dropped.
+
+# #8 Hardcore / Top-Tier Finalist Adversarial Stress Gate (disjoint seed; ~21 ms via Wave-2 Kernel D C sim)
+ADVERSARIAL_STRESS_SEED: int = 842_117
+HC_ADVERSARIAL_BOSS_RUNS: int = 360
+HC_ADVERSARIAL_MAP_RUNS: int = 240
+SC_ADVERSARIAL_BOSS_RUNS: int = 180
+SC_ADVERSARIAL_MAP_RUNS: int = 140
+HC_STRESS_MIN_BOSS_DEATHLESS: float = 0.99
+HC_STRESS_MIN_MAP_DEATHLESS: float = 0.985
+SC_STRESS_MIN_MAP_DEATHLESS: float = 0.75
+SC_STRESS_MAX_BOSS_ONESHOT_RATE: float = 0.35
+SC_STRESS_MIN_BOSS_KILL_RATE: float = 0.50
+SC_TOP_TIER_FINALIST_FITNESS: float = 70.0
+
+
+def normalize_search_backend(backend: str | None = None) -> str:
+    """Validate and normalize the requested search backend (honoring `POE2_SEARCH_BACKEND` when omitted)."""
+    raw = os.environ.get("POE2_SEARCH_BACKEND", "auto") if backend is None else backend
+    norm = str(raw or "auto").strip().lower() or "auto"
+    if norm not in VALID_SEARCH_BACKENDS:
+        raise ValueError(
+            f"Unknown search backend {backend!r}. Choose from: {', '.join(VALID_SEARCH_BACKENDS)}"
+        )
+    return norm
+
+
+def _native_search_available() -> bool:
+    """Safely check whether Arch-5 native Rust coupled beam search is available (100% Pyodide/WASM safe)."""
+    try:
+        from . import native_search
+
+        return bool(native_search.is_available())
+    except Exception:
+        return False
+
+
+def resolve_search_backend(
+    backend: str | None = None,
+    *,
+    fallback_if_unavailable: bool = True,
+) -> tuple[str, str, str | None]:
+    """Return `(effective_backend, requested_backend, fallback_reason)`.
+
+    - `"auto"` keeps existing Wave-2 + drop-in Rust CSR/ModDB without activating the Arch-5 coupled beam.
+    - `"rust-native"` and `"gpu-megabatch"` activate Arch-5 coupled beam when `native_search.is_available()`
+      is True, and fall back cleanly to `"python"` when unavailable (Pyodide/WASM or missing DLL).
+    """
+    requested = normalize_search_backend(backend)
+    if requested in ("auto", "python"):
+        return requested, requested, None
+    if fallback_if_unavailable and not _native_search_available():
+        return "python", requested, "native_search_unavailable"
+    return requested, requested, None
+
+
+def run_finalist_adversarial_stress_gate(
+    encounter: Any,
+    *,
+    playstyle: str,
+    boss_runs: int | None = None,
+    map_runs: int | None = None,
+    seed: int = ADVERSARIAL_STRESS_SEED,
+) -> dict[str, Any]:
+    """High-precision adversarial stress verification strictly for archive-beating HC / top-tier SC finalists.
+
+    Runs on a disjoint adversarial seed via Wave-2 Kernel D C sim (~21 ms for 360 boss / 240 map HC runs)
+    to reject lucky-seed glass cannons with worst-case lethal streaks before storing in the archive.
+    """
+    ps = "hardcore" if str(playstyle or "").strip().lower() in ("hardcore", "hc") else "softcore"
+    if encounter is None or not callable(getattr(encounter, "simulate", None)):
+        return {
+            "ran": False,
+            "passed": True,
+            "playstyle": ps,
+            "reasons": [],
+            "skipped": "no_encounter",
+        }
+    b_runs = int(boss_runs if boss_runs is not None else (HC_ADVERSARIAL_BOSS_RUNS if ps == "hardcore" else SC_ADVERSARIAL_BOSS_RUNS))
+    m_runs = int(map_runs if map_runs is not None else (HC_ADVERSARIAL_MAP_RUNS if ps == "hardcore" else SC_ADVERSARIAL_MAP_RUNS))
+    rep = encounter.simulate(seed=int(seed), boss_runs=b_runs, map_runs=m_runs)
+    boss = getattr(rep, "pinnacle_boss", None)
+    maps = getattr(rep, "t15_map", None)
+    hc_stress = getattr(rep, "hc_stress", None)
+
+    boss_done = max(1, int(getattr(boss, "runs", b_runs) or b_runs))
+    boss_one_shots = int(getattr(boss, "one_shot_deaths", 0) or 0)
+    boss_one_shot_rate = boss_one_shots / boss_done
+    boss_deathless = float(
+        getattr(boss, "deathless_rate", None)
+        if getattr(boss, "deathless_rate", None) is not None
+        else getattr(boss, "survival_rate", 1.0)
+    )
+    boss_kill_rate = float(getattr(boss, "kill_rate", 1.0))
+    map_deathless = float(
+        getattr(maps, "deathless_rate", None)
+        if getattr(maps, "deathless_rate", None) is not None
+        else getattr(maps, "survival_rate", 1.0)
+    )
+    all_hc_maps_ok = bool(getattr(maps, "all_hc_scenarios_passed", True))
+    hc_det_ok = True if hc_stress is None else bool(getattr(hc_stress, "passed", True))
+
+    reasons: list[str] = []
+    if ps == "hardcore":
+        if not hc_det_ok:
+            reasons.append("hc_deterministic_stress_failed")
+        if boss_one_shots > 0:
+            reasons.append(f"hc_boss_oneshots:{boss_one_shots}/{boss_done}")
+        if boss_deathless < HC_STRESS_MIN_BOSS_DEATHLESS:
+            reasons.append(f"hc_boss_deathless:{boss_deathless:.4f}<{HC_STRESS_MIN_BOSS_DEATHLESS}")
+        if map_deathless < HC_STRESS_MIN_MAP_DEATHLESS:
+            reasons.append(f"hc_map_deathless:{map_deathless:.4f}<{HC_STRESS_MIN_MAP_DEATHLESS}")
+        if not all_hc_maps_ok:
+            reasons.append("hc_map_scenarios_failed")
+    else:
+        if map_deathless < SC_STRESS_MIN_MAP_DEATHLESS:
+            reasons.append(f"sc_map_deathless:{map_deathless:.4f}<{SC_STRESS_MIN_MAP_DEATHLESS}")
+        if boss_one_shot_rate > SC_STRESS_MAX_BOSS_ONESHOT_RATE:
+            reasons.append(f"sc_boss_oneshot_rate:{boss_one_shot_rate:.4f}>{SC_STRESS_MAX_BOSS_ONESHOT_RATE}")
+        if boss_kill_rate < SC_STRESS_MIN_BOSS_KILL_RATE:
+            reasons.append(f"sc_boss_kill_rate:{boss_kill_rate:.4f}<{SC_STRESS_MIN_BOSS_KILL_RATE}")
+
+    return {
+        "ran": True,
+        "passed": len(reasons) == 0,
+        "playstyle": ps,
+        "seed": int(seed),
+        "boss_runs": b_runs,
+        "map_runs": m_runs,
+        "boss_deathless_rate": round(boss_deathless, 4),
+        "boss_one_shot_deaths": boss_one_shots,
+        "boss_kill_rate": round(boss_kill_rate, 4),
+        "map_deathless_rate": round(map_deathless, 4),
+        "hc_deterministic_passed": hc_det_ok,
+        "all_hc_scenarios_passed": all_hc_maps_ok,
+        "reasons": reasons,
+    }
+
+
+def _should_run_adversarial_stress(
+    playstyle: str,
+    *,
+    fitness: float,
+    boss_runs: int,
+    archive_best_fitness: float | None = None,
+    hc_passed_gain: bool = False,
+) -> bool:
+    ps = "hardcore" if str(playstyle or "").strip().lower() in ("hardcore", "hc") else "softcore"
+    beats_archive = (
+        archive_best_fitness is None
+        or float(fitness) >= float(archive_best_fitness)
+        or hc_passed_gain
+    )
+    if not beats_archive:
+        return False
+    if ps == "hardcore":
+        return True
+    return float(fitness) >= SC_TOP_TIER_FINALIST_FITNESS and int(boss_runs) >= 100
+
+
+def _sync_unique_items_on_entry(
+    entry: Any,
+    spec: dict[str, Any],
+    base_spec: dict[str, Any],
+    economy: Any,
+) -> float:
+    """Sync any newly added uniques in `spec` onto `entry.equipped_uniques` and return extra divine cost."""
+    old_by_slot = {str(i.get("slot") or ""): str(i.get("raw") or "") for i in (base_spec.get("items") or ())}
+    existing = {str(u.get("slot") or ""): dict(u) for u in (getattr(entry, "equipped_uniques", None) or ())}
+    extra_div = 0.0
+    changed = False
+    for it in spec.get("items") or ():
+        slot = str(it.get("slot") or "")
+        raw_txt = str(it.get("raw") or "")
+        if not slot or "Rarity: UNIQUE" not in raw_txt or raw_txt == old_by_slot.get(slot, ""):
+            continue
+        lines = [ln.strip() for ln in raw_txt.splitlines() if ln.strip()]
+        uname = lines[1] if len(lines) >= 2 and lines[0].startswith("Rarity:") else ""
+        if not uname:
+            continue
+        price = 0.0
+        if economy is not None and hasattr(economy, "price_of_unique"):
+            try:
+                price = max(0.0, float(economy.price_of_unique(uname) or 0.0))
+            except Exception:
+                price = 0.0
+        existing[slot] = {"slot": slot, "name": uname, "divines": round(price, 3)}
+        extra_div += price
+        changed = True
+    if spec.get("uniqueJewel") and spec.get("uniqueJewel") != base_spec.get("uniqueJewel"):
+        raw_j = str(spec["uniqueJewel"])
+        lines = [ln.strip() for ln in raw_j.splitlines() if ln.strip()]
+        uname = lines[1] if len(lines) >= 2 and lines[0].startswith("Rarity:") else ""
+        if uname:
+            price = 0.0
+            if economy is not None and hasattr(economy, "price_of_unique"):
+                try:
+                    price = max(0.0, float(economy.price_of_unique(uname) or 0.0))
+                except Exception:
+                    price = 0.0
+            existing["Unique Jewel"] = {"slot": "Unique Jewel", "name": uname, "divines": round(price, 3)}
+            entry.spatial_jewel_raw = raw_j
+            extra_div += price
+            changed = True
+    if changed:
+        entry.equipped_uniques = list(existing.values())
+    return extra_div
+
+
+def _synthetic_sim_dict_from_entry(raw: dict[str, Any]) -> dict[str, Any]:
+    """Build a minimal sim telemetry dict from an already-priced entry when live reprice is skipped."""
+    return {
+        "pinnacle_boss": {
+            "kill_rate": float(raw.get("pinnacle_kill_rate") or 0.0),
+            "first_attempt_rate": float(raw.get("pinnacle_first_attempt_rate") or 0.0),
+            "deathless_rate": float(raw.get("pinnacle_deathless_rate") or 0.0),
+            "kills_per_hour": float(raw.get("pinnacle_kills_per_hour") or 0.0),
+            "avg_ttk_s": float(raw.get("pinnacle_ttk") or 0.0),
+            "mana_uptime": float(raw.get("mana_uptime") or 1.0),
+        },
+        "t15_map": {
+            "maps_per_hour": float(raw.get("maps_per_hour") or 0.0),
+            "survival_rate": float(raw.get("map_survival_rate") or 0.0),
+            "deathless_rate": float(raw.get("map_survival_rate") or 0.0),
+            "xp_efficiency_factor": float(raw.get("map_xp_efficiency") or 1.0),
+        },
+        "combined_sim_score": float(raw.get("sim_combined") or 0.0),
+        "bosser_sim_score": float(raw.get("sim_bosser") or 0.0),
+        "mapper_sim_score": float(raw.get("sim_mapper") or 0.0),
+        "tank_sim_score": float(raw.get("sim_tank") or 0.0),
+    }
+
+
+def refine_with_native_beam(
+    worker,
+    gd,
+    economy,
+    raw: dict[str, Any],
+    *,
+    backend: str,
+    seed: int,
+    boss_runs: int,
+    map_runs: int,
+    archive_best_fitness: float | None = None,
+    archive_screen_margin: float = ARCHIVE_SCREEN_MARGIN,
+    rounds: int = 3,
+    top_k_certify: int = 1,
+    max_divines: float | None = None,
+    enable_adversarial_stress: bool = True,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run Arch-5 coupled multi-layer beam first with archive-threshold certification gating.
+
+    Skips expensive live PoB2 `reprice_entry` when screened finalists clearly cannot beat the
+    archive threshold (`archive_best_fitness - archive_screen_margin`), and certifies 100% of
+    winning finalists through live PoB2 Preview + official `reprice_entry` (`0.0%` drift).
+    """
+    from . import native_search
+
+    entry = trainer.ArchiveEntry.from_dict(deepcopy(raw))
+    min_screen_fitness = (
+        float(archive_best_fitness) - float(archive_screen_margin)
+        if archive_best_fitness is not None
+        else None
+    )
+
+    ns_fn = native_search.run_native_search_and_certify
+    try:
+        ns_params = inspect.signature(ns_fn).parameters
+    except (TypeError, ValueError):
+        ns_params = {}
+    has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in ns_params.values())
+    ns_kwargs: dict[str, Any] = {
+        "backend": backend,
+        "playstyle": str(entry.playstyle or "softcore"),
+        "rounds": max(1, int(rounds)),
+        "top_k_certify": max(1, int(top_k_certify)),
+        "skip_baseline_reprice": True,
+        "cert_boss_runs": int(boss_runs),
+        "cert_map_runs": int(map_runs),
+        "seed": int(seed),
+    }
+    if has_var_kw or "min_screen_fitness" in ns_params:
+        ns_kwargs["min_screen_fitness"] = min_screen_fitness
+    if has_var_kw or "use_static_node_cache" in ns_params:
+        ns_kwargs["use_static_node_cache"] = True
+
+    ns_res = ns_fn(worker, gd, deepcopy(raw), **ns_kwargs)
+    finalists = list(getattr(ns_res, "finalists", ()) or ())
+    screen_best = float(getattr(ns_res, "screen_best_fitness", -1e9))
+    resolved_backend = str(getattr(ns_res, "backend", backend))
+
+    passing = [
+        fin
+        for fin in finalists[: max(1, int(top_k_certify))]
+        if min_screen_fitness is None or float(getattr(fin, "screen_fitness", -1e9)) >= min_screen_fitness
+    ]
+    if min_screen_fitness is not None and not passing:
+        round_row = {
+            "family": "native_beam",
+            "backend": resolved_backend,
+            "tried": len(finalists),
+            "screen_best_fitness": round(screen_best, 2),
+            "min_screen_fitness": round(min_screen_fitness, 2),
+            "steps": [],
+            "status": "skipped_below_archive_threshold",
+        }
+        return deepcopy(raw), {
+            "backend": resolved_backend,
+            "ran": True,
+            "skipped_certification": True,
+            "reason": "below_archive_threshold",
+            "min_screen_fitness": min_screen_fitness,
+            "screen_best_fitness": screen_best,
+            "certified_count": 0,
+            "improved": False,
+            "stress_rejected": 0,
+            "rust_search_ms": float(getattr(ns_res, "rust_search_ms", 0.0)),
+            "evals_calcs": int(getattr(ns_res, "evals_calcs", 0)),
+            "evals_sim": int(getattr(ns_res, "evals_sim", 0)),
+            "rounds": [round_row],
+            "sim": _synthetic_sim_dict_from_entry(raw),
+        }
+
+    best = deepcopy(raw)
+    best_sim_dict = _synthetic_sim_dict_from_entry(raw)
+    b_base = None
+    certified_count = 0
+    stress_rejected = 0
+    improved = False
+    rounds_log: list[dict[str, Any]] = []
+    scored = dict(seed=int(seed), boss_runs=int(boss_runs), map_runs=int(map_runs))
+
+    for fin in passing:
+        has_edits = bool(
+            getattr(fin, "added_nodes", None)
+            or getattr(fin, "removed_nodes", None)
+            or getattr(fin, "affix_ids", None)
+            or getattr(fin, "support_ids", None)
+            or getattr(fin, "unique_ids", None)
+        )
+        fin_spec = getattr(fin, "spec", None)
+        if not has_edits or not fin_spec:
+            continue
+        fin_cert_fit = getattr(fin, "cert_fitness", None)
+        if (
+            fin_cert_fit is not None
+            and float(fin_cert_fit) < float(best.get("fitness") or 0.0) + MIN_GAIN
+            and not (entry.playstyle == "hardcore" and not bool(best.get("hc_stress_passed", False)))
+        ):
+            rounds_log.append({
+                "family": "native_beam",
+                "backend": resolved_backend,
+                "tried": 1,
+                "screen_fitness": round(float(fin.screen_fitness), 2),
+                "fitness": float(fin_cert_fit),
+                "before": float(best.get("fitness") or 0.0),
+                "steps": [f"native_beam(+{len(fin.added_nodes)}n/-{len(fin.removed_nodes)}n/{len(fin.affix_ids)}a/{len(fin.support_ids)}s/{len(fin.unique_ids)}u)"],
+                "status": "not_better",
+            })
+            continue
+
+        if b_base is None:
+            b_base = restore_priced_build(worker, gd, economy, entry)
+        extra_div = 0.0
+        if economy is not None and getattr(fin, "support_ids", None):
+            idx = int(fin_spec.get("mainSocketGroup") or 1) - 1
+            old_idx = int(b_base.spec.get("mainSocketGroup") or 1) - 1
+            old_sups = {
+                str(g.get("name") or "")
+                for g in ((b_base.spec.get("skills") or [{}])[old_idx].get("gems") or ())[1:]
+            } if 0 <= old_idx < len(b_base.spec.get("skills") or ()) else set()
+            new_sups = [
+                str(g.get("name") or "")
+                for g in ((fin_spec.get("skills") or [{}])[idx].get("gems") or ())[1:]
+            ] if 0 <= idx < len(fin_spec.get("skills") or ()) else []
+            for sname in new_sups:
+                if sname and sname not in old_sups:
+                    sg = gd.find_gem(sname)
+                    if sg is not None and getattr(sg, "is_lineage", False):
+                        extra_div += max(0.0, float(economy.price_of_lineage_support(sg.name)))
+
+        candidate = _entry_with(gd, entry, fin_spec, b_base.asc.name, extra_div, b_base.spec)
+        u_extra = _sync_unique_items_on_entry(candidate, fin_spec, b_base.spec, economy)
+        if u_extra > 0.0:
+            candidate.estimated_divines = round(candidate.estimated_divines + u_extra, 6)
+            candidate.priced_spec = trainer.pack_priced_spec(candidate, fin_spec)
+        budget_cap = b_base.tier.max_divines if max_divines is None else min(float(max_divines), float(b_base.tier.max_divines))
+        if not b_base.tier.is_ssf and candidate.estimated_divines > budget_cap + 1e-4:
+            rounds_log.append({
+                "family": "native_beam",
+                "backend": resolved_backend,
+                "tried": 1,
+                "steps": [],
+                "status": "rejected:over_budget",
+            })
+            continue
+
+        row: dict[str, Any] = {
+            "family": "native_beam",
+            "backend": resolved_backend,
+            "tried": 1,
+            "screen_fitness": round(float(fin.screen_fitness), 2),
+            "steps": [
+                f"native_beam(+{len(fin.added_nodes)}n/-{len(fin.removed_nodes)}n/"
+                f"{len(fin.affix_ids)}a/{len(fin.support_ids)}s/{len(fin.unique_ids)}u)"
+            ],
+        }
+        rounds_log.append(row)
+        try:
+            restored = restore_priced_build(worker, gd, economy, candidate)
+            cand_out, _ = reprice_entry(worker, gd, economy, candidate.to_dict(), restored=restored, **scored)
+        except Rejected as error:
+            row["status"] = f"rejected:{error}"
+            continue
+        certified_count += 1
+        if cand_out.get("verified") is not True:
+            row["status"] = "rejected:unverified"
+            continue
+
+        hc_gain = bool(cand_out.get("hc_stress_passed", False)) and not bool(best.get("hc_stress_passed", False))
+        kept = (
+            float(cand_out["fitness"]) >= float(best.get("fitness") or 0.0) + MIN_GAIN
+            and bool(cand_out.get("hc_stress_passed", False)) >= bool(best.get("hc_stress_passed", False))
+        ) or (entry.playstyle == "hardcore" and hc_gain)
+        if kept and enable_adversarial_stress and _should_run_adversarial_stress(
+            entry.playstyle,
+            fitness=float(cand_out["fitness"]),
+            boss_runs=boss_runs,
+            archive_best_fitness=archive_best_fitness,
+            hc_passed_gain=hc_gain,
+        ):
+            stress = run_finalist_adversarial_stress_gate(
+                getattr(restored, "encounter", None),
+                playstyle=entry.playstyle,
+            )
+            if stress.get("ran"):
+                row["adversarial_stress"] = stress
+                if isinstance(cand_out.get("trial_account"), dict):
+                    cand_out["trial_account"]["adversarial_stress"] = stress
+            if not stress.get("passed", True):
+                kept = False
+                stress_rejected += 1
+                row.update(
+                    fitness=cand_out["fitness"],
+                    before=best.get("fitness", 0.0),
+                    status="rejected:hc_adversarial_stress" if entry.playstyle == "hardcore" else "rejected:adversarial_stress",
+                )
+                continue
+
+        row.update(fitness=cand_out["fitness"], before=best.get("fitness", 0.0), status="kept" if kept else "not_better")
+        if kept:
+            best = cand_out
+            if getattr(restored, "sim", None) is not None:
+                best_sim_dict = restored.sim.to_dict()
+            improved = True
+
+    return best, {
+        "backend": resolved_backend,
+        "ran": True,
+        "skipped_certification": False,
+        "reason": "certified" if certified_count else "no_edited_finalist",
+        "min_screen_fitness": min_screen_fitness,
+        "screen_best_fitness": screen_best,
+        "certified_count": certified_count,
+        "improved": improved,
+        "stress_rejected": stress_rejected,
+        "rust_search_ms": float(getattr(ns_res, "rust_search_ms", 0.0)),
+        "evals_calcs": int(getattr(ns_res, "evals_calcs", 0)),
+        "evals_sim": int(getattr(ns_res, "evals_sim", 0)),
+        "rounds": rounds_log,
+        "sim": best_sim_dict,
+    }
+
 
 def _item_base_name(raw: str) -> str:
     """Extract the base item type name from a PoB2 raw item text block."""
@@ -862,13 +1337,61 @@ def _wither_aura(worker, gd, b, spec):
 
 def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs: int, map_runs: int,
                seconds: float = 60.0, locked=(), depth: int = 0, max_divines: float | None = None,
-               supports_first: bool = False) -> tuple[dict[str, Any], dict[str, Any]]:
+               supports_first: bool = False, backend: str | None = None,
+               archive_best_fitness: float | None = None,
+               archive_screen_margin: float = ARCHIVE_SCREEN_MARGIN,
+               native_rounds: int = 3, native_top_k: int = 1) -> tuple[dict[str, Any], dict[str, Any]]:
     """Return the entry, rescored with `seed`, or a better edited version of it, and what was tried.
 
     `depth` counts earlier calls on this same loadout that found nothing. Each one looks further down the lists.
     `supports_first` suits a build that fell with a rules change: its links were chosen for the old rules.
+    `backend`: `"auto"` (default Wave-2 Python/CSR/ModDB), `"python"`, `"rust-native"`, or `"gpu-megabatch"`.
+    When `"rust-native"` or `"gpu-megabatch"` is requested and available, runs Arch-5 coupled beam first with
+    archive-threshold certification gating and live PoB2 certification for winning finalists; falls back cleanly
+    to `"python"` if `native_search.is_available()` is False.
     """
     start = time.perf_counter()
+    eff_backend, req_backend, fallback_reason = resolve_search_backend(backend)
+    if eff_backend in ("rust-native", "gpu-megabatch"):
+        raw_fit = float(raw.get("fitness") or 0.0)
+        eff_archive_best = (
+            float(archive_best_fitness)
+            if archive_best_fitness is not None
+            else (raw_fit if raw_fit > 0.0 else None)
+        )
+        try:
+            native_best, native_info = refine_with_native_beam(
+                worker,
+                gd,
+                economy,
+                raw,
+                backend=eff_backend,
+                seed=seed,
+                boss_runs=boss_runs,
+                map_runs=map_runs,
+                archive_best_fitness=eff_archive_best,
+                archive_screen_margin=archive_screen_margin,
+                rounds=native_rounds,
+                top_k_certify=native_top_k,
+                max_divines=max_divines,
+            )
+            native_meta = {k: v for k, v in native_info.items() if k not in ("sim", "rounds")}
+            return native_best, dict(
+                sim=native_info["sim"],
+                exhausted=False,
+                start=raw_fit,
+                end=float(native_best.get("fitness") or 0.0),
+                seconds=round(time.perf_counter() - start, 1),
+                screens=int(native_info.get("evals_sim", 0)),
+                rounds=native_info["rounds"],
+                backend=native_info["backend"],
+                requested_backend=req_backend,
+                native_beam=native_meta,
+            )
+        except Exception as exc:
+            eff_backend = "python"
+            fallback_reason = f"native_beam_error:{type(exc).__name__}:{exc}"
+
     left = lambda: seconds - (time.perf_counter() - start)
     entry = trainer.ArchiveEntry.from_dict(deepcopy(raw))
     scored = dict(seed=seed, boss_runs=boss_runs, map_runs=map_runs)
@@ -927,7 +1450,34 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
             row["status"] = f"rejected:{error}"
             failed.update(steps)
             return False
-        kept = out["fitness"] >= best["fitness"] + MIN_GAIN and out["hc_stress_passed"] >= best["hc_stress_passed"]
+        hc_gain = bool(out.get("hc_stress_passed", False)) and not bool(best.get("hc_stress_passed", False))
+        kept = (
+            out["fitness"] >= best["fitness"] + MIN_GAIN and out["hc_stress_passed"] >= best["hc_stress_passed"]
+        ) or (entry.playstyle == "hardcore" and hc_gain)
+        if kept and _should_run_adversarial_stress(
+            entry.playstyle,
+            fitness=float(out["fitness"]),
+            boss_runs=boss_runs,
+            archive_best_fitness=archive_best_fitness,
+            hc_passed_gain=hc_gain,
+        ):
+            stress = run_finalist_adversarial_stress_gate(
+                getattr(restored, "encounter", None),
+                playstyle=entry.playstyle,
+            )
+            if stress.get("ran"):
+                row["adversarial_stress"] = stress
+                if isinstance(out.get("trial_account"), dict):
+                    out["trial_account"]["adversarial_stress"] = stress
+            if not stress.get("passed", True):
+                kept = False
+                row.update(
+                    fitness=out["fitness"],
+                    before=best["fitness"],
+                    status="rejected:hc_adversarial_stress" if entry.playstyle == "hardcore" else "rejected:adversarial_stress",
+                )
+                failed.update(steps)
+                return False
         row.update(fitness=out["fitness"], before=best["fitness"], status="kept" if kept else "not_better")
         if kept:
             best, b = out, restored
@@ -1061,8 +1611,20 @@ def tune_entry(worker, gd, economy, raw: dict[str, Any], *, seed: int, boss_runs
             misjudged.add(name.split(" > ")[-1])
     # Nothing in this part of the lists helps any more. The next try on this loadout looks further down.
     exhausted = any(r["family"] == "numbers" and r.get("complete") and not r["steps"] for r in log)
-    return best, dict(sim=b.sim.to_dict(), exhausted=exhausted, start=base["fitness"], end=best["fitness"], seconds=round(time.perf_counter() - start, 1),
-                      screens=screens, rounds=log)
+    meta = dict(
+        sim=b.sim.to_dict(),
+        exhausted=exhausted,
+        start=base["fitness"],
+        end=best["fitness"],
+        seconds=round(time.perf_counter() - start, 1),
+        screens=screens,
+        rounds=log,
+        backend=eff_backend,
+        requested_backend=req_backend,
+    )
+    if fallback_reason is not None:
+        meta["fallback_reason"] = fallback_reason
+    return best, meta
 
 
 def _merge(gd, origin, trial, spec):

@@ -161,8 +161,15 @@ def build_native_accel(
     return copied_path
 
 
-def build_gpu_accel(cargo: str, *, debug: bool, jobs: int) -> Path:
-    """Build optional `poe2_gpu` CUDA PTX backend and report its path and SHA-256."""
+def build_gpu_accel(
+    cargo: str,
+    *,
+    debug: bool,
+    jobs: int,
+    out_dir: Path,
+    no_copy: bool,
+) -> Path:
+    """Build optional `poe2_gpu` CUDA PTX backend and install it into `out_dir`."""
     if not GPU_CRATE_DIR.is_dir():
         raise FileNotFoundError(f"Missing GPU crate directory: {GPU_CRATE_DIR}")
     cmd = [cargo, "build"]
@@ -177,8 +184,13 @@ def build_gpu_accel(cargo: str, *, debug: bool, jobs: int) -> Path:
     if not built_path.is_file():
         raise FileNotFoundError(f"Expected built GPU library not found: {built_path}")
 
-    _report_artifact("Built poe2_gpu (in-place)", built_path)
-    return built_path
+    if no_copy:
+        _report_artifact("Built poe2_gpu (not copied)", built_path)
+        return built_path
+
+    copied_path = _atomic_copy(built_path, out_dir, lib_name)
+    _report_artifact("Installed poe2_gpu", copied_path)
+    return copied_path
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -197,7 +209,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--gpu",
         action="store_true",
-        help="Also build optional native/poe2_gpu/ and report its output path and SHA256.",
+        help="Also build optional native/poe2_gpu/ and copy it into --out-dir (unless --no-copy).",
     )
     parser.add_argument(
         "--out-dir",
@@ -251,7 +263,13 @@ def main(argv: list[str] | None = None) -> int:
             no_copy=args.no_copy,
         )
         if args.gpu:
-            build_gpu_accel(cargo, debug=args.debug, jobs=args.jobs)
+            build_gpu_accel(
+                cargo,
+                debug=args.debug,
+                jobs=args.jobs,
+                out_dir=args.out_dir.resolve(),
+                no_copy=args.no_copy,
+            )
         return 0
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)

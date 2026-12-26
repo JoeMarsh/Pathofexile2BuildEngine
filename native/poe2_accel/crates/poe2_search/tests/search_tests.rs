@@ -1011,3 +1011,231 @@ fn eval_stats_from_full_calc_forwards_oracle_guards() {
         ORACLE_MINION_OFFENCE | ORACLE_MULTI_FULL_DPS
     );
 }
+
+#[test]
+fn unique_swap_with_skip_source_ids_subtracts_replaced_item_mods_cleanly() {
+    use poe2_moddb::DeltaScratch;
+    use poe2_search::{eval_stats_from_snapshot, Edit};
+
+    let names = make_stat_names();
+    let s = |k: &str| sid(&names, k);
+
+    // Baseline has:
+    // - source 1 (character + tree + other gear)
+    // - source 42 (equipped rare Body Armour: +1200 Life, +40% FireResist, +40% Inc Damage)
+    // - source 43 (equipped rare Helmet: +300 Life, +25% ColdResist)
+    let player_mods = vec![
+        Mod::new(s("Str"), ModType::Base, 100.0, 0, 0, 1),
+        Mod::new(s("Dex"), ModType::Base, 80.0, 0, 0, 1),
+        Mod::new(s("Int"), ModType::Base, 80.0, 0, 0, 1),
+        Mod::new(s("Life"), ModType::Base, 3000.0, 0, 0, 1),
+        Mod::new(s("Life"), ModType::Base, 1200.0, 0, 0, 42),
+        Mod::new(s("Life"), ModType::Base, 300.0, 0, 0, 43),
+        Mod::new(s("Mana"), ModType::Base, 600.0, 0, 0, 1),
+        Mod::new(s("EnergyShield"), ModType::Base, 500.0, 0, 0, 1),
+        Mod::new(s("Spirit"), ModType::Base, 100.0, 0, 0, 1),
+        Mod::new(s("Armour"), ModType::Base, 6000.0, 0, 0, 1),
+        Mod::new(s("Evasion"), ModType::Base, 500.0, 0, 0, 1),
+        Mod::new(s("FireResist"), ModType::Base, 35.0, 0, 0, 1),
+        Mod::new(s("FireResist"), ModType::Base, 40.0, 0, 0, 42),
+        Mod::new(s("ColdResist"), ModType::Base, 50.0, 0, 0, 1),
+        Mod::new(s("ColdResist"), ModType::Base, 25.0, 0, 0, 43),
+        Mod::new(s("LightningResist"), ModType::Base, 75.0, 0, 0, 1),
+        Mod::new(s("ChaosResist"), ModType::Base, 45.0, 0, 0, 1),
+        Mod::new(s("Damage"), ModType::Inc, 100.0, 0, 0, 1),
+        Mod::new(s("Damage"), ModType::Inc, 40.0, 0, 0, 42),
+        Mod::new(s("CritChance"), ModType::Inc, 0.0, 0, 0, 1),
+        Mod::new(s("CritMultiplier"), ModType::Base, 100.0, 0, 0, 1),
+        Mod::new(s("Speed"), ModType::Inc, 20.0, 0, 0, 1),
+        Mod::new(s("Accuracy"), ModType::Base, 2000.0, 0, 0, 1),
+        Mod::new(s("ManaRegen"), ModType::Inc, 50.0, 0, 0, 1),
+    ];
+    let player_db = ModDB::from_mods(names.len(), player_mods, vec![], vec![], vec![]);
+    let skill_db = ModDB::from_mods(names.len(), vec![], vec![], vec![], vec![]);
+    let enemy_db = ModDB::from_mods(names.len(), vec![], vec![], vec![], vec![]);
+
+    let ctx = EvalContext {
+        flags: ModFlag::Attack | ModFlag::Hit | ModFlag::Melee | ModFlag::Weapon,
+        kw_flags: KeywordFlag::Attack | KeywordFlag::Physical | KeywordFlag::Hit,
+        ..EvalContext::default()
+    };
+    let mut skill_meta = SkillMeta::default();
+    skill_meta.is_attack = true;
+    skill_meta.is_melee = true;
+    skill_meta.mod_flags = ctx.flags;
+    skill_meta.kw_flags = ctx.kw_flags;
+    skill_meta.base_min = [40_000.0, 0.0, 0.0, 0.0, 0.0];
+    skill_meta.base_max = [60_000.0, 0.0, 0.0, 0.0, 0.0];
+    skill_meta.summed_min = skill_meta.base_min;
+    skill_meta.summed_max = skill_meta.base_max;
+    skill_meta.hit_avg = [120_000.0, 0.0, 0.0, 0.0, 0.0];
+    skill_meta.base_crit = 10.0;
+    skill_meta.base_time = 0.5;
+    skill_meta.enemy_evasion = 200.0;
+    skill_meta.enemy_accuracy = 500.0;
+
+    let life = 4500.0;
+    let es = 500.0;
+    let pool = life + es;
+    let mut b = BaselineOutputs::default();
+    b.str_val = 100.0;
+    b.dex_val = 80.0;
+    b.int_val = 80.0;
+    b.life = life;
+    b.mana = 600.0;
+    b.energy_shield = es;
+    b.gear_armour = 6000.0;
+    b.armour = 6000.0;
+    b.evasion = 500.0;
+    b.spirit = 100.0;
+    b.spirit_unreserved = 100.0;
+    b.resist = [0.0, 75.0, 75.0, 75.0, 45.0];
+    b.resist_total = b.resist;
+    b.resist_max = [0.0, 75.0, 75.0, 75.0, 75.0];
+    b.total_hit_pool = [pool, pool, pool, pool, life + es * 0.5];
+    b.enemy_damage = [500.0, 200.0, 200.0, 200.0, 100.0];
+    b.total_enemy_damage_in = 1200.0;
+    b.max_hit = [6000.0, 20_000.0, 20_000.0, 20_000.0, 8600.0];
+    b.total_ehp = pool * 2.2;
+    b.accuracy = 2000.0;
+    b.accuracy_hit_chance = player_hit_chance(200.0, 2000.0);
+    b.hit_chance = b.accuracy_hit_chance;
+    b.crit_chance = 10.0;
+    b.crit_multiplier = 2.0;
+    b.speed = 2.4;
+    b.average_hit = 120_000.0 * 1.1;
+    b.average_damage = b.average_hit;
+    b.total_dps = b.average_damage * b.speed;
+    b.combined_dps = b.total_dps;
+    b.mana_regen_recovery = 90.0;
+    b.mana_cost = 25.0;
+
+    let snap = BuildSnapshot::new(
+        names.clone(),
+        player_db,
+        skill_db,
+        enemy_db,
+        ctx,
+        skill_meta,
+        b,
+        vec![],
+    );
+
+    // 1. Direct verification: replacing source 42 (-1200 Life, -40 FireRes, -40% Inc Damage)
+    //    with a weaker unique (+400 Life, +10% Inc Damage).
+    let weak_unique_no_skip = delta_mods(vec![
+        Mod::new(s("Life"), ModType::Base, 400.0, 0, 0, 999),
+        Mod::new(s("Damage"), ModType::Inc, 10.0, 0, 0, 999),
+    ]);
+    let weak_unique_edit = Edit {
+        id: 1,
+        slot_group: 1,
+        kind: EditKind::UniqueItem,
+        cost_divines: 2.0,
+        delta: weak_unique_no_skip.clone(),
+    }
+    .with_skip_source_ids(vec![42]);
+
+    let mut scratch = DeltaScratch::default();
+    let st_double = eval_stats_from_snapshot(&snap, &weak_unique_no_skip, &mut scratch);
+    let st_clean = eval_stats_from_snapshot(&snap, &weak_unique_edit.delta, &mut scratch);
+
+    // Without skip_source_ids: double-counts (+400 Life on top of 4500 -> 4900, FireRes stays 75).
+    assert!(
+        (st_double.life - 4900.0).abs() < 1.0,
+        "expected double-counted life=4900, got {}",
+        st_double.life
+    );
+    assert!(
+        (st_double.resists[3] - 75.0).abs() < 1e-6,
+        "expected double-counted fire res=75, got {}",
+        st_double.resists[3]
+    );
+    // With skip_source_ids=[42]: subtracts old Body Armour (-1200 Life, -40 FireRes, -40% Inc Dmg)!
+    assert!(
+        (st_clean.life - 3700.0).abs() < 1.0,
+        "expected clean replaced life=3700 (4500-1200+400), got {}",
+        st_clean.life
+    );
+    assert!(
+        (st_clean.resists[3] - 35.0).abs() < 1e-6,
+        "expected clean replaced fire res=35 (75-40), got {}",
+        st_clean.resists[3]
+    );
+    assert!(
+        st_clean.dps < snap.baseline.combined_dps,
+        "replacing +40% Inc Damage chest with +10% Inc Damage must lower DPS ({} vs {})",
+        st_clean.dps,
+        snap.baseline.combined_dps
+    );
+
+    // 2. Coupled beam with `skip_source_ids` + `max_unique_pairs > 0`:
+    //    - Unique 1 (slot 1, skips 42): weak chest that loses 800 Life & 40 FireRes -> MUST BE REJECTED!
+    //    - Unique 2 (slot 1, skips 42): strong chest (+1300 Life, +40 FireRes, +350% CritChance)
+    //    - Unique 3 (slot 2, skips 43): strong helm (+350 Life, +25 ColdRes, +260% CritMult)
+    let strong_chest = Edit {
+        id: 2,
+        slot_group: 1,
+        kind: EditKind::UniqueItem,
+        cost_divines: 10.0,
+        delta: delta_mods(vec![
+            Mod::new(s("Life"), ModType::Base, 1300.0, 0, 0, 998),
+            Mod::new(s("FireResist"), ModType::Base, 40.0, 0, 0, 998),
+            Mod::new(s("Damage"), ModType::Inc, 40.0, 0, 0, 998),
+            Mod::new(s("CritChance"), ModType::Inc, 350.0, 0, 0, 998),
+        ]),
+    }
+    .with_skip_source_ids(vec![42]);
+    let strong_helm = Edit {
+        id: 3,
+        slot_group: 2,
+        kind: EditKind::UniqueItem,
+        cost_divines: 8.0,
+        delta: delta_mods(vec![
+            Mod::new(s("Life"), ModType::Base, 350.0, 0, 0, 997),
+            Mod::new(s("ColdResist"), ModType::Base, 25.0, 0, 0, 997),
+            Mod::new(s("CritMultiplier"), ModType::Base, 260.0, 0, 0, 997),
+        ]),
+    }
+    .with_skip_source_ids(vec![43]);
+
+    let (graph, initial_nodes, root_id) = make_star_graph();
+    let base_boss = default_boss_params();
+    let base_map = default_map_params();
+    let uniques = vec![weak_unique_edit, strong_chest, strong_helm];
+    let space = CoupledSearchSpace {
+        graph: &graph,
+        initial_nodes: &initial_nodes,
+        root_id,
+        locked_ids: &[1, 2],
+        tree_candidates: &[],
+        supports: &[],
+        affixes: &[],
+        uniques: &uniques,
+    };
+    let cfg = SearchConfig {
+        playstyle: Playstyle::Balanced,
+        beam_width: 8,
+        rounds: 1,
+        max_unique_pairs: 16,
+        boss_trials: 8,
+        map_trials: 12,
+        seed: 777,
+        ..SearchConfig::default()
+    };
+    let rep = run_coupled_beam(&snap, &space, &base_boss, &base_map, &[], &cfg);
+    let top = &rep.best_states[0];
+    // Even in round=1, bounded unique-pair sweep discovers (strong_chest=idx 1, strong_helm=idx 2)
+    // while subtracting BOTH sources 42 & 43 (net life = 4500 - 1200 - 300 + 1300 + 350 = 4650)!
+    assert_eq!(
+        top.selected_uniques,
+        vec![1, 2],
+        "coupled beam must pick synergistic strong pair [1, 2] and reject weak unique 0, got {:?}",
+        top.selected_uniques
+    );
+    assert!(
+        (top.stats.life - 4650.0).abs() < 1.0,
+        "pair must subtract BOTH replaced slots (4500-1200-300+1300+350=4650), got {}",
+        top.stats.life
+    );
+}

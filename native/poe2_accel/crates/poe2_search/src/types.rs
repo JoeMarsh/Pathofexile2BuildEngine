@@ -89,6 +89,22 @@ pub struct CandidateEdit {
     pub delta: CandidateDelta,
 }
 
+/// Alias for `CandidateEdit`.
+pub type Edit = CandidateEdit;
+
+impl CandidateEdit {
+    /// Attach baseline `source_id`s to subtract before applying this edit's added mods
+    /// (e.g. removing the replaced rare item's mods on a unique swap).
+    pub fn with_skip_source_ids(mut self, mut skip_source_ids: Vec<u32>) -> Self {
+        if skip_source_ids.len() > 1 {
+            skip_source_ids.sort_unstable();
+            skip_source_ids.dedup();
+        }
+        self.delta.skip_source_ids = skip_source_ids;
+        self
+    }
+}
+
 /// Compact `#[repr(C)]` evaluated build snapshot passed into combat simulation and scoring.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq)]

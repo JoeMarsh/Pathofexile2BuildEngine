@@ -234,11 +234,14 @@ fn select_coupled_beam(
     diversity_fraction: f64,
 ) -> Vec<SearchState> {
     let k = beam_width.max(1);
-    pool.sort_by(|a, b| {
+    let cmp_primary = |a: &SearchState, b: &SearchState| {
         cmp_f64_desc(a.fitness, b.fitness)
             .then_with(|| cmp_f64_desc(a.sim.map_survival_rate, b.sim.map_survival_rate))
+            .then_with(|| cmp_f64_desc(a.stats.dps, b.stats.dps))
+            .then_with(|| cmp_f64_desc(a.stats.ehp, b.stats.ehp))
             .then_with(|| a.state_hash.cmp(&b.state_hash))
-    });
+    };
+    pool.sort_by(cmp_primary);
     if pool.len() <= k {
         return pool;
     }
@@ -276,11 +279,7 @@ fn select_coupled_beam(
         }
     }
 
-    chosen.sort_by(|a, b| {
-        cmp_f64_desc(a.fitness, b.fitness)
-            .then_with(|| cmp_f64_desc(a.sim.map_survival_rate, b.sim.map_survival_rate))
-            .then_with(|| a.state_hash.cmp(&b.state_hash))
-    });
+    chosen.sort_by(cmp_primary);
     chosen
 }
 
@@ -374,18 +373,6 @@ pub fn run_coupled_beam_with_provider<P: GpuBatchScoreProvider + ?Sized>(
     let beam_k = cfg.beam_width.max(1);
     let rounds = cfg.rounds.max(1);
 
-    // Keep per-survivor expansion crisp even for K = 64..=256 GPU megabatches.
-    let tree_per_surv = if beam_k >= 32 {
-        6usize
-    } else {
-        12usize
-    };
-    let layer_per_surv = if beam_k >= 32 {
-        6usize
-    } else {
-        10usize
-    };
-
     let mut raw_batch: Vec<SearchState> = Vec::new();
     let mut seen_hashes: Vec<u64> = Vec::new();
     let mut valid_batch: Vec<SearchState> = Vec::new();
@@ -393,6 +380,11 @@ pub fn run_coupled_beam_with_provider<P: GpuBatchScoreProvider + ?Sized>(
     let mut sim_batch: Vec<SimMetrics> = Vec::new();
 
     for round in 0..rounds {
+        // Keep per-survivor expansion wide on round 0 (when beam.len() == 1) and crisp
+        // once K = 32..=256 GPU megabatch beams fill up.
+        let tree_per_surv = if beam.len() >= 16 { 6usize } else { 12usize };
+        let layer_per_surv = if beam.len() >= 16 { 6usize } else { 10usize };
+
         raw_batch.clear();
         seen_hashes.clear();
         // Retain current beam survivors untouched so fitness can never regress.
@@ -482,6 +474,34 @@ pub fn run_coupled_beam_with_provider<P: GpuBatchScoreProvider + ?Sized>(
                 &mut seen_hashes,
                 |st, v| st.selected_uniques = v,
             );
+        }
+
+        // 4b. Bounded distinct-slot unique-pair sweep on round 0 (up to `cfg.max_unique_pairs`).
+        if round == 0 && cfg.max_unique_pairs > 0 && space.uniques.len() >= 2 {
+            if let Some(seed_state) = beam.first() {
+                let mut pairs_emitted = 0usize;
+                'pair_outer: for i in 0..space.uniques.len() {
+                    if i >= u16::MAX as usize {
+                        break;
+                    }
+                    let grp_i = space.uniques[i].slot_group;
+                    for j in (i + 1)..space.uniques.len() {
+                        if pairs_emitted >= cfg.max_unique_pairs {
+                            break 'pair_outer;
+                        }
+                        if j >= u16::MAX as usize {
+                            break;
+                        }
+                        if space.uniques[j].slot_group == grp_i {
+                            continue;
+                        }
+                        let mut next_state = seed_state.clone();
+                        next_state.selected_uniques = vec![i as u16, j as u16];
+                        push_candidate_dedup(&mut raw_batch, &mut seen_hashes, next_state);
+                        pairs_emitted += 1;
+                    }
+                }
+            }
         }
 
         if raw_batch.is_empty() {
