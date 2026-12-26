@@ -50,6 +50,14 @@ jobs:
           -p poe2_moddb
           -p poe2_calcs
           -p poe2_search
+          -p poe2_patchdata
+
+      - name: Build and verify poe2_accel.wasm (trade paste-checker + accelerator)
+        working-directory: native/poe2_wasm
+        run: >
+          cargo build --release
+          --target wasm32-unknown-unknown
+          -p poe2_accel
 
   build-native:
     name: Build (${{ matrix.target }})
@@ -103,6 +111,7 @@ jobs:
           -p poe2_moddb
           -p poe2_calcs
           -p poe2_search
+          -p poe2_patchdata
 
       - name: Build portable poe2_accel_ffi cdylib
         working-directory: native/poe2_accel

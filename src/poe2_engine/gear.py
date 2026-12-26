@@ -1100,6 +1100,8 @@ def _defense_profile_for_gem(gem: GemInfo, ascendancy_name: str = "") -> str:
         return "es_hybrid"
     if gem.req_str >= max(gem.req_dex, gem.req_int) and gem.req_str > 0:
         return "life_armour"
+    if "attack" in tags and gem.req_dex > 0 and gem.req_int > 0 and gem.req_dex >= gem.req_int:
+        return "evasion_es"
     if gem.req_int >= max(gem.req_str, gem.req_dex) and gem.req_int > 0:
         return "es_hybrid"
     return "life_evasion"
@@ -1496,15 +1498,25 @@ def _pick_armour_runes(
         if slot == "Gloves" and offense_profile == "bleed" and rune_tier in ("greater", "soul_core"):
             return ["Wolf Idol"]
         return [iron_top]
+    life_regen_rune = (
+        "Tecrod's Gaze" if (rune_tier == "soul_core" and is_endgame)
+        else (
+            "Perfect Rebirth Rune" if rune_tier == "soul_core"
+            else ("Greater Rebirth Rune" if rune_tier == "greater" else "Rebirth Rune")
+        )
+    )
     if slot == "Body Armour":
         if rune_tier == "soul_core":
             # Respect PoE2 0_5 limit=1 on Soul Core of Jiquani (max 1 across character!)
             if def_profile == "es_hybrid":
-                return ["Soul Core of Jiquani", mana_regen_rune if is_ele_spell else "Soul Core of Citaqualotl"]
+                # Give non-elemental es_hybrid casters real sustained Life Regen (Tecrod's Gaze 1.5%/s @ endgame, Perfect Rebirth Rune 0.5%/s @ mid)
+                return ["Soul Core of Jiquani", mana_regen_rune if is_ele_spell else life_regen_rune]
             if use_armour_to_ele_rune and is_endgame and def_profile == "life_armour":
                 # Legacy of Blackbraid (body armour, limit=1, levelReq=65): +50% of Armour also applies to Elemental Damage!
                 return ["Soul Core of Jiquani", "Legacy of Blackbraid"]
             return ["Soul Core of Jiquani", "Greater Iron Rune"]
+        if def_profile == "es_hybrid":
+            return ["Greater Iron Rune", life_regen_rune] if rune_tier == "greater" else ["Iron Rune", life_regen_rune]
         return ["Greater Iron Rune", "Greater Body Rune"] if rune_tier == "greater" else ["Iron Rune", "Body Rune"]
     if slot == "Shield" and use_armour_to_ele_rune and is_endgame and rune_tier == "soul_core" and def_profile == "life_armour":
         # Idol of Greust (shield, limit=1): +25% of Armour also applies to Elemental Damage!
@@ -2018,10 +2030,16 @@ def synthesize_rare_jewel(
                 ),
             ]
         elif is_spell:
-            prefixes = [
-                f"{_clamp_int(18 * scale, 12, 18) if is_1_0_j else _clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
-                f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Spell Damage",
-            ]
+            if defense_profile == "es_hybrid" and v_idx % 2 == 1:
+                prefixes = [
+                    f"{_clamp_int(18 * scale, 12, 18) if is_1_0_j else _clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
+                    f"{_clamp_int(14 * scale, 10, 15)}% faster start of Energy Shield Recharge",
+                ]
+            else:
+                prefixes = [
+                    f"{_clamp_int(18 * scale, 12, 18) if is_1_0_j else _clamp_int(18 * scale, 10, 20)}% increased maximum Energy Shield",
+                    f"{_clamp_int(12 * scale, 8, 12) if is_1_0_j else _clamp_int(15 * scale, 5, 15)}% increased Spell Damage",
+                ]
             suffixes = (
                 [
                     f"{_clamp_int(18 * scale, 12, 18)}% increased Critical Damage Bonus",
@@ -2702,6 +2720,7 @@ def synthesize_gear_plan(
     explore_offhand: str | None = None,
     base_trace: list | None = None,
     force_smith_masterwork: bool | None = None,
+    allocated_nodes: list[int] | tuple[int, ...] | set[int] | None = None,
 ) -> GearPlan:
     """Create a realistic, level- and budget-appropriate PoE2 0.5 gear set (strict <=3P/3S, legal bases/implicits/runes)."""
     pick_base = partial(_pick_best_base, trace=base_trace)
@@ -3164,8 +3183,20 @@ def synthesize_gear_plan(
         items.append({"slot": "Weapon 1", "raw": w1_raw})
         items.append({"slot": "Weapon 1 Swap", "raw": w1_raw})
 
-    # 2. Weapon 2 (Offhand: EMPTY for Hollow Palm/Concoctions/Dance with Death; Dual-Wield 1H or Giant's Blood Dual-2H; Quiver for Bow; Focus for Wand/Sceptre or Varashta Staff; Shield for 1H or Giant's Blood 2H Melee)
-    eff_empty_offhand = bool(empty_offhand) and not is_shield_skill
+    # 2. Weapon 2 (Offhand: EMPTY ONLY for Hollow Palm/Unarmed or explicitly enabled 1H martial Dance with Death;
+    #    1H melee/dagger/claw/spell/minion builds ALWAYS equip a legal Weapon 2 — Focus/Shield/offhand weapon — unless 2H or Hollow Palm!)
+    _can_empty_offhand_weapon = (
+        not is_shield_skill
+        and not is_spell
+        and not is_minion
+        and not is_unarmed_weapon
+        and weapon_type in ("Spear", *DUAL_WIELD_1H_TYPES)
+    )
+    eff_empty_offhand = bool(empty_offhand) and _can_empty_offhand_weapon and (
+        has_empty_offhand_enabler(game_data, allocated_nodes)
+        if allocated_nodes is not None
+        else _tree_has_empty_offhand_keystone(game_data)
+    )
     eff_dual_wield = (
         bool(dual_wield)
         and not eff_empty_offhand
@@ -3980,12 +4011,10 @@ def synthesize_gear_plan(
         ]
         if def_profile in ("life_evasion", "evasion_es", "ci_evasion_es") or is_hollow_palm or (is_invoker_grace and def_profile != "ci_es"):
             boots_suf.append(f"Gain Deflection Rating equal to {min(23, int(t['deflect_pct']))}% of Evasion Rating")
-        elif def_profile == "ci_es":
+        elif def_profile in ("ci_es", "es_hybrid"):
             boots_suf.append(f"{min(19, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
         elif int(t["chaos_res"]) > 0:
             boots_suf.append(f"+{min(cap_chaos_res, int(t['chaos_res']))}% to Chaos Resistance")
-        elif def_profile == "es_hybrid":
-            boots_suf.append(f"{min(19, int(t['es_recharge_rate']))}% increased Energy Shield Recharge Rate")
         else:
             boots_suf.append(f"{min(23, int(t['life_regen']))} Life Regeneration per second")
     boots_runes = (
@@ -4614,7 +4643,7 @@ def synthesize_gear_plan(
                 empty_offhand=empty_offhand, giants_blood_shield=giants_blood_shield,
                 dual_wield=dual_wield, weapon_type_override=weapon_type_override,
                 explore_offhand=explore_offhand, base_trace=base_trace,
-                stat_axis=stat_axis,
+                stat_axis=stat_axis, allocated_nodes=allocated_nodes,
             )
 
     if tier_name.startswith("campaign") and char_level <= 55:
@@ -4635,6 +4664,115 @@ def synthesize_gear_plan(
         giants_blood_shield=eff_gb_shield,
         dual_wield=eff_dual_wield,
         stat_axis=sa,
+    )
+
+
+def _tree_has_empty_offhand_keystone(game_data: GameData | None) -> bool:
+    """Return True iff the loaded passive tree actually defines a non-unarmed empty-offhand enabler (e.g. Dance with Death)."""
+    if game_data is None:
+        return False
+    for nd in game_data.nodes.values():
+        if not isinstance(nd, dict):
+            continue
+        nlow = str(nd.get("name", "")).strip().lower()
+        if nlow == "dance with death":
+            return True
+        st_low = " ".join(str(s) for s in (nd.get("stats") or ())).lower()
+        if "empty off-hand" in st_low or "no off-hand" in st_low:
+            return True
+    return False
+
+
+def has_empty_offhand_enabler(
+    game_data: GameData | None,
+    nodes: list[int] | tuple[int, ...] | set[int] | None,
+    items: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None,
+) -> bool:
+    """Return True iff allocated passives or equipped items explicitly require/reward an empty off-hand."""
+    if game_data is not None and nodes:
+        for nid in nodes:
+            nd = game_data.nodes.get(int(nid))
+            if not isinstance(nd, dict):
+                continue
+            nlow = str(nd.get("name", "")).strip().lower()
+            if nlow in ("dance with death", "hollow palm technique"):
+                return True
+            st_low = " ".join(str(s) for s in (nd.get("stats") or ())).lower()
+            if "empty off-hand" in st_low or "no off-hand" in st_low or "while unarmed" in st_low:
+                return True
+    for it in (items or ()):
+        raw_low = str(it.get("raw", "")).lower()
+        if "empty off-hand" in raw_low or "off-hand is empty" in raw_low or "while unarmed" in raw_low:
+            return True
+    return False
+
+
+def ensure_legal_offhand(
+    game_data: GameData | None,
+    gear_plan: GearPlan,
+    main_gem: GemInfo,
+    *,
+    nodes: list[int] | tuple[int, ...] | set[int] | None = None,
+    char_level: int = 95,
+    ascendancy_name: str = "",
+) -> GearPlan:
+    """Guarantee a legal `Weapon 2` (Focus / Shield / offhand weapon / Quiver) on non-2H, non-Hollow-Palm builds.
+
+    Preserves empty off-hand strictly when:
+    - `weapon_type` is Unarmed / Hollow Palm (`Unarmed`, `None`, `""`), OR
+    - `weapon_type` is a 2H weapon (except `Bow` which equips a Quiver, and Varashta `Staff` which equips a Focus), OR
+    - `nodes` / `items` explicitly allocate an empty-offhand enabler (`Dance with Death`, `Hollow Palm Technique`).
+    """
+    if game_data is None:
+        return gear_plan
+    wtype = (gear_plan.weapon_type or "").strip()
+    if wtype in ("", "Unarmed", "None"):
+        return gear_plan
+    asc_low = (ascendancy_name or "").strip().lower()
+    is_2h_no_offhand = (
+        wtype in TWO_HAND_WEAPON_TYPES
+        and wtype != "Bow"
+        and not gear_plan.giants_blood_shield
+        and not (wtype == "Staff" and asc_low == "disciple of varashta")
+    )
+    if is_2h_no_offhand:
+        return gear_plan
+    has_w2 = any(it.get("slot") == "Weapon 2" and str(it.get("raw", "")).strip() for it in (gear_plan.items or ()))
+    if has_w2 and not gear_plan.empty_offhand:
+        return gear_plan
+    if has_empty_offhand_enabler(game_data, nodes, gear_plan.items):
+        return gear_plan
+
+    prefer_dw = bool(gear_plan.dual_wield) or (
+        wtype in ("Dagger", "Claw", "One Hand Sword") and "attack" in set(main_gem.tags)
+    )
+    tier_name = gear_plan.rare_tier or ("endgame" if char_level >= 85 else ("mid" if char_level >= 72 else "starter"))
+    rebuilt = synthesize_gear_plan(
+        game_data,
+        main_gem,
+        tier_name=tier_name,
+        char_level=char_level,
+        ascendancy_name=ascendancy_name,
+        defense_profile_override=gear_plan.defense_profile or None,
+        offense_profile_override=gear_plan.offense_profile or None,
+        empty_offhand=False,
+        giants_blood_shield=gear_plan.giants_blood_shield,
+        dual_wield=prefer_dw,
+        weapon_type_override=wtype,
+        stat_axis=gear_plan.stat_axis,
+    )
+    w2_items = [dict(it) for it in rebuilt.items if it.get("slot") in ("Weapon 2", "Weapon 2 Swap")]
+    if not w2_items:
+        return gear_plan
+    kept_items = [dict(it) for it in (gear_plan.items or ()) if it.get("slot") not in ("Weapon 2", "Weapon 2 Swap")]
+    w1_pos = next((i for i, it in enumerate(kept_items) if it.get("slot") in ("Weapon 1 Swap", "Weapon 1")), -1)
+    insert_at = (w1_pos + 1) if w1_pos >= 0 else 0
+    new_items = kept_items[:insert_at] + w2_items + kept_items[insert_at:]
+    return replace(
+        gear_plan,
+        items=new_items,
+        empty_offhand=False,
+        dual_wield=bool(gear_plan.dual_wield or rebuilt.dual_wield),
     )
 
 

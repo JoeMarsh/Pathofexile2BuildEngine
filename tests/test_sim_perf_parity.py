@@ -711,7 +711,7 @@ GOLDEN_1200: dict[str, dict[str, Any]] = {
 GOLDEN_EXP: dict[str, dict[str, Any]] = {
     "armour_block_stagger_overleech_sunder": {
         "report": {
-            "combined_sim_score": 62.77, "bosser_sim_score": 75.45, "mapper_sim_score": 70.6, "tank_sim_score": 94.74,
+            "combined_sim_score": 63.5, "bosser_sim_score": 75.45, "mapper_sim_score": 71.69, "tank_sim_score": 94.74,
             "boss": {
                 "runs": 100, "kill_rate": 1.0, "survival_rate": 1.0, "avg_ttk_seconds": 38.96,
                 "kill_ttk_seconds": 38.96, "realized_dps": 319010.6, "mana_uptime": 1.0,
@@ -720,12 +720,12 @@ GOLDEN_EXP: dict[str, dict[str, Any]] = {
             },
             "map": {
                 "runs": 70, "completion_rate": 1.0, "survival_rate": 1.0, "deathless_rate": 1.0,
-                "avg_clear_seconds": 222.5, "maps_per_hour": 16.2, "completed_maps_per_elapsed_hour": 16.18,
-                "pack_clear_seconds": 79.6, "travel_seconds": 132.8, "boss_seconds": 10.0,
-                "coverage_factor": 5.21, "map_score": 70.6, "mana_starved_contacts": 0,
+                "avg_clear_seconds": 215.9, "maps_per_hour": 16.7, "completed_maps_per_elapsed_hour": 16.68,
+                "pack_clear_seconds": 73.0, "travel_seconds": 132.8, "boss_seconds": 10.0,
+                "coverage_factor": 5.68, "map_score": 71.69, "mana_starved_contacts": 0,
                 "xp_efficiency_factor": 1.0, "required_deathless_rate": 1.0, "all_hc_scenarios_passed": True,
                 "first_failure_counts": {"boss_death": 0, "boss_timeout": 0, "ground": 0, "pack": 0, "rare": 0},
-                "elapsed_seconds": 15544.21145728794, "selected_pack_mode": "main", "selected_pack_skill": "Sunder",
+                "elapsed_seconds": 15084.333279131633, "selected_pack_mode": "main", "selected_pack_skill": "Sunder",
             },
             "hc_stress": {"passed": True, "margin_score": 84.98, "worst_remaining_pool_pct": 35.3, "failed_checks": []},
         },

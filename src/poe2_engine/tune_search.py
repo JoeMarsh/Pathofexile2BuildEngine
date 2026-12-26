@@ -50,6 +50,10 @@ WITHER = "Withering Presence"
 # Search backend configuration (`--backend` / `POE2_SEARCH_BACKEND`)
 VALID_SEARCH_BACKENDS: tuple[str, ...] = ("auto", "python", "rust-native", "gpu-megabatch")
 ARCHIVE_SCREEN_MARGIN: float = 6.0  # Safe fitness margin below archive best so borderline real winners are never dropped.
+NATIVE_SCREEN_MIN_DELTA: float = 1e-6  # Minimum native-scale gain over baseline required before certifying a finalist.
+NATIVE_PLAUSIBLE_GAIN_MIN: float = 4.0  # Floor on plausible official 0..100 gain for any positive native improvement.
+NATIVE_PLAUSIBLE_GAIN_MAX: float = 20.0  # Ceiling on plausible official 0..100 gain from one local beam refinement.
+NATIVE_PLAUSIBLE_GAIN_SCALE: float = 0.5  # Conservative conversion from native screen delta to official fitness points.
 
 # #8 Hardcore / Top-Tier Finalist Adversarial Stress Gate (disjoint seed; ~21 ms via Wave-2 Kernel D C sim)
 ADVERSARIAL_STRESS_SEED: int = 842_117
@@ -282,6 +286,16 @@ def _synthetic_sim_dict_from_entry(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _native_max_plausible_gain(screen_delta: float) -> float:
+    """Map a positive native Rust screen delta (`-180..+180` scale) to a conservative official `0..100` gain ceiling."""
+    if screen_delta <= NATIVE_SCREEN_MIN_DELTA:
+        return 0.0
+    return min(
+        NATIVE_PLAUSIBLE_GAIN_MAX,
+        max(NATIVE_PLAUSIBLE_GAIN_MIN, float(screen_delta) * NATIVE_PLAUSIBLE_GAIN_SCALE),
+    )
+
+
 def refine_with_native_beam(
     worker,
     gd,
@@ -299,20 +313,65 @@ def refine_with_native_beam(
     max_divines: float | None = None,
     enable_adversarial_stress: bool = True,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Run Arch-5 coupled multi-layer beam first with archive-threshold certification gating.
+    """Run Arch-5 coupled multi-layer beam first with a scale-invariant archive-threshold gate.
 
-    Skips expensive live PoB2 `reprice_entry` when screened finalists clearly cannot beat the
-    archive threshold (`archive_best_fitness - archive_screen_margin`), and certifies 100% of
-    winning finalists through live PoB2 Preview + official `reprice_entry` (`0.0%` drift).
+    `poe2_search::combat_fitness` scores candidates on its own `-180..+180` scale, while
+    `archive_best_fitness` and `raw['fitness']` live on official `scoring.py`'s `0..100` scale.
+    We NEVER compare raw `screen_best_fitness` against `archive_best_fitness - margin`. Instead:
+    - Skip immediately if `entry_fitness + NATIVE_PLAUSIBLE_GAIN_MAX < archive_best_fitness - margin`.
+    - Run native search with `min_screen_fitness=None` so negative Rust screen scores are never dropped.
+    - Skip live PoB2 certification if Rust found no real gain over `screen_baseline_fitness`, or if
+      `entry_fitness + max_plausible_gain(screen_gain) < archive_best_fitness - margin`.
+    - Certify 100% of passing finalists through live PoB2 Preview + official `reprice_entry` (`0.0%` drift).
     """
     from . import native_search
 
     entry = trainer.ArchiveEntry.from_dict(deepcopy(raw))
-    min_screen_fitness = (
+    entry_fitness = float(raw.get("fitness") or 0.0)
+    archive_threshold = (
         float(archive_best_fitness) - float(archive_screen_margin)
         if archive_best_fitness is not None
         else None
     )
+    hc_needs_pass = entry.playstyle == "hardcore" and not bool(raw.get("hc_stress_passed", False))
+
+    # A-priori hopeless check strictly in official 0..100 scale: avoids even exporting a ModDB snapshot
+    # when the incumbent is too far below the archive bar for any local refinement to bridge the gap.
+    if (
+        archive_threshold is not None
+        and not hc_needs_pass
+        and (entry_fitness + NATIVE_PLAUSIBLE_GAIN_MAX) < archive_threshold
+    ):
+        round_row = {
+            "family": "native_beam",
+            "backend": backend,
+            "tried": 0,
+            "entry_fitness": round(entry_fitness, 2),
+            "archive_threshold": round(archive_threshold, 2),
+            "max_plausible_gain": round(NATIVE_PLAUSIBLE_GAIN_MAX, 2),
+            "steps": [],
+            "status": "skipped_below_archive_threshold",
+        }
+        return deepcopy(raw), {
+            "backend": backend,
+            "ran": True,
+            "skipped_certification": True,
+            "reason": "below_archive_threshold",
+            "min_screen_fitness": None,
+            "archive_threshold": archive_threshold,
+            "max_plausible_gain": NATIVE_PLAUSIBLE_GAIN_MAX,
+            "screen_baseline_fitness": None,
+            "screen_best_fitness": None,
+            "screen_gain": 0.0,
+            "certified_count": 0,
+            "improved": False,
+            "stress_rejected": 0,
+            "rust_search_ms": 0.0,
+            "evals_calcs": 0,
+            "evals_sim": 0,
+            "rounds": [round_row],
+            "sim": _synthetic_sim_dict_from_entry(raw),
+        }
 
     ns_fn = native_search.run_native_search_and_certify
     try:
@@ -330,28 +389,73 @@ def refine_with_native_beam(
         "cert_map_runs": int(map_runs),
         "seed": int(seed),
     }
+    # Never pass an official 0..100 archive threshold into native_search's -180..+180 screen gate!
     if has_var_kw or "min_screen_fitness" in ns_params:
-        ns_kwargs["min_screen_fitness"] = min_screen_fitness
+        ns_kwargs["min_screen_fitness"] = None
     if has_var_kw or "use_static_node_cache" in ns_params:
         ns_kwargs["use_static_node_cache"] = True
 
     ns_res = ns_fn(worker, gd, deepcopy(raw), **ns_kwargs)
     finalists = list(getattr(ns_res, "finalists", ()) or ())
-    screen_best = float(getattr(ns_res, "screen_best_fitness", -1e9))
+    screen_base = float(getattr(ns_res, "screen_baseline_fitness", 0.0))
+    screen_best = float(getattr(ns_res, "screen_best_fitness", screen_base))
+    eff_screen_best = max(
+        [screen_best, *(float(getattr(f, "screen_fitness", screen_base)) for f in finalists)]
+    )
+    screen_gain = eff_screen_best - screen_base
     resolved_backend = str(getattr(ns_res, "backend", backend))
 
-    passing = [
-        fin
-        for fin in finalists[: max(1, int(top_k_certify))]
-        if min_screen_fitness is None or float(getattr(fin, "screen_fitness", -1e9)) >= min_screen_fitness
-    ]
-    if min_screen_fitness is not None and not passing:
+    # Gate 1 (native scale only): skip live PoB2 certification when Rust found no improvement over baseline.
+    if screen_gain <= NATIVE_SCREEN_MIN_DELTA:
         round_row = {
             "family": "native_beam",
             "backend": resolved_backend,
             "tried": len(finalists),
-            "screen_best_fitness": round(screen_best, 2),
-            "min_screen_fitness": round(min_screen_fitness, 2),
+            "screen_baseline_fitness": round(screen_base, 2),
+            "screen_best_fitness": round(eff_screen_best, 2),
+            "screen_gain": round(screen_gain, 4),
+            "steps": [],
+            "status": "skipped_no_screen_gain",
+        }
+        return deepcopy(raw), {
+            "backend": resolved_backend,
+            "ran": True,
+            "skipped_certification": True,
+            "reason": "no_screen_gain",
+            "min_screen_fitness": None,
+            "archive_threshold": archive_threshold,
+            "max_plausible_gain": 0.0,
+            "screen_baseline_fitness": screen_base,
+            "screen_best_fitness": eff_screen_best,
+            "screen_gain": screen_gain,
+            "certified_count": 0,
+            "improved": False,
+            "stress_rejected": 0,
+            "rust_search_ms": float(getattr(ns_res, "rust_search_ms", 0.0)),
+            "evals_calcs": int(getattr(ns_res, "evals_calcs", 0)),
+            "evals_sim": int(getattr(ns_res, "evals_sim", 0)),
+            "rounds": [round_row],
+            "sim": _synthetic_sim_dict_from_entry(raw),
+        }
+
+    # Gate 2 (official scale with bounded native-delta lift): skip certification only when entry_fitness
+    # plus the maximum plausible gain from this screen delta still falls below archive_best - margin.
+    max_plausible_gain = _native_max_plausible_gain(screen_gain)
+    if (
+        archive_threshold is not None
+        and not hc_needs_pass
+        and (entry_fitness + max_plausible_gain) < archive_threshold
+    ):
+        round_row = {
+            "family": "native_beam",
+            "backend": resolved_backend,
+            "tried": len(finalists),
+            "entry_fitness": round(entry_fitness, 2),
+            "archive_threshold": round(archive_threshold, 2),
+            "max_plausible_gain": round(max_plausible_gain, 2),
+            "screen_baseline_fitness": round(screen_base, 2),
+            "screen_best_fitness": round(eff_screen_best, 2),
+            "screen_gain": round(screen_gain, 4),
             "steps": [],
             "status": "skipped_below_archive_threshold",
         }
@@ -360,8 +464,57 @@ def refine_with_native_beam(
             "ran": True,
             "skipped_certification": True,
             "reason": "below_archive_threshold",
-            "min_screen_fitness": min_screen_fitness,
-            "screen_best_fitness": screen_best,
+            "min_screen_fitness": None,
+            "archive_threshold": archive_threshold,
+            "max_plausible_gain": max_plausible_gain,
+            "screen_baseline_fitness": screen_base,
+            "screen_best_fitness": eff_screen_best,
+            "screen_gain": screen_gain,
+            "certified_count": 0,
+            "improved": False,
+            "stress_rejected": 0,
+            "rust_search_ms": float(getattr(ns_res, "rust_search_ms", 0.0)),
+            "evals_calcs": int(getattr(ns_res, "evals_calcs", 0)),
+            "evals_sim": int(getattr(ns_res, "evals_sim", 0)),
+            "rounds": [round_row],
+            "sim": _synthetic_sim_dict_from_entry(raw),
+        }
+
+    passing = []
+    for fin in finalists[: max(1, int(top_k_certify))]:
+        fin_delta = float(getattr(fin, "screen_fitness", screen_base)) - screen_base
+        if fin_delta <= NATIVE_SCREEN_MIN_DELTA:
+            continue
+        fin_gain_cap = _native_max_plausible_gain(fin_delta)
+        if (
+            archive_threshold is not None
+            and not hc_needs_pass
+            and (entry_fitness + fin_gain_cap) < archive_threshold
+        ):
+            continue
+        passing.append(fin)
+    if not passing:
+        round_row = {
+            "family": "native_beam",
+            "backend": resolved_backend,
+            "tried": len(finalists),
+            "screen_baseline_fitness": round(screen_base, 2),
+            "screen_best_fitness": round(eff_screen_best, 2),
+            "screen_gain": round(screen_gain, 4),
+            "steps": [],
+            "status": "skipped_no_passing_finalist",
+        }
+        return deepcopy(raw), {
+            "backend": resolved_backend,
+            "ran": True,
+            "skipped_certification": True,
+            "reason": "no_screen_gain",
+            "min_screen_fitness": None,
+            "archive_threshold": archive_threshold,
+            "max_plausible_gain": max_plausible_gain,
+            "screen_baseline_fitness": screen_base,
+            "screen_best_fitness": eff_screen_best,
+            "screen_gain": screen_gain,
             "certified_count": 0,
             "improved": False,
             "stress_rejected": 0,
@@ -398,6 +551,7 @@ def refine_with_native_beam(
             and float(fin_cert_fit) < float(best.get("fitness") or 0.0) + MIN_GAIN
             and not (entry.playstyle == "hardcore" and not bool(best.get("hc_stress_passed", False)))
         ):
+            certified_count += 1
             rounds_log.append({
                 "family": "native_beam",
                 "backend": resolved_backend,
@@ -510,8 +664,12 @@ def refine_with_native_beam(
         "ran": True,
         "skipped_certification": False,
         "reason": "certified" if certified_count else "no_edited_finalist",
-        "min_screen_fitness": min_screen_fitness,
-        "screen_best_fitness": screen_best,
+        "min_screen_fitness": None,
+        "archive_threshold": archive_threshold,
+        "max_plausible_gain": max_plausible_gain,
+        "screen_baseline_fitness": screen_base,
+        "screen_best_fitness": eff_screen_best,
+        "screen_gain": screen_gain,
         "certified_count": certified_count,
         "improved": improved,
         "stress_rejected": stress_rejected,

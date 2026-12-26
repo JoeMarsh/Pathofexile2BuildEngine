@@ -6,8 +6,10 @@ version = 4
 name = "poe2_accel_ffi"
 version = "0.1.0"
 dependencies = [
+ "poe2_calcs",
  "poe2_graph",
  "poe2_moddb",
+ "poe2_patchdata",
  "poe2_search",
  "poe2_sim",
 ]
@@ -26,6 +28,14 @@ version = "0.1.0"
 [[package]]
 name = "poe2_moddb"
 version = "0.1.0"
+
+[[package]]
+name = "poe2_patchdata"
+version = "0.1.0"
+dependencies = [
+ "poe2_calcs",
+ "poe2_moddb",
+]
 
 [[package]]
 name = "poe2_search"

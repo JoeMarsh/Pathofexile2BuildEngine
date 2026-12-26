@@ -9,6 +9,7 @@ filmed totems dealt to bosses, counts the pause and charges the Mana of every sl
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -36,17 +37,46 @@ def paid(gem: GemInfo | None) -> bool:
 
 
 def price(stats: BuildStats, placed: dict[str, Any]) -> BuildStats:
-    """Damage for the slams of the totems while they stand, and the cost of every slam."""
-    if placed["name"] != SKILL or not allowed(RULE, PARTS[SKILL], actor=SKILL):
+    """Damage for the actions of the totems while they stand, and the cost of every cast or slam."""
+    name = str(placed.get("name") or "")
+    if name not in PARTS or not allowed(RULE, PARTS[name], actor=name):
         return stats
-    count, duration, placement = int(placed["count"]), float(placed["duration"]), float(placed["placement"])
+    count = int(placed.get("count") or 0)
+    duration = float(placed.get("duration") or 0.0)
+    placement = max(0.0, float(placed.get("placement") or 0.0))
+    reserved = float(placed.get("reserved") or 0.0)
+    free_spirit = float(getattr(stats, "spirit_unreserved", 0.0))
+    # Enforce Spirit reservation: unpaid or over-reserved Spirit funds zero active totems.
+    if (
+        count <= 0
+        or reserved <= 0.0
+        or not math.isfinite(reserved)
+        or not math.isfinite(free_spirit)
+        or free_spirit < 0.0
+    ):
+        return replace(
+            stats,
+            **{k: 0.0 for k in DAMAGE},
+            running_leech={},
+            placement_share=0.0,
+        )
     # Every totem is placed again once in its duration. Without the time for that, fewer of them stand.
     busy = count * placement / duration if duration > 0 else float("inf")
-    standing = min(1.0, 1 / busy) if busy > 0 else 0.0
+    if name == SKILL:
+        standing = min(1.0, 1.0 / busy) if busy > 0 else 0.0
+        slower = 1.0 / (1.0 + PAUSE)
+    else:
+        # Spell Totem has no AWT idle_after_animation pause (PoB2 already applies -25% cast speed),
+        # but placement cast time is still deducted from active casting time and costs scale by count.
+        active_frac = max(0.0, (duration - placement) / duration) if duration > 0 else 0.0
+        standing = min(active_frac, 1.0 / busy) if busy > 0 else active_frac
+        slower = 1.0
     share = min(cautious_rate(RULE), standing)
-    slower = 1 / (1 + PAUSE)
     return replace(
-        stats, **{k: getattr(stats, k) * share * slower for k in DAMAGE}, speed=stats.speed * slower,
-        **{k: getattr(stats, k) * count * standing for k in COSTS},  # `speed` counts the slams of one standing totem
+        stats,
+        **{k: getattr(stats, k) * share * slower for k in DAMAGE},
+        speed=stats.speed * slower,
+        **{k: getattr(stats, k) * count * standing for k in COSTS},  # `speed` counts the actions of one standing totem
         running_leech={k: (leech * share * slower, seconds) for k, (leech, seconds) in stats.running_leech.items()},
-        placement_share=min(1.0, busy))
+        placement_share=min(1.0, busy),
+    )

@@ -34,11 +34,11 @@ def test_paired_patterns_preserve_hit_limits_and_baseline():
         pytest.skip("local index needed")
     original = pack_pattern(wave), pack_pattern(wall)
     with experiment() as applied:
-        assert pack_pattern(wave)["waves"] != original[0]["waves"]
+        assert pack_pattern(wave)["waves"] == original[0]["waves"], "disproved even-spacing override stays removed"
         assert pack_pattern(wall)["segments"] != original[1]["segments"]
         assert pack_pattern(wall)["maxHits"] == original[1]["maxHits"] == 1
         assert _next_pack_fraction(wave, 3, 5) == _next_pack_fraction(wave, 3, 0)
-    assert applied == {"sunder_cascade_contact", "shield_wall_blast_shape", "waystone_adjacent_pack_exposure"}
+    assert applied == {"shield_wall_blast_shape", "waystone_adjacent_pack_exposure"}
     assert applied < set(ASSUMPTIONS)
     assert (pack_pattern(wave), pack_pattern(wall)) == original
 

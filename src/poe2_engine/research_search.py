@@ -5,12 +5,12 @@ from .mechanic_primitives import load_verified_interactions
 
 ASSUMPTIONS = {
     "waystone_adjacent_pack_exposure": "Adjacent packs align with the aim line at unchanged travel distance.",
-    "sunder_cascade_contact": "Sunder area centres are evenly spaced across the wave's reach.",
+    "sunder_cascade_contact": "Sunder shockwaves kill pack monsters outside the fissure corridor.",
     "shield_wall_blast_shape": "Shield Wall segments form a straight line at the same length and count.",
     "ghost_dance_shroud_recovery": "Start every encounter with three shrouds instead of none.",
     "blink_roll_availability": "Blink is ready for every reposition: 22% faster map travel and an evasive dodge.",
     "mirage_archer_uptime_credit": "Mirage Archer or Projected Mirage adds 28% boss damage from assumed uptime.",
-    "mirage_deadeye_uptime_credit": "Mirage Deadeye adds 25% boss damage from its duration over cooldown.",
+    "mirage_deadeye_uptime_credit": "Mirage Deadeye adds secondary-skill witness DPS scaled by duration over cooldown.",
     "fire_spell_on_hit_trigger_credit": "Fire Spell on Hit adds 15% boss damage from assumed trigger rate.",
     "infusion_remnant_supply_rates": "Named suppliers create and deliver infusion remnants at fixed estimated rates.",
     "shard_scavenger_reload_lift": "Shard Scavenger removes 55% of reload time whenever an ailment is consumed.",
@@ -54,11 +54,6 @@ def pack_pattern(geometry, scale=1.0):
     pattern = spatial_pattern(geometry, scale)
     if not pattern or _active.get() is None:
         return pattern
-    if (geometry.granted_effect_id == "SunderPlayer" and pattern["kind"] == "cascade"
-            and applying("sunder_cascade_contact")):
-        waves = pattern["waves"]
-        step = geometry.range_m * scale / len(waves)
-        return dict(pattern, waves=[[(i + .5) * step, r] for i, (_, r) in enumerate(waves)])
     if (geometry.granted_effect_id == "ShieldWallPlayer" and pattern["kind"] == "wall"
             and applying("shield_wall_blast_shape")):
         cells = pattern["segments"]

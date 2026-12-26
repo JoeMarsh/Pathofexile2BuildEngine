@@ -16,6 +16,8 @@ from .verifier import _probabilistic_uptime
 EXPOSURE_SUPPORTS = {"fire exposure": "ignite_chance", "lightning exposure": "shock_chance", "cold exposure": ""}
 EXPOSURE_SECONDS = SHOCK_SECONDS = CRITICAL_WEAKNESS_SECONDS = 8.0
 EXPOSING_CRY_SECONDS = 5.0  # for each warcry that hits, GrantedEffectStatSets 1649
+ORB_OF_STORMS_MAX_HITS = 6.0  # GrantedEffectStatSets 100: orb_of_storms_maximum_number_of_hits
+ORB_OF_STORMS_DURATION = 12.0  # GrantedEffectStatSets 100: base_skill_effect_duration = 12000 ms
 PRESENCE_METRES = 4.0
 # Share of the 6 seconds after a point in a 1.0 boss fight that the boss spends within 2.3 metres of where it stood.
 # Films: 41.75 of 103.5 s against ranged players and 62 of 124 s against melee players, 40% and 50%.
@@ -35,6 +37,37 @@ def two_active(chance: float, hits_per_second: float, seconds: float) -> float:
     if p >= 1 or n < 1:
         return min(1.0, max(0.0, n - 1))
     return max(0.0, 1 - (1 - p)**n - n * p * (1 - p)**(n - 1))
+
+
+def _exposure_hit_rate(w) -> float:
+    """Realized boss hit rate for a skill linked to an Exposure support (caps utility spam)."""
+    speed = max(0.0, float(getattr(w, "speed", 0.0) or 0.0))
+    if speed <= 0.0:
+        return 0.0
+    gem_low = str(getattr(w, "gem_name", "") or "").strip().lower()
+    if gem_low == "orb of storms":
+        # Client GrantedEffectStatSets 100: max 1 orb and at most 6 bolts per cast over its duration.
+        period = max(
+            EXPOSURE_SECONDS,
+            float(getattr(w, "duration", 0.0) or 0.0) or ORB_OF_STORMS_DURATION,
+            float(getattr(w, "cooldown", 0.0) or 0.0),
+        )
+        return min(speed, ORB_OF_STORMS_MAX_HITS / period)
+    if getattr(w, "index", 1) == 1 or getattr(w, "is_minion", False):
+        return speed
+    trig = max(0.0, float(getattr(w, "trigger_rate", 0.0) or 0.0))
+    if trig > 0.0:
+        return min(speed, trig)
+    lbl_low = str(getattr(w, "label", "") or "").strip().lower()
+    if lbl_low.startswith("combo ("):
+        period = max(4.0, float(getattr(w, "cooldown", 0.0) or 0.0))
+        return min(speed, 1.0 / period)
+    period = max(
+        EXPOSURE_SECONDS,
+        float(getattr(w, "duration", 0.0) or 0.0),
+        float(getattr(w, "cooldown", 0.0) or 0.0),
+    )
+    return min(speed, 1.0 / period)
 
 
 def exposure_lasts(witnesses, every=None) -> bool:
@@ -59,11 +92,17 @@ def exposure_lasts(witnesses, every=None) -> bool:
     if not linked or not allowed("exposure_support_ailment", "own_ailment_uptime"):
         return False
     for w, name in linked:
+        # Exposure supports require a Hit ("Supports any Skill that Hits"): reject fakeHit skills like Flame Wall.
+        if float(getattr(w, "average_damage", 0.0) or 0.0) <= 0.0:
+            continue
+        hit_rate = _exposure_hit_rate(w)
+        if hit_rate <= 0.0:
+            continue
         chance = EXPOSURE_SUPPORTS[name]
         if chance:
-            up = _probabilistic_uptime(getattr(w, chance), w.speed, EXPOSURE_SECONDS)
+            up = _probabilistic_uptime(getattr(w, chance), hit_rate, EXPOSURE_SECONDS)
         else:  # a boss is Frozen for 4 seconds at a time, half as long as the Exposure
-            up = 2 * freeze_uptime(w.freeze_buildup_per_use * w.speed)
+            up = 2 * freeze_uptime(w.freeze_buildup_per_use * hit_rate)
         if up >= .70:
             return True
     return False

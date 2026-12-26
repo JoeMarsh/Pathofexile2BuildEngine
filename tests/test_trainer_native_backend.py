@@ -218,7 +218,13 @@ def _fake_finalist(
     )
 
 
-def _fake_native_result(finalists, *, screen_best: float, backend: str = "rust-native"):
+def _fake_native_result(
+    finalists,
+    *,
+    screen_best: float,
+    screen_base: float = 60.0,
+    backend: str = "rust-native",
+):
     return native_search.NativeSearchResult(
         backend=backend,
         snapshot_ms=4.0,
@@ -230,7 +236,7 @@ def _fake_native_result(finalists, *, screen_best: float, backend: str = "rust-n
         oracle_traps=0,
         gpu_calls=0,
         gpu_kernel_ms=0.0,
-        screen_baseline_fitness=60.0,
+        screen_baseline_fitness=screen_base,
         screen_best_fitness=screen_best,
         screen_baseline_map_survival=0.95,
         screen_best_map_survival=1.0,
@@ -247,6 +253,7 @@ def test_archive_threshold_gate_skips_low_candidates_and_certifies_winners(gd, m
     raw = _make_entry("Deadeye", "Lightning Arrow", fitness=70.0).to_dict()
     reprice_calls: list[dict] = []
     received_kwargs: list[dict] = []
+    current_screen = [60.0, 65.0]  # [screen_base, screen_best]
 
     # Simulate sibling's updated signature WITH min_screen_fitness + use_static_node_cache
     def fake_run_with_threshold(
@@ -271,7 +278,12 @@ def test_archive_threshold_gate_skips_low_candidates_and_certifies_winners(gd, m
             "min_screen_fitness": min_screen_fitness,
             "use_static_node_cache": use_static_node_cache,
         })
-        return _fake_native_result([_fake_finalist(current_screen[0])], screen_best=current_screen[0], backend=backend)
+        return _fake_native_result(
+            [_fake_finalist(current_screen[1])],
+            screen_base=current_screen[0],
+            screen_best=current_screen[1],
+            backend=backend,
+        )
 
     def fake_restore(*a, **k):
         return NS(
@@ -292,22 +304,36 @@ def test_archive_threshold_gate_skips_low_candidates_and_certifies_winners(gd, m
     monkeypatch.setattr(tune_search, "reprice_entry", fake_reprice)
     monkeypatch.setattr(tune_search, "_entry_with", lambda *a: ArchiveEntry.from_dict(raw))
 
-    # Case A: Low-screened candidate (65.0 < 80.0 - 6.0 = 74.0) -> skips live reprice_entry completely!
-    current_screen = [65.0]
+    # Case A: Weak incumbent with tiny screen gain (64.0 + max(4.0, 2.0) = 68.0 < 80.0 - 6.0 = 74.0)
+    # -> skips live reprice_entry completely AND never passes raw 74.0 as min_screen_fitness!
+    weak_raw = _make_entry("Deadeye", "Lightning Arrow", fitness=64.0).to_dict()
+    current_screen[:] = [-150.0, -146.0]
     out_low, meta_low = tune_search.tune_entry(
-        NS(), gd, None, raw, seed=1, boss_runs=120, map_runs=84,
+        NS(), gd, None, weak_raw, seed=1, boss_runs=120, map_runs=84,
         backend="rust-native", archive_best_fitness=80.0, archive_screen_margin=6.0,
     )
     assert reprice_calls == []
     assert meta_low["native_beam"]["skipped_certification"] is True
     assert meta_low["native_beam"]["reason"] == "below_archive_threshold"
     assert received_kwargs[-1]["skip_baseline_reprice"] is True
-    assert received_kwargs[-1]["min_screen_fitness"] == pytest.approx(74.0)
+    assert received_kwargs[-1]["min_screen_fitness"] is None
     assert received_kwargs[-1]["use_static_node_cache"] is True
-    assert out_low["fitness"] == 70.0
+    assert out_low["fitness"] == 64.0
 
-    # Case B: Borderline winner inside the safe margin (75.0 >= 74.0) -> NOT dropped, certified in live PoB2!
-    current_screen = [75.0]
+    # Case A2: Zero native screen gain (even on strong incumbent) -> skips certification cleanly!
+    current_screen[:] = [-150.0, -150.0]
+    out_flat, meta_flat = tune_search.tune_entry(
+        NS(), gd, None, raw, seed=1, boss_runs=120, map_runs=84,
+        backend="rust-native", archive_best_fitness=70.0, archive_screen_margin=6.0,
+    )
+    assert reprice_calls == []
+    assert meta_flat["native_beam"]["skipped_certification"] is True
+    assert meta_flat["native_beam"]["reason"] == "no_screen_gain"
+    assert out_flat["fitness"] == 70.0
+
+    # Case B: Negative Rust-scale winner (-150.0 -> -135.0, +15 native delta) on borderline build
+    # (70.0 + 7.5 >= 74.0) -> scale-invariant gate does NOT falsely skip; certifies in live PoB2!
+    current_screen[:] = [-150.0, -135.0]
     out_border, meta_border = tune_search.tune_entry(
         NS(), gd, None, raw, seed=1, boss_runs=120, map_runs=84,
         backend="rust-native", archive_best_fitness=80.0, archive_screen_margin=6.0,
@@ -315,9 +341,10 @@ def test_archive_threshold_gate_skips_low_candidates_and_certifies_winners(gd, m
     assert len(reprice_calls) == 1
     assert meta_border["native_beam"]["skipped_certification"] is False
     assert meta_border["native_beam"]["certified_count"] == 1
+    assert received_kwargs[-1]["min_screen_fitness"] is None
     assert out_border["fitness"] == 78.5 and out_border["verified"] is True
 
-    # Case C: Archive-beating finalist (84.0 >= 74.0) with older signature WITHOUT optional kwargs -> still works!
+    # Case C: Archive-beating finalist with older signature WITHOUT optional kwargs -> still works!
     reprice_calls.clear()
 
     def fake_run_legacy_sig(
@@ -325,7 +352,7 @@ def test_archive_threshold_gate_skips_low_candidates_and_certifies_winners(gd, m
         rounds=3, top_k_certify=1, skip_baseline_reprice=False, cert_boss_runs=120, cert_map_runs=84, seed=50000,
     ):
         assert skip_baseline_reprice is True
-        return _fake_native_result([_fake_finalist(84.0)], screen_best=84.0, backend=backend)
+        return _fake_native_result([_fake_finalist(84.0)], screen_base=60.0, screen_best=84.0, backend=backend)
 
     monkeypatch.setattr(native_search, "run_native_search_and_certify", fake_run_legacy_sig)
     out_win, meta_win = tune_search.tune_entry(

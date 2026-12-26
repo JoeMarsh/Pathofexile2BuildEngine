@@ -35,6 +35,9 @@ from poe2_engine.rotation_optimizer import WEAPON_OR_SKILL_SWAP_SECONDS
 
 DEFAULT_BOSS_HITBOX_RADIUS_M = 0.50
 SUSTAINED_HORIZON_SECONDS = 60.0
+LIGHTNING_ARROW_ROD_BURST_DELAY_S = 0.10  # skill_lightning_rod_burst_delay_ms_override_on_damaging_lightning_rod = 100
+DEFAULT_ROD_BURST_DELAY_S = 0.50  # default Lightning Rod charge-up delay without Lightning Arrow's 100ms override
+LIGHTNING_ROD_BOSS_ROAM_RADIUS_M = 4.0  # conservative moving-boss arena radius (4m off-boss rods miss in Control 2)
 
 
 @dataclass(frozen=True)
@@ -119,6 +122,7 @@ def proxy_actor_from_witness(
     stat_ids: tuple[str, ...] = (),
     destroy_on_hit: bool = False,
     unlimited_bell_hits: bool = False,
+    chains: int | None = None,
 ) -> ProxyActor:
     """Convert a PoB2 `GroupWitness` (and optional `ResolvedSkillGeometry`) into a `ProxyActor`.
 
@@ -155,6 +159,15 @@ def proxy_actor_from_witness(
         float(getattr(witness, "cooldown", 0.0) or 0.0),
         float(getattr(geo, "cooldown_s", 0.0) or 0.0),
     )
+    resolved_chains = (
+        max(0, int(chains))
+        if chains is not None
+        else max(
+            0,
+            int(round(float(getattr(witness, "chain_count", 0) or getattr(witness, "chains", 0) or 0))),
+            int(round(float(getattr(geo, "chain", 0) or getattr(geo, "chain_count", 0) or 0))) if geo is not None else 0,
+        )
+    )
     return ProxyActor(
         name=str(getattr(witness, "gem_name", "") or ""),
         average_hit=avg_hit,
@@ -167,6 +180,7 @@ def proxy_actor_from_witness(
         blast_radius_m=radius_m,
         aoe_mod=aoe_mod,
         weapon_set=int(getattr(witness, "weapon_set", 1) or 1),
+        chains=resolved_chains,
         decay_on_hit=float(getattr(witness, "decay_on_hit", 0.0) or 0.0),
         unlimited_bell_hits=unlimited_bell_hits,
         destroy_on_hit=destroy_on_hit,
@@ -224,8 +238,9 @@ def compute_spatial_overlap(
         # Linear / arc wall placed tangent to or across the boss: center segment + symmetric flanks
         geo_cap = 1 + 2 * int(math.floor(r_eff / d))
     else:
-        # Clustered objects (bells, pillars, spikes, lightning rods) placed around the boss
-        cluster_r = max(0.6, d * 0.75)
+        # Clustered objects (bells, pillars, spikes, lightning rods) placed around a boss:
+        # footprint radius scales with sqrt(n_spawned) rather than packing every object into 0.6 m.
+        cluster_r = max(0.6, d * math.sqrt(max(1, n_spawned)))
         if r_eff >= cluster_r:
             geo_cap = n_spawned
         else:
@@ -689,11 +704,27 @@ def price_proxy_rotation(
         )
 
     elif mode == "chain_burst":
-        # Lightning Rod chain-triggered bursts
-        n_placed = k_overlap
+        # Lightning Rod chain-triggered bursts (experimental hypothesis; strictly unpaid when allow_tier2=False).
+        # Scale moving-boss rod proximity conservatively when `rods_on_boss` is not supported, respect actual
+        # consumer `chains` (conservative 1 when unknown instead of hardcoded 2), and enforce the 100ms
+        # Lightning Arrow burst delay cap (<= 10 Hz/rod; 500ms default without LA's override).
+        rod_prox_frac = (
+            1.0
+            if rule.part_supported("rods_on_boss")
+            else min(1.0, (max(0.0, eff_blast_r_m) / LIGHTNING_ROD_BOSS_ROAM_RADIUS_M) ** 2)
+        )
+        n_placed = max(1, int(math.floor(k_overlap * rod_prox_frac)))
+        k_overlap = n_placed
         per_rod_triggers = float(obj.hit_limit or 6)
-        chains_per_use = max(1, consumer.chains or 2)
-        trigger_rate_total = consumer_rate * consumer.hit_prob * min(n_placed, chains_per_use)
+        chains_per_use = max(1, int(consumer.chains)) if int(consumer.chains or 0) > 0 else 1
+        has_la_delay_override = (
+            "skill_lightning_rod_burst_delay_ms_override_on_damaging_lightning_rod" in set(consumer.stat_ids or ())
+            or consumer.name.strip().lower() == "lightning arrow"
+        )
+        burst_delay_s = LIGHTNING_ARROW_ROD_BURST_DELAY_S if has_la_delay_override else DEFAULT_ROD_BURST_DELAY_S
+        max_rate_per_rod = 1.0 / burst_delay_s
+        raw_trigger_rate = consumer_rate * consumer.hit_prob * min(n_placed, chains_per_use)
+        trigger_rate_total = min(raw_trigger_rate, n_placed * max_rate_per_rod)
         t_exhaust = min(duration_s, (n_placed * per_rod_triggers) / max(0.1, trigger_rate_total))
         t_place = n_placed * spawner_action_s + swap_s
         cycle_s = max(0.25, spawner_cd_s, t_place + t_exhaust)
@@ -703,7 +734,10 @@ def price_proxy_rotation(
         raw_dps = total_dmg / cycle_s
         cycle_mana = (n_placed * spawner_mana) + (consumer_uses * consumer.mana_cost)
         cycle_life = (n_placed * spawner_life) + (consumer_uses * consumer.life_cost)
-        note = f"chain_burst: {n_placed}x proxy, {total_triggers:.1f} bursts over {cycle_s:.2f}s"
+        note = (
+            f"chain_burst: {n_placed}x proxy (prox={rod_prox_frac:.2f}, chains={chains_per_use}, "
+            f"delay={burst_delay_s*1000:.0f}ms), {total_triggers:.1f} bursts over {cycle_s:.2f}s"
+        )
 
     elif mode == "decay_detonation":
         # Tier 2 hypothesis: Herald of Chayula / Dreamer's Wrath on friendly Ice Crystals

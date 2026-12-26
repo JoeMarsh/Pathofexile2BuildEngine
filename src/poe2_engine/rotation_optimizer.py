@@ -163,19 +163,30 @@ def warcry_period(gw: GroupWitness) -> float:
 
 
 def utility_upkeep(groups: list[GroupWitness] | None, one_button: bool = False) -> float:
-    """Mana per second for curses, Marks, Offerings and warcries that are kept up for the whole fight."""
+    """Mana per second for curses, Marks, Offerings, warcries, and active Exposure utilities."""
+    from .official_credit import allowed
+
     total = 0.0
     wall = any(g.index == 1 and g.gem_name.strip().lower() == "shield wall" for g in groups or ())
     for g in () if one_button else groups or ():
-        if warcry_period(g) and g.index != 1 and not wall and not g.label.lower().startswith(
+        lbl_low = g.label.lower()
+        if warcry_period(g) and g.index != 1 and not wall and not lbl_low.startswith(
                 ("combo (", "clear", "set-2 clear", "travel (")):  # a wall and a combo pay their own cries
             total += g.mana_cost / warcry_period(g)
             continue
         if (g.index == 1 or g.is_reservation or g.is_meta or g.is_herald or g.trigger_rate or g.mana_cost <= 0
-                or not (g.is_curse or g.is_mark or "offering" in g.gem_name.lower())
-                or g.label.lower().startswith(("clear", "set-2 clear", "travel ("))):
+                or lbl_low.startswith(("clear", "set-2 clear", "travel ("))):
             continue
-        total += g.mana_cost / (max(g.duration, g.cooldown) or 8.0)
+        if g.is_curse or g.is_mark or "offering" in g.gem_name.lower():
+            total += g.mana_cost / (max(g.duration, g.cooldown) or 8.0)
+            continue
+        # Charge Mana/s for Exposure utility casts (e.g. Exposure (Flame Wall), Exposure (Orb of Storms))
+        # whenever exposure_support_ailment is enabled; stays 0 officially so verified scores never shift.
+        if (lbl_low.startswith("exposure (") and g.gem_name.strip().lower() != "frost bomb"
+                and allowed("exposure_support_ailment", "own_ailment_uptime", actor=g.gem_name,
+                            action="exposure_upkeep", source="rotation_optimizer")):
+            period = max(8.0, float(g.duration or 0.0), float(g.cooldown or 0.0))
+            total += g.mana_cost / period
     return total
 
 
@@ -417,8 +428,16 @@ def evaluate_tier1_proxy_rotation(
                 )
             co_stat_ids = tuple(sorted(raw_co_stats or ()))
             co_destroy = "destroy_frost_wall_segment_on_hit" in co_stat_ids
+            co_chains = None
+            if co_gw.index == 1:
+                st_chains = int(round(float(getattr(stats, "chain_count", 0.0) or 0.0)))
+                gw_chains = int(round(float(getattr(co_gw, "chain_count", 0.0) or 0.0)))
+                geo_chains = int(round(float(getattr(co_geo, "chain", 0.0) or 0.0))) if co_geo is not None else 0
+                if max(st_chains, gw_chains, geo_chains) > 0:
+                    co_chains = max(st_chains, gw_chains, geo_chains)
             co_actor = proxy_actor_from_witness(
                 co_gw, geo=co_geo, tags=co_tags, stat_ids=co_stat_ids, destroy_on_hit=co_destroy,
+                chains=co_chains,
             )
             res = price_proxy_rotation(
                 obj_spec,

@@ -501,6 +501,26 @@ def is_unviable_sustained_captured_minion(cm: CapturedMinionInfo | None) -> bool
     return False
 
 
+def is_high_tier_combat_beast(cm: CapturedMinionInfo | None) -> bool:
+    """Return True for viable high-tier combat Beasts purely from extracted PoB2 combat stats.
+
+    Upstream PoB2 `Spectres.lua` only flags a small curated subset with `recommendedBeast`.
+    Promoting viable non-suicidal beasts with strong base damage, survivability, and multi-skill
+    kits (`damage >= 1.8`, `life >= 1.8`, `skill_count >= 3` or `damage >= 2.2`, `life >= 2.0`,
+    `skill_count >= 2`) keeps high-tier combat beasts cleanly recommended without name hardcoding.
+    """
+    if cm is None or cm.kind != "beast" or is_unviable_sustained_captured_minion(cm):
+        return False
+    if cm.recommended:
+        return True
+    if cm.attack_time <= 0.05 or cm.attack_time > 2.5:
+        return False
+    return (
+        (cm.damage >= 1.8 and cm.life >= 1.8 and cm.skill_count >= 3)
+        or (cm.damage >= 2.2 and cm.life >= 2.0 and cm.skill_count >= 2)
+    )
+
+
 @dataclass(frozen=True)
 class SkillUnlockInfo:
     """Data-driven campaign unlock metadata for active & tier-0 bound/ascendancy/item-granted skills."""
@@ -1832,6 +1852,8 @@ def load_game_data(cache_dir: Path = CACHE_DIR, auto_extract: bool = True) -> Ga
                         min_spawn_level=int(row.get("minSpawnLevel", 0) or 0),
                         min_spawn_zone=str(row.get("minSpawnZone") or ""),
                     )
+                    if kind_lbl == "beast" and not info.recommended and is_high_tier_combat_beast(info):
+                        info.recommended = True
                     target_list.append(info)
                     captured_by_id.setdefault(mid, info)
         except Exception:

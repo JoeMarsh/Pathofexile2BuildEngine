@@ -1150,6 +1150,24 @@ def _is_zero_spirit_ascendancy(game_data: GameData, asc_name: str) -> bool:
     return bool(_ZERO_SPIRIT_RE.search(_asc_text_map(game_data).get(asc_name, "")))
 
 
+def _asc_spell_leech_notable(game_data: GameData, asc_name: str) -> str:
+    """Return an ascendancy notable granting Spell Damage Leeched as Life (e.g. Vitality Siphon), purely from tree.json."""
+    cache_attr = "_stage1_asc_spell_leech_cache"
+    cache = getattr(game_data, cache_attr, None)
+    if cache is None:
+        cache = {}
+        for nd in game_data.nodes.values():
+            aname = str(nd.get("ascendancyName") or "").strip()
+            nname = str(nd.get("name") or "").strip()
+            if not aname or not nname or not nd.get("isNotable"):
+                continue
+            txt = " ".join(str(s) for s in (nd.get("stats") or ())).lower()
+            if "spell damage leeched as life" in txt:
+                cache.setdefault(aname, nname)
+        setattr(game_data, cache_attr, cache)
+    return str(cache.get(asc_name, "") or "")
+
+
 def _roman_rank(name: str) -> int:
     m = re.search(r"\b(III|II|I)\s*$", name)
     if not m:
@@ -2112,6 +2130,7 @@ def _generate_ailment_dot_packages(
                 continue
             asc_score, _, asc, _ = ranked_ascs[0]
             def_prof = _defense_profile_for_gem(gem, asc.name)
+            req_notable = _asc_spell_leech_notable(game_data, asc.name) if ("spell" in etags and "attack" not in etags) else ""
             label_tail = f" + {partner_name}" if partner_name else ""
             pkg = _build_package(
                 family="ailment_dot_core",
@@ -2121,6 +2140,7 @@ def _generate_ailment_dot_packages(
                 weapon_family=weapon,
                 offense_profile=off_prof,
                 defense_profile=def_prof,
+                required_ascendancy_notable=req_notable,
                 locked_supports=[s.name for s in sups],
                 partner_skill=partner_name,
                 locked_partner_supports=partner_sups,
@@ -2282,17 +2302,38 @@ def _generate_skill_granting_packages(
                 full_sups = _pick_non_conflicting_supports(
                     game_data,
                     hgem,
-                    support_buckets["damage"] + support_buckets["cast_speed"],
-                    limit=min(4, tier_cfg.support_slots),
+                    support_buckets["chaos_dot"] + support_buckets["damage"] + support_buckets["cast_speed"] + support_buckets["crit"],
+                    limit=tier_cfg.support_slots,
                     seed_supports=seed_sups,
+                    exclude_names_low=frozenset({"overabundance i", "overabundance ii"}) if len(seed_sups) >= 3 else frozenset(),
                 )
+                if len(full_sups) < tier_cfg.support_slots:
+                    compat_fill = [
+                        (1.0, s)
+                        for s in game_data.get_compatible_supports(
+                            hgem,
+                            max_level=tier_cfg.character_level,
+                            limit=30,
+                            allow_lineage=(not tier_cfg.is_ssf and is_lineage_allowed_for_tier(tier_cfg.name, tier_cfg.character_level)),
+                        )
+                        if not s.is_lineage and "overabundance" not in s.name.lower()
+                    ]
+                    full_sups = _pick_non_conflicting_supports(
+                        game_data,
+                        hgem,
+                        compat_fill,
+                        limit=tier_cfg.support_slots,
+                        seed_supports=full_sups,
+                    )
                 ranked_ascs = _rank_archetype_ascs(
                     game_data,
                     by_skill[hgem.name],
                     affinity_cache,
                     bonus_keywords=("curse", "chaos", "spell", "cast speed", "area"),
                 )
-                for a_idx, (asc_score, _, asc, _) in enumerate(ranked_ascs[:2]):
+                asc_limit = 4 if hgem.name.lower() == "despair" else 2
+                for a_idx, (asc_score, _, asc, _) in enumerate(ranked_ascs[:asc_limit]):
+                    req_notable = _asc_spell_leech_notable(game_data, asc.name)
                     pkg = _build_package(
                         family="skill_granting_core",
                         label=f"{asc.name} {hgem.name} + {sup.name} ({edge.bridge_name})",
@@ -2302,11 +2343,12 @@ def _generate_skill_granting_packages(
                         offense_profile="hit_crit",
                         defense_profile=_defense_profile_for_gem(hgem, asc.name),
                         locked_uniques=(enabler_unique,),
+                        required_ascendancy_notable=req_notable,
                         locked_supports=[s.name for s in full_sups],
                         rule_ids=rids,
                         tier=resolve_rules_tier(rids, registry),
                     )
-                    _emit(32.0 + asc_score * 0.35 - a_idx * 2.0, pkg)
+                    _emit(32.0 + asc_score * 0.35 - a_idx * 1.5, pkg)
             continue
 
         # Ailment-consuming spell-granting supports (e.g. Elemental Discharge -> Tier 2)
@@ -2384,11 +2426,18 @@ def _generate_skill_granting_packages(
                 continue
             wfam = _weapon_type_for_skill(hgem, game_data)
             is_1h = wfam in ("Dagger", "Claw", "One Hand Sword", "One Hand Axe", "One Hand Mace", "Flail")
+            decay_sup_pool = (
+                support_buckets["attack_speed"]
+                + support_buckets["chaos_dot"]
+                + support_buckets["duration"]
+                + support_buckets["damage"]
+            )
             sups = _pick_non_conflicting_supports(
                 game_data,
                 hgem,
-                support_buckets["attack_speed"] + support_buckets["duration"] + support_buckets["damage"],
+                decay_sup_pool,
                 limit=min(3, tier_cfg.support_slots),
+                exclude_names_low=frozenset({"brutality i", "brutality ii", "brutality iii", "pure brutality"}),
             )
             pkg = _build_package(
                 family="skill_granting_core",

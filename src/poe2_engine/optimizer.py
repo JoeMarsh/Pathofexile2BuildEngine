@@ -20,7 +20,7 @@ from poe2_engine.data_extractor import (
     support_family_keys,
 )
 from poe2_engine.economy import EconomySnapshot, is_lineage_allowed_for_tier, price_of_lineage_support
-from poe2_engine.gear import GearPlan, generated_loadout_items, synthesize_gear_plan
+from poe2_engine.gear import GearPlan, ensure_legal_offhand, generated_loadout_items, synthesize_gear_plan
 from poe2_engine.pob_runtime import EvaluationResult, PoBWorker
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.scoring import BuildScore, normalize_playstyle, score_evaluation, select_diverse_top_n
@@ -186,7 +186,13 @@ def candidate_captured_minions(
         pool.sort(
             key=lambda b: (
                 1 if (allow_unique and b.is_unique_boss) else 0,
-                b.damage * (1.0 + b.crit_chance / 100.0) / max(0.4, b.attack_time),
+                1 if (b.recommended and b.life >= 1.5) else 0,
+                b.damage
+                * (1.0 + b.crit_chance / 100.0)
+                * (1.0 + 0.08 * min(6, max(0, b.skill_count - 1)))
+                / max(0.4, b.attack_time),
+                b.life,
+                b.skill_count,
                 b.crit_chance,
                 b.name,
                 b.id,
@@ -295,11 +301,12 @@ MULTI_HIT_SKILL_COUNTS: dict[str, int] = {
 
 # PoE2 0.5 Support gems socketed onto Spirit buffs (with exact PoB2 0.5 Spirit reservation costs)
 SPIRIT_SUPPORT_MAP: dict[str, list[tuple[str, int]]] = {
-    "convalescence": [("Prolonged Duration II", 0), ("Vitality II", 40)],
+    "convalescence": [("Prolonged Duration II", 0), ("Vitality II", 40), ("Clarity II", 20)],
     "mana remnants": [("Clarity II", 20), ("Mysticism II", 30)],
     "ghost dance": [("Cannibalism II", 30), ("Precision II", 20)],
-    "wind dancer": [("Blind II", 0), ("Magnified Area II", 0), ("Precision II", 20)],
-    "time of need": [("Vitality II", 40), ("Herbalism II", 30)],
+    "wind dancer": [("Blind II", 0), ("Magnified Area II", 0), ("Precision II", 20), ("Vitality II", 40)],
+    "time of need": [("Vitality II", 40), ("Clarity II", 20), ("Herbalism II", 30)],
+    "arctic armour": [("Vitality II", 40), ("Clarity II", 20)],
     "herald of thunder": [("Magnified Area II", 0), ("Elemental Armament II", 0)],
     "herald of ice": [("Magnified Area II", 0), ("Culling Strike II", 0)],
     "herald of ash": [("Magnified Area II", 0)],
@@ -355,11 +362,11 @@ SPIRIT_OFFENSIVE_PRIORITIES: list[tuple[str, list[str]]] = [
 
 # Preferred Defensive & Sustain Spirit buffs by defense profile / skill archetype
 SPIRIT_DEFENSIVE_PRIORITIES: dict[str, list[str]] = {
-    "es_hybrid": ["Convalescence", "Mana Remnants", "Arctic Armour"],
+    "es_hybrid": ["Convalescence", "Time of Need", "Mana Remnants", "Arctic Armour"],
     "evasion_es": ["Wind Dancer", "Ghost Dance", "Convalescence"],
     "ci_es": ["Convalescence", "Grim Feast", "Mana Remnants", "Arctic Armour"],
     "ci_evasion_es": ["Wind Dancer", "Ghost Dance", "Convalescence", "Grim Feast"],
-    "life_evasion": ["Wind Dancer", "Alchemist's Boon"],
+    "life_evasion": ["Wind Dancer", "Alchemist's Boon", "Time of Need"],
     "life_armour": ["Magma Barrier", "Time of Need", "Iron Ward", "Scavenged Plating", "Alchemist's Boon"],
 }
 
@@ -922,6 +929,7 @@ def _pick_utility_skill_groups(
     )
     if toads.carries(main_gem):  # the toads deal Chaos damage, whatever their curse is
         curse_name = "Temporal Chains" if main_gem.name == "Despair" else "Despair"
+    suppress_second_curse = toads.forbids_other_curses(main_gem)
 
     ks_low_util = {str(k).strip().lower() for k in (allocated_keystones or ())}
     has_whispers_of_doom = "whispers of doom" in ks_low_util and "no spirit" not in ks_low_util
@@ -940,7 +948,7 @@ def _pick_utility_skill_groups(
         if is_meta:
             used_spirit += max(100, main_gem.spirit_cost)
         avail_1b_sp = exact_unreserved_spirit if exact_unreserved_spirit > 0 else (max_spirit - used_spirit)
-        if not is_spirit_minion and not is_tamed_comp and not is_meta and avail_1b_sp >= 60:
+        if not suppress_second_curse and not is_spirit_minion and not is_tamed_comp and not is_meta and avail_1b_sp >= 60:
             bl = _gem_entry("Blasphemy")
             cu = _gem_entry(curse_name)
             cu2 = _gem_entry(def_second_curse) if (has_whispers_of_doom and avail_1b_sp >= 120) else None
@@ -1019,7 +1027,8 @@ def _pick_utility_skill_groups(
     #    - When non-Quarterstaff build has >= 60 verified idle unreserved Spirit, upgrade manual Curse to Blasphemy!
     #    - On Quarterstaff melee attacks (Lv9+), collapse Curse + Mark (+ Ailith's Chimes Power Charge) into Hand of Chayula!
     can_use_blasphemy = (
-        not is_spirit_minion
+        not suppress_second_curse
+        and not is_spirit_minion
         and not is_tamed_comp
         and not is_meta
         and not (is_minion and main_gem.spirit_cost == 0)
@@ -1105,7 +1114,7 @@ def _pick_utility_skill_groups(
                 })
                 added_gem_names.add("hand of chayula")
 
-    if curse_name.lower() not in added_gem_names:
+    if not suppress_second_curse and curse_name.lower() not in added_gem_names:
         c_gems = _attach_supports(curse_name, ("Heightened Curse", "Focused Curse"), max_sups=2)
         if c_gems:
             groups.append({
@@ -1378,23 +1387,30 @@ def _pick_utility_skill_groups(
             added_gem_names.add("snipe")
 
     if is_minion:
-        # 0-Spirit Command/Summon Minions (e.g. Disciple of Varashta Djinn: Kelari, Navira, Ruzhan) leave
-        # the full 200-400 Spirit pool free -> deploy a matching-element Skeletal Army alongside the Djinn!
-        # (Exclude Tamed Companion, which reserves 25-47.4% of Max Spirit dynamically!)
-        # All swarms of Ravenous Swarm share one small reservation, so it leaves the pool to an army as well.
+        is_single_companion = ("companion" in tags) or mlow in ("wild protector", "tamed companion")
+        # 0-Spirit Command/Summon Minions (e.g. Disciple of Varashta Djinn, Spirit Walker Wild Protector) leave
+        # the full Spirit pool free; Tamed Companion reserves ~42% of Max Spirit dynamically, leaving ~55% free!
+        # For single-target Companions (Wild Protector / Tamed Companion), deploy an AoE Skeleton army
+        # (Skeletal Arsonist with Magnified Area + Multishot) so companion_area > 0 improves pack coverage cleanly!
         if leaves_spirit_to_an_army(main_gem) and mlow != "tamed companion":
             used_sp = main_gem.spirit_cost + sum(max(0, sg.spirit_cost) for sg in (spirit_gems or ()))
             avail_sp = max(0, max_spirit - used_sp)
             if main_gem.spirit_cost:
                 avail_sp = max(45, avail_sp)  # The finished build has more Spirit than this estimate and sizes the army.
             if avail_sp >= 45:
-                army_name, army_sups = (
-                    ("Skeletal Frost Mage", ("Cold Penetration", "Feeding Frenzy II", "Minion Mastery", "Multishot II"))
-                    if "cold" in tags else
-                    ("Skeletal Arsonist", ("Fire Penetration II", "Feeding Frenzy II", "Minion Mastery", "Multishot II"))
-                    if "fire" in tags else
-                    ("Skeletal Reaver", ("Brutality III", "Feeding Frenzy II", "Minion Mastery", "Martial Tempo"))
-                )
+                if is_single_companion and "area" not in tags:
+                    army_name, army_sups = (
+                        "Skeletal Arsonist",
+                        ("Magnified Area II", "Multishot II", "Feeding Frenzy II", "Minion Mastery"),
+                    )
+                else:
+                    army_name, army_sups = (
+                        ("Skeletal Frost Mage", ("Cold Penetration", "Feeding Frenzy II", "Minion Mastery", "Multishot II"))
+                        if "cold" in tags else
+                        ("Skeletal Arsonist", ("Fire Penetration II", "Feeding Frenzy II", "Minion Mastery", "Multishot II"))
+                        if "fire" in tags else
+                        ("Skeletal Reaver", ("Brutality III", "Feeding Frenzy II", "Minion Mastery", "Martial Tempo"))
+                    )
                 if army_name.lower() not in added_gem_names:
                     a_gems = _attach_supports(army_name, army_sups, max_sups=4, fallback_from_pob=True)
                     if a_gems:
@@ -1440,6 +1456,27 @@ def _pick_utility_skill_groups(
                             "gems": a_gems,
                         })
                         added_gem_names.add(army_name.lower())
+        elif mlow == "tamed companion":
+            # Tamed Companion reserves ~42% of Max Spirit; use a conservative share of remaining Spirit
+            # for an AoE Skeletal Arsonist pack-clear squad when Spirit headroom allows.
+            used_sp = int(round(max_spirit * 0.45)) + sum(max(0, sg.spirit_cost) for sg in (spirit_gems or ()))
+            avail_tc_sp = max(0, max_spirit - used_sp)
+            if avail_tc_sp >= 80 and "skeletal arsonist" not in added_gem_names:
+                a_gems = _attach_supports(
+                    "Skeletal Arsonist",
+                    ("Magnified Area II", "Multishot II", "Feeding Frenzy II", "Minion Mastery"),
+                    max_sups=4,
+                    fallback_from_pob=True,
+                )
+                if a_gems:
+                    a_gems[0]["count"] = max(1, min(3, avail_tc_sp // 45))
+                    groups.append({
+                        "label": "Minion Army (Skeletal Arsonist)",
+                        "enabled": True,
+                        "includeInFullDPS": True,
+                        "gems": a_gems,
+                    })
+                    added_gem_names.add("skeletal arsonist")
         elif "persistent" in tags and "undead" in tags and main_gem.spirit_cost > 0:
             # Universal Muster Reviving Undead Minion Zoo:
             # Pair 1x Skeletal Cleric (~18-20 Spirit at Lv20: heals/revives army + Muster stack) and
@@ -1498,6 +1535,34 @@ def _pick_utility_skill_groups(
                     "gems": rm_gems,
                 })
                 added_gem_names.add("rolling magma")
+        # Single-companion builds (Wild Protector, Tamed Companion): pair a legal 0-Spirit secondary
+        # pack-clear skill so single-target companions never collapse to cov = 1.00 on map packs.
+        if is_single_companion and not one_button:
+            for c_clear in companion_clear_candidates(
+                game_data,
+                main_gem,
+                weapon_type=weapon_type,
+                offense_profile=offense_profile,
+                max_level=100,
+                limit=3,
+            ):
+                if c_clear.name.lower() in added_gem_names:
+                    continue
+                cc_gems = _attach_supports(
+                    c_clear.name,
+                    ("Magnified Area II", "Rapid Casting II", "Multishot II", "Chain III"),
+                    max_sups=3,
+                    fallback_from_pob=True,
+                )
+                if cc_gems:
+                    groups.append({
+                        "label": f"Clear ({c_clear.name})",
+                        "enabled": True,
+                        "includeInFullDPS": False,
+                        "gems": cc_gems,
+                    })
+                    added_gem_names.add(c_clear.name.lower())
+                    break
         # A Skeleton build does not send a second fighter to the spike with every cast.
         second = () if game_data.gem_has_skill_type(main_gem, "CreatesSkeletonMinion") else ("Danse Macabre",)
         po_gems = _attach_supports("Pain Offering", (*second, "Prolonged Duration II", "Magnified Area II"), max_sups=3)
@@ -1517,6 +1582,44 @@ def _pick_utility_skill_groups(
             e_gems = _attach_supports(exp_pair[0], exp_sups, max_sups=len(exp_sups))
             if len(e_gems) >= 2:
                 groups.append({"label": f"Exposure ({exp_pair[0]})", "enabled": True, "includeInFullDPS": False, "gems": e_gems})
+        # Slow-burst curse toads (FIRST_BURST = 1.5s) and chaining-only spells (no area/projectile tag,
+        # e.g. Exsanguinate) need a fast AoE pack-clear skill so map packs don't overwhelm low-recovery casters.
+        needs_spell_clear = (
+            not one_button
+            and not any(str(g.get("label", "")).lower().startswith(("clear", "set-2 clear")) for g in groups)
+            and (
+                toads.carries(main_gem)
+                or ("chaining" in tags and "area" not in tags and "projectile" not in tags)
+            )
+        )
+        if needs_spell_clear:
+            from poe2_engine.synergy import candidate_clear_skills
+
+            spell_clear_cands = candidate_clear_skills(main_gem, game_data, limit=4)
+            if not spell_clear_cands:
+                spell_clear_cands = companion_clear_candidates(
+                    game_data, main_gem, weapon_type=weapon_type, offense_profile=offense_profile, limit=3
+                )
+            for sc_gem in spell_clear_cands:
+                if sc_gem.name.lower() in added_gem_names:
+                    continue
+                if toads.carries(main_gem) and sc_gem.name.lower() == "contagion":
+                    continue
+                sc_gems = _attach_supports(
+                    sc_gem.name,
+                    ("Magnified Area II", "Rapid Casting II", "Chain III", "Multishot II"),
+                    max_sups=3,
+                    fallback_from_pob=True,
+                )
+                if sc_gems:
+                    groups.append({
+                        "label": f"Clear ({sc_gem.name})",
+                        "enabled": True,
+                        "includeInFullDPS": False,
+                        "gems": sc_gems,
+                    })
+                    added_gem_names.add(sc_gem.name.lower())
+                    break
     else:
         # Attack builds: strictly 1 Mark max (skip if combo partner already added any Mark!)
         has_any_mark = any(" mark" in nm or nm.endswith("mark") for nm in added_gem_names)
@@ -1953,6 +2056,125 @@ def _has_shield_offhand(main_gem: GemInfo, weapon_type: str = "") -> bool:
     return True
 
 
+def companion_clear_candidates(
+    game_data: GameData,
+    main_gem: GemInfo,
+    weapon_type: str = "",
+    offense_profile: str = "",
+    max_level: int = 100,
+    limit: int = 4,
+) -> list[GemInfo]:
+    """Discover legal 0-Spirit secondary pack-clear skills for single-companion or low-coverage builds.
+
+    Purely data-driven over `game_data.active_gems` via `synergy.clears_packs_alone`:
+    - When wielding a martial weapon (Spear/Sword/Mace/Bow/Dagger/etc.), prefers fast weapon-legal AoE/proj skills.
+    - When wielding a caster/minion weapon (Sceptre/Wand/Staff), selects 0-Spirit weapon-unrestricted AoE/chaining
+      spells matching the build's tags/element (e.g. Bone Cage, Entangle, Ball Lightning, Spark).
+    """
+    from poe2_engine.skill_profiles import get_skill_profile
+    from poe2_engine.synergy import clears_packs_alone
+
+    wt_low = (weapon_type or "").strip().lower()
+    is_caster_weapon = wt_low in ("", "sceptre", "wand", "staff", "unarmed")
+    m_tags = {t.lower() for t in (main_gem.tags or ())}
+    m_eles = m_tags & {"physical", "fire", "cold", "lightning", "chaos"}
+    off_low = (offense_profile or "").strip().lower()
+    if off_low in ("chaos_dot", "poison"):
+        m_eles.add("chaos")
+    elif off_low == "ignite":
+        m_eles.add("fire")
+    elif off_low == "bleed":
+        m_eles.add("physical")
+
+    scored: list[tuple[float, GemInfo]] = []
+    for g in game_data.active_gems:
+        if g.name == main_gem.name or g.unlock_level > max_level or not clears_packs_alone(g, game_data):
+            continue
+        gt = {t.lower() for t in g.tags}
+        gw = {w.lower() for w in (g.weapon_types or ()) if w.lower() != "none"}
+        if not is_caster_weapon:
+            if not gw or wt_low not in gw:
+                continue
+        else:
+            if "spell" not in gt or gw:
+                continue
+        gp = get_skill_profile(game_data, g)
+        g_eles = gt | gp.effective_element_tags(g)
+        ele_match = 1.6 if (m_eles & g_eles) else 0.0
+        aoe_bonus = (1.1 if "area" in gt else 0.0) + (1.0 if "nova" in gt else 0.0) + (0.9 if "chaining" in gt else 0.0) + (0.6 if "projectile" in gt else 0.0)
+        spd_bonus = min(1.4, max(0.3, float(gp.best.speed or 1.0)) * 0.45)
+        sc = ele_match + aoe_bonus + spd_bonus
+        if sc > 1.0:
+            scored.append((sc, g))
+    scored.sort(key=lambda r: (-r[0], r[1].tier, r[1].name))
+    return [g for _, g in scored[: max(1, limit)]]
+
+
+def _spirit_gem_zero_official_credit(
+    buff_name: str,
+    main_gem: GemInfo,
+    *,
+    eval_stats: Any = None,
+    offense_profile: str = "",
+    gear: GearPlan | None = None,
+    experimental_search: bool = False,
+) -> bool:
+    """Return True when a Spirit gem earns 0 official credit for `(main_gem, eval_stats)` in official search.
+
+    Keeps `experimental_search=True` unrestricted while preventing official Spirit selection and
+    optimization from wasting 30-60 Spirit on unmodeled or unverified zero-effect Spirit reservations:
+    - `Withering Presence` on ranged skills (`not boss_in_presence(main_gem, eval_stats)`)
+    - `Attrition` (unmodeled `+0.00%` in PoB2 Preview)
+    - `Overwhelming Presence` (0% in PoB2 Preview while `overwhelming_presence_threshold` is unverified)
+    - `Blink` (0 official travel/dodge credit while `blink_roll_availability` is unverified)
+    - Unpaid `Herald of Thunder` (0 PoB2 DPS & 0 sim spread while `herald_ailment_triggers` is unverified)
+    - Unpaid `Herald of Plague` (0 PoB2 DPS/EHP; sim spread only applies to lethal melee-strike poison builds)
+    """
+    if experimental_search:
+        return False
+    from .boss_states import boss_in_presence
+    from .official_credit import allowed
+
+    b = buff_name.strip().lower()
+    if b == "withering presence":
+        return not boss_in_presence(main_gem, eval_stats)
+    if b == "attrition":
+        return True
+    if b == "overwhelming presence":
+        return not allowed(
+            "overwhelming_presence_threshold",
+            "threshold",
+            actor="Overwhelming Presence",
+            source="optimizer",
+        )
+    if b == "blink":
+        return not allowed(
+            "blink_roll_availability",
+            "map_move_speed",
+            actor="Blink",
+            source="optimizer",
+        )
+    if b == "herald of thunder":
+        return not allowed(
+            "herald_ailment_triggers",
+            "pack_burst",
+            actor="Herald of Thunder",
+            source="optimizer",
+        )
+    if b == "herald of plague":
+        if allowed("herald_ailment_triggers", "pack_burst", actor="Herald of Plague", source="optimizer"):
+            return False
+        tags = set(main_gem.tags)
+        is_melee_strike = ("melee" in tags and "strike" in tags)
+        if not is_melee_strike:
+            return True
+        if eval_stats is not None and float(getattr(eval_stats, "poison_dps", 0.0) or 0.0) * 2.0 < 29_000.0:
+            return True
+        eff_off = (offense_profile or (getattr(gear, "offense_profile", "") if gear is not None else "")).strip().lower()
+        return eff_off != "poison" and "poison" not in tags and "poison" not in (main_gem.description or "").lower()
+    return False
+
+
 def _pick_spirit_gems(
     game_data: GameData,
     main_gem: GemInfo,
@@ -1965,6 +2187,7 @@ def _pick_spirit_gems(
     gear: GearPlan | None = None,
     one_button: bool = False,
     has_infernal_flame: bool = False,
+    experimental_search: bool = False,
 ) -> list[GemInfo]:
     """Select offensive + defensive/sustain Spirit buffs tailored to playstyle within the Spirit pool."""
     ps = normalize_playstyle(playstyle)
@@ -1991,6 +2214,19 @@ def _pick_spirit_gems(
     def _try_add(name: str) -> bool:
         nonlocal used
         if name in chosen_names:
+            return False
+        if name.strip().lower() == "charge regulation" and not _has_charge_source(
+            main_gem, eval_stats=None, spirit_gems=chosen
+        ):
+            return False
+        if _spirit_gem_zero_official_credit(
+            name,
+            main_gem,
+            eval_stats=None,
+            offense_profile=eff_off_prof,
+            gear=gear,
+            experimental_search=experimental_search,
+        ):
             return False
         g = game_data.gems_by_name.get(name)
         if not g:
@@ -2022,6 +2258,8 @@ def _pick_spirit_gems(
             or eff_off_prof == "chaos_dot"
             or not has_ele_for_mr
         ):
+            return False
+        if dname == "Time of Need" and defense_profile.startswith("ci_"):
             return False
         if dname == "Magma Barrier" and not has_shield:
             return False
@@ -2122,20 +2360,40 @@ def _pick_spirit_gems(
             _try_add("Charge Regulation")
 
     if ps == "softcore":
-        # Softcore prioritizes offensive Heralds + Blink travel speedup first, then 1 defense/sustain layer
+        # Softcore picks its #1 verified offensive buff first, then guarantees at least 1 core
+        # verified defensive/sustain layer (e.g. Wind Dancer / Ghost Dance / Convalescence) before
+        # spending remaining Spirit on a 2nd offensive buff and 2nd defensive layer so high-cost
+        # offensive buffs (e.g. 100-Spirit Elemental Conflux + 60-Spirit Eternal Rage) never starve
+        # builds of core survivability.
         off_added = 0
         for name, _req_tags in SPIRIT_OFFENSIVE_PRIORITIES:
             if _spirit_buff_compatible(name, main_gem, weapon_type, offense_profile=eff_off_prof, gear=gear, has_infernal_flame=has_infernal_flame):
                 if _try_add(name):
                     off_added += 1
-                    if off_added >= 2:
-                        break
-        _try_add("Blink")
-        for dname in SPIRIT_DEFENSIVE_PRIORITIES.get(defense_profile, SPIRIT_DEFENSIVE_PRIORITIES["life_evasion"]):
+                    break
+        def_sc_added = 0
+        def_list = SPIRIT_DEFENSIVE_PRIORITIES.get(defense_profile, SPIRIT_DEFENSIVE_PRIORITIES["life_evasion"])
+        for dname in def_list:
             if not _def_allowed(dname):
                 continue
             if _try_add(dname):
+                def_sc_added += 1
                 break
+        if off_added < 2:
+            for name, _req_tags in SPIRIT_OFFENSIVE_PRIORITIES:
+                if _spirit_buff_compatible(name, main_gem, weapon_type, offense_profile=eff_off_prof, gear=gear, has_infernal_flame=has_infernal_flame):
+                    if _try_add(name):
+                        off_added += 1
+                        if off_added >= 2:
+                            break
+        _try_add("Blink")
+        for dname in def_list:
+            if def_sc_added >= 2:
+                break
+            if not _def_allowed(dname):
+                continue
+            if _try_add(dname):
+                def_sc_added += 1
         return chosen
 
     def_limit = 3 if ps == "hardcore" else 2
@@ -3501,8 +3759,8 @@ def _build_spec_dict(
         reserved_spirit = sum(max(0, sg.spirit_cost) for sg in eff_spirit_gems)
         if _is_meta_trigger(main_gem):
             reserved_spirit += max(100, main_gem.spirit_cost)
-        # Keep a 10 Spirit safety cushion so PoB2 never goes negative while allowing 30-40 Spirit T2 supports when affordable
-        extra_spirit_budget = max(0, min(40, est_total_spirit - reserved_spirit - 10))
+        # Keep a 10 Spirit safety cushion so PoB2 never goes negative while allowing Vitality II (40) + Clarity II (20) when affordable
+        extra_spirit_budget = max(0, min(80, est_total_spirit - reserved_spirit - 10))
     else:
         extra_spirit_budget = 0
 
@@ -3517,6 +3775,7 @@ def _build_spec_dict(
         else utility_groups
     )
     eff_utility_groups = strip_unique_conflicting_curses(eff_utility_groups, gear, nodes, game_data)
+    eff_utility_groups = toads.strip_conflicting_curses(eff_utility_groups, main_gem, supports)
     if has_infernal_flame_spec or "totem" in main_tags_spec:
         eff_utility_groups = [
             grp for grp in (eff_utility_groups or ())
@@ -3575,6 +3834,8 @@ def _build_spec_dict(
             local_sp_fams: set[str] = set()
             for sname, scost_fallback in SPIRIT_SUPPORT_MAP.get(sg_low, []):
                 if (has_infernal_flame_spec or has_bm_spec) and sname.lower().startswith(("clarity ", "mysticism ")):
+                    continue
+                if has_ci_spec and sname.lower().startswith(("vitality ", "cannibalism ", "herbalism ")):
                     continue
                 fams = _support_fams(game_data, sname)
                 if fams & local_sp_fams:
@@ -3956,6 +4217,11 @@ def _build_spec_dict(
             spec_cfg.pop("multiplierRage", None)
 
     _node_set_spec = {int(n) for n in (nodes or ())}
+    eff_gear_spec = (
+        ensure_legal_offhand(game_data, gear, main_gem, nodes=nodes, char_level=level, ascendancy_name=asc.name)
+        if (game_data is not None and len(_node_set_spec) >= 10)
+        else gear
+    )
     _clean_attr_choices = {
         str(k): v
         for k, v in (attribute_choices or {}).items()
@@ -3967,7 +4233,7 @@ def _build_spec_dict(
         "ascendancyId": asc.id,
         "nodes": nodes,
         "attributeChoices": _clean_attr_choices,
-        "items": generated_loadout_items(gear.items, _node_set_spec, game_data),
+        "items": generated_loadout_items(eff_gear_spec.items, _node_set_spec, game_data),
         "skills": skills,
         "mainSocketGroup": 1,
         "config": spec_cfg,
@@ -4315,6 +4581,19 @@ def optimize_support_gems(
 
         # Minion & Djinn support seeding (BUG-S1 fix + Wave 3/4 Muster / Bidding / Tul's Stillness / Rakiata's Flow + full Spectre/Beast diversity!)
         if is_minion_skill:
+            is_single_companion_sup = ("companion" in main_tags) or mlow in ("wild protector", "tamed companion")
+            if is_single_companion_sup:
+                for comp_clear_sup in (
+                    "Minion Splash II",
+                    "Minion Splash I",
+                    "Magnified Area II",
+                    "Impact Shockwave",
+                    "Multishot II",
+                    "Fork",
+                    "Chain III",
+                    "Wildshards II",
+                ):
+                    _seed_support(comp_clear_sup)
             if mlow in ("summon spectre", "tamed companion"):
                 for m_sup in (
                     "Multishot II",
@@ -4413,7 +4692,27 @@ def optimize_support_gems(
                 _seed_support(cd_sup)
 
         # Elemental & Hit Spell support seeding (Spark, Comet, etc. — unlocks Rakiata's Flow, Zenith II, Vilenta's, Rapid Casting II!)
+        if toads.carries(main_gem):
+            for toad_sup in (
+                "Chaos Mastery",
+                "Dialla's Desire",
+                "Rapid Casting II",
+                "Deliberation",
+                "Arcane Surge",
+                "Concentrated Area",
+                "Controlled Destruction",
+                "Considered Casting",
+                "Atalui's Bloodletting",
+                "Chaos Attunement",
+                "Magnified Area II",
+                "Heightened Curse",
+                "Focused Curse",
+            ):
+                _seed_support(toad_sup)
         if is_spell_skill and not is_minion_skill and off_low != "chaos_dot":
+            if "chaining" in main_tags:
+                for ch_sp in ("Chain III", "Unleash", "Rapid Casting II", "Deliberation", "Spell Cascade", "Dialla's Desire"):
+                    _seed_support(ch_sp)
             is_ele_spell = bool(main_tags & {"fire", "cold", "lightning"}) or off_low == "elemental_hit"
             if is_ele_spell:
                 for sp_ele in (
@@ -5121,6 +5420,12 @@ def optimize_support_gems(
     if clear_candidates and not _has_trap_detonator:
         clear_candidates = [c for c in clear_candidates if c.name != "Calculated Traps"]
 
+    _forbids_overabundance = (
+        toads.doom_open(main_gem)
+        and eff_max_supports > len(toads.DOOM_LINKS)
+        and any(s.name in toads.DOOM_LINKS for s in required)
+    )
+
     def _keep_legal_cand(c: GemInfo) -> bool:
         clow = c.name.lower()
         return (
@@ -5128,6 +5433,7 @@ def optimize_support_gems(
             and not (not supplied and game_data.gem_has_skill_type(c, "ConsumesRage"))
             and not (_blocks_no_ele_ailments and clow in _NO_ELE_AILMENT_SUPPORTS)
             and clow not in _coea_blocked_sups
+            and not (_forbids_overabundance and "overabundance" in clow)
         )
 
     candidates = [c for c in candidates if _keep_legal_cand(c)]
@@ -5447,12 +5753,13 @@ def optimize_support_gems(
             ms_fams = _support_fams(game_data, ms_gem)
             if ms_fams & used_names:
                 return None
-            # Test appending if an empty socket exists, else replacing each active support to find the highest sustained DPS
+            # Test appending if an empty socket exists, else replacing each NON-REQUIRED active support
+            # (never evict verified atomic links such as Doedre's Undoing + Imminent Doom + Spell Cascade!).
             candidate_trials: list[list[GemInfo]] = []
             if len(chosen) < eff_max_supports:
                 candidate_trials.append(chosen + [ms_gem])
-            elif chosen:
-                for drop_idx in range(len(chosen) - 1, -1, -1):
+            elif len(chosen) > len(required):
+                for drop_idx in range(len(chosen) - 1, len(required) - 1, -1):
                     candidate_trials.append(chosen[:drop_idx] + chosen[drop_idx + 1 :] + [ms_gem])
             best_sub: tuple[list[GemInfo], set[str], EvaluationResult, float] | None = None
             for trial_ms in candidate_trials:
@@ -5536,6 +5843,47 @@ def optimize_support_gems(
                 lifetap_considered=lt_needed, replaced=picked_sub is not None)
         if picked_sub is not None:
             chosen, used_names, best_eval, _ = picked_sub
+
+    # Fill remaining empty sockets on Doedre's Undoing curse builds so they never stall at 3-4 links
+    # (e.g. before Windscream boots are applied or when remaining curse-compatible supports are cast-rate/utility).
+    if toads.carries(main_gem) and len(chosen) < eff_max_supports:
+        cur_fams: set[str] = set()
+        for s in chosen:
+            cur_fams.update(_support_fams(game_data, s))
+        cur_dps_fill = _eval_dps_metric(best_eval, enforce_mana=False) if best_eval.ok else 0.0
+        fill_pool = [s for s in damage_candidates if s not in chosen] + [
+            s for s in candidates if s not in chosen and s not in damage_candidates
+        ]
+        for f_sup in fill_pool:
+            if len(chosen) >= eff_max_supports:
+                break
+            f_low = f_sup.name.lower()
+            if f_low in _MANA_SUSTAIN_SUPPORTS and any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in chosen):
+                continue
+            f_fams = _support_fams(game_data, f_sup)
+            if f_fams & cur_fams:
+                continue
+            trial_fill = chosen + [f_sup]
+            if not _affordable_supports(trial_fill, support_allowance, economy, screen):
+                continue
+            spec_fill = _build_spec_dict(
+                cls, asc, level, main_gem, trial_fill, spirit_gems, gear, nodes, attribute_choices,
+                tier.gem_level, tier.gem_quality, _cfg_for_support_trial(trial_fill),
+                utility_groups=utility_groups, game_data=game_data,
+                main_count=main_count, one_button=one_button,
+            )
+            ev_fill = _trial_evaluation(spec_fill, trial_fill)
+            if not ev_fill.ok:
+                continue
+            if f_low in _life_cost_sup_names and has_unfunded_life_cost_drain(ev_fill.stats):
+                continue
+            fill_dps = _eval_dps_metric(ev_fill, enforce_mana=False)
+            if cur_dps_fill > 0.0 and fill_dps < cur_dps_fill * 0.995:
+                continue
+            chosen = trial_fill
+            cur_fams.update(f_fams)
+            best_eval = ev_fill
+            cur_dps_fill = max(cur_dps_fill, fill_dps)
 
     # Phase 3 (2D): Compact pack-clear support swap check when no separate Set-2 clear skill is assigned.
     _has_separate_clear_skill = any(
@@ -5730,6 +6078,13 @@ def optimize_captured_minion_and_supports(
                     shortlist.append(rid)
                 if len(shortlist) >= 56:
                     break
+            if is_beast and len(shortlist) < 56:
+                for cm_b in all_cands:
+                    if cm_b.recommended and cm_b.skill_count >= 3 and cm_b.id not in seen_sl:
+                        seen_sl.add(cm_b.id)
+                        shortlist.append(cm_b.id)
+                        if len(shortlist) >= 56:
+                            break
             _CAPTURED_MINION_PATCH_SHORTLIST[cache_key] = shortlist
         ranked_rows = full_ranked
     else:
@@ -5908,6 +6263,7 @@ def optimize_spirit_gems(
     playstyle: str = "balanced",
     candidate_limit: int = 10,
     trace: dict | None = None,
+    experimental_search: bool = False,
 ) -> tuple[list[GemInfo], EvaluationResult, BuildScore, dict[str, Any]]:
     """Live Headless PoB2 Spirit Gem Optimizer: tests archetype-compatible Spirit gems (Mirage Archer,
     Elemental Conflux, Eternal Rage, Magma Barrier, Heralds, Blink, etc.) within actual Spirit budget.
@@ -5985,6 +6341,14 @@ def optimize_spirit_gems(
         and not (sg.name.lower() == "charge regulation" and _block_charge_reg)
         and _spirit_weapon_compatible(sg, gear.weapon_type)
         and not (sg.name.lower() == "mana remnants" and not _mr_allowed_for_build)
+        and not _spirit_gem_zero_official_credit(
+            sg.name,
+            main_gem,
+            eval_stats=baseline_eval.stats if baseline_eval.ok else None,
+            offense_profile=gear.offense_profile,
+            gear=gear,
+            experimental_search=experimental_search,
+        )
     ]
     cfg = infer_earned_config(
         HONEST_BOSS_CONFIG, main_gem, clean_cur_spirit, utility_groups,
@@ -6041,6 +6405,10 @@ def optimize_spirit_gems(
         cand_names.extend(["Trinity", "Charge Regulation", "Herald of Ice", "Herald of Thunder", "Herald of Ash", "Eternal Rage", "Berserk"])
     if gear.defense_profile in ("evasion_es", "ci_evasion_es"):
         cand_names.extend(["Wind Dancer", "Ghost Dance", "Convalescence", "Grim Feast"])
+    elif gear.defense_profile == "es_hybrid":
+        cand_names.extend(["Convalescence", "Time of Need", "Arctic Armour", "Wind Dancer"])
+    elif gear.defense_profile == "life_evasion":
+        cand_names.extend(["Wind Dancer", "Alchemist's Boon", "Time of Need"])
     elif gear.defense_profile == "ci_es":
         cand_names.extend(["Convalescence", "Grim Feast", "Mana Remnants"])
     if is_ranged_proj:
@@ -6080,7 +6448,7 @@ def optimize_spirit_gems(
         if has_shield:
             cand_names.append("Magma Barrier")
 
-    _def_utility_spirits = {"convalescence", "grim feast", "mana remnants", "ghost dance", "wind dancer", "magma barrier", "iron ward", "time of need", "blink"}
+    _def_utility_spirits = {"convalescence", "grim feast", "mana remnants", "ghost dance", "wind dancer", "magma barrier", "iron ward", "time of need", "arctic armour", "alchemist's boon", "blink"}
     cur_list = list(clean_cur_spirit)
     cur_names = {g.name.lower() for g in cur_list}
     candidates: list[GemInfo] = []
@@ -6089,7 +6457,20 @@ def optimize_spirit_gems(
         low = nm.lower()
         if low in cur_names or low in seen_c:
             continue
+        if _spirit_gem_zero_official_credit(
+            nm,
+            main_gem,
+            eval_stats=baseline_eval.stats if baseline_eval.ok else None,
+            offense_profile=gear.offense_profile,
+            gear=gear,
+            experimental_search=experimental_search,
+        ):
+            continue
         if low == "mana remnants" and (not is_spell or not _mr_allowed_for_build):
+            continue
+        if low == "time of need" and gear.defense_profile.startswith("ci_"):
+            continue
+        if low == "arctic armour" and not is_spell:
             continue
         if low == "magma barrier" and not has_shield:
             continue
@@ -6293,15 +6674,20 @@ def optimize_spirit_gems(
                 if not (is_arch_cand and up < 0.65) and fit >= best_fit + 0.4:
                     best_list, best_eval, best_score, best_cfg, best_fit = trial, ev, sc, t_cfg, fit
                     continue
-        # 2. Otherwise try swapping out the last (lowest-priority) Spirit gem (or 2 cheap gems if cand costs 60+)
+        # 2. Otherwise try swapping out any single Spirit gem (back to front) or 2 cheap gems if cand costs 60+
         if best_list:
-            swap_trial = best_list[:-1] + [cand]
-            res = _try_spirit_set(swap_trial)
-            if res is not None:
-                ev, sc, t_cfg, up, fit = res
-                if not (is_arch_cand and up < 0.65) and fit >= best_fit + 0.6:
-                    best_list, best_eval, best_score, best_cfg, best_fit = swap_trial, ev, sc, t_cfg, fit
-                    continue
+            swapped_one = False
+            for drop_i in range(len(best_list) - 1, -1, -1):
+                swap_trial = best_list[:drop_i] + best_list[drop_i + 1 :] + [cand]
+                res = _try_spirit_set(swap_trial)
+                if res is not None:
+                    ev, sc, t_cfg, up, fit = res
+                    if not (is_arch_cand and up < 0.65) and fit >= best_fit + 0.6:
+                        best_list, best_eval, best_score, best_cfg, best_fit = swap_trial, ev, sc, t_cfg, fit
+                        swapped_one = True
+                        break
+            if swapped_one:
+                continue
             if cand.spirit_cost >= 60 and len(best_list) >= 2:
                 swap2 = best_list[:-2] + [cand]
                 res2 = _try_spirit_set(swap2)
@@ -7048,6 +7434,10 @@ def run_endgame_optimization(
                 ascendancy_points=tier.ascendancy_points, iterations=tree_iterations,
                 rng_seed=100 + i,
                 jewel_raw=gear.jewel_raw,
+            )
+            gear = ensure_legal_offhand(
+                game_data, gear, gem, nodes=opt_tree.all_nodes,
+                char_level=tier.character_level, ascendancy_name=asc.name,
             )
 
             # 3. Verify Spirit budget; trim lowest-priority spirit gem until unreserved >= 0 (supports 0-Spirit Acolyte!)

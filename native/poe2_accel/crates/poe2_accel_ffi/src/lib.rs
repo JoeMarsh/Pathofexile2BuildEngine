@@ -12,6 +12,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::slice;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 
+pub mod patchdata_ffi;
+
 use poe2_graph::{CsrGraph, GraphScratch};
 use poe2_moddb::{
     eval_delta, ActorKind, BaselineOutputs, BuildSnapshot, CandidateDelta, CompiledBuildDag,

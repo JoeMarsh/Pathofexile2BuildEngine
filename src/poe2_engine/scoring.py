@@ -155,7 +155,46 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float, la
     return 1.0
 
 
-def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any) -> float:
+def _mirage_deadeye_ceiling_multiplier(stats: Any, group_witnesses: Any = None) -> float:
+    """Conservative experimental ceiling for Mirage Deadeye from a non-empty secondary-skill witness.
+
+    Never pays on an empty Mirage Deadeye socket group and never blindly multiplies main-skill DPS by 1.25x.
+    Uses `1 + (secondary_witness_dps * min(1, duration / cooldown)) / main_effective_dps` when a non-empty
+    Mirage Deadeye socket group with witnessed secondary DPS is present; returns `1.0` otherwise.
+    """
+    main_dps = float(getattr(stats, "effective_dps", 0.0) or 0.0)
+    if main_dps <= 0.0:
+        return 1.0
+    witnesses = group_witnesses if group_witnesses is not None else getattr(stats, "group_witnesses", None)
+    if not witnesses:
+        return 1.0
+    best_added_dps = 0.0
+    for w in witnesses:
+        if getattr(w, "enabled", True) is False:
+            continue
+        gem_low = str(getattr(w, "gem_name", "") or "").strip().lower()
+        lbl_low = str(getattr(w, "label", "") or "").strip().lower()
+        gems = [str(g).strip() for g in (getattr(w, "gems", None) or ()) if str(g).strip()]
+        gems_low = [g.lower() for g in gems]
+        is_md = gem_low == "mirage deadeye" or lbl_low.startswith("mirage deadeye") or "mirage deadeye" in gems_low
+        if not is_md:
+            continue
+        # Reject empty Mirage Deadeye groups (must contain a socketed secondary attack alongside Mirage Deadeye).
+        if len(gems_low) < 2 or not any(g != "mirage deadeye" for g in gems_low):
+            continue
+        sec_dps = float(getattr(w, "own_dps", 0.0) or 0.0)
+        if sec_dps <= 0.0:
+            continue
+        dur = float(getattr(w, "duration", 0.0) or 0.0)
+        cd = float(getattr(w, "cooldown", 0.0) or 0.0)
+        uptime = min(1.0, dur / cd) if (dur > 0.0 and cd > 0.0) else 0.50  # Lv20 client baseline: 5s / 10s
+        best_added_dps = max(best_added_dps, sec_dps * uptime)
+    if best_added_dps <= 0.0:
+        return 1.0
+    return 1.0 + (best_added_dps / main_dps)
+
+
+def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any, group_witnesses: Any = None) -> float:
     """Apply conservative, data-driven uptime/trigger multipliers for PoB2-unthrottled Meta/Mirage skills.
 
     - Mirage Archer / Mirage Deadeye / Fire Spell on Hit are exported with includeInFullDPS=False so PoB2
@@ -191,8 +230,10 @@ def honest_meta_dps_multiplier(main_gem: GemInfo | None, stats: Any) -> float:
     if ("mirage archer" in buffs_low or "projected mirage" in buffs_low) and _name_credit(
             "mirage_archer_uptime_credit", "Mirage Archer", 1.28):
         mult *= 1.28  # ~4s duration on ~6.5-8s dodge cooldown -> ~28% honest effective boss DPS lift
-    if "mirage deadeye" in buffs_low and _name_credit("mirage_deadeye_uptime_credit", "Mirage Deadeye", 1.25):
-        mult *= 1.25  # PoE2 0.5 Lv20 Mirage Deadeye: 5s dur / 10s CD * 50% dmg = 1.25x theoretical cap
+    if "mirage deadeye" in buffs_low:
+        md_ceiling = _mirage_deadeye_ceiling_multiplier(stats, group_witnesses)
+        if md_ceiling > 1.0 and _name_credit("mirage_deadeye_uptime_credit", "Mirage Deadeye", md_ceiling):
+            mult *= md_ceiling
     if "fire spell on hit" in buffs_low and _name_credit(
             "fire_spell_on_hit_trigger_credit", "Fire Spell on Hit", 1.15):
         mult *= 1.15
@@ -335,7 +376,7 @@ def score_evaluation(
     cycle_mult = (
         raw_skill_cycle
         * max(0.0, min(1.0, float(combo_rotation_mult)))
-        * honest_meta_dps_multiplier(main_gem, s)
+        * honest_meta_dps_multiplier(main_gem, s, group_witnesses=getattr(result, "group_witnesses", None))
     )
     realized_dps = shotgun_adjusted_dps * cycle_mult
 

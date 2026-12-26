@@ -1,0 +1,9 @@
+[package]
+name = "poe2_patchdata"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+poe2_moddb = { path = "../poe2_moddb" }
+poe2_calcs = { path = "../poe2_calcs" }

@@ -90,7 +90,8 @@ def exposed(cfg):
 
 
 def test_a_linked_exposure_needs_its_ailment(gd, monkeypatch):
-    burning = group("Flame Wall", "Fire Exposure", ignite_chance=60.0)
+    burning = group("Fireball", "Fire Exposure", ignite_chance=80.0, average_damage=500.0)
+    fake_wall = group("Flame Wall", "Fire Exposure", ignite_chance=80.0, average_damage=0.0)
     assert exposure_lasts([group("Molten Blast")]), "no support, so the flag of the skill counts"
     assert not exposure_lasts([burning]), "the rule of the supports is open"
     assert not exposure_lasts([burning, group("Frost Bomb")]), "Preview pays the bomb by itself, without a flag"
@@ -99,21 +100,22 @@ def test_a_linked_exposure_needs_its_ailment(gd, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr("poe2_engine.boss_states.allowed", lambda *_: True)
         assert exposed(earned(gd, "Arc", stats(**EXPOSABLE), burning)[0]) == {"Fire", "Cold", "Lightning"}
-        assert not exposure_lasts([group("Orb of Storms", "Lightning Exposure", shock_chance=5.0)])
-        assert exposure_lasts([group("Comet", "Cold Exposure", freeze_buildup_per_use=200.0)])
-        assert not exposure_lasts([group("Eye of Winter", "Cold Exposure", freeze_buildup_per_use=.02),
-                                   group("Comet", index=1, freeze_buildup_per_use=200.0)]), "the linked skill has to Freeze"
+        assert not exposure_lasts([fake_wall]), "fakeHit (average_damage == 0) cannot trigger Exposure"
+        assert not exposure_lasts([group("Orb of Storms", "Lightning Exposure", shock_chance=5.0, average_damage=500.0)])
+        assert exposure_lasts([group("Comet", "Cold Exposure", index=1, freeze_buildup_per_use=200.0, average_damage=500.0)])
+        assert not exposure_lasts([group("Eye of Winter", "Cold Exposure", freeze_buildup_per_use=.02, average_damage=500.0),
+                                   group("Comet", index=1, freeze_buildup_per_use=200.0, average_damage=500.0)]), "the linked skill has to Freeze"
 
 
 def test_exposure_of_a_skill_that_never_meets_the_boss_pays_nothing(gd, monkeypatch):
     monkeypatch.setattr("poe2_engine.boss_states.allowed", lambda *_: True)
-    wall = group("Flame Wall", "Fire Exposure", ignite_chance=60.0)
-    assert exposed(earned(gd, "Arc", stats(**EXPOSABLE), wall)[0])
-    assert not exposed(earned(gd, "Arc", stats(**EXPOSABLE), replace(wall, label="Clear (Flame Wall)"))[0])
-    assert not exposed(earned(gd, "Arc", stats(**EXPOSABLE), replace(wall, is_herald=True))[0])
-    cfg, _ = witness_earned_config({}, gd.find_gem("Arc"), [], [], stats(**EXPOSABLE), group_witnesses=[wall],
+    bolt = group("Fireball", "Fire Exposure", ignite_chance=80.0, average_damage=500.0)
+    assert exposed(earned(gd, "Arc", stats(**EXPOSABLE), bolt)[0])
+    assert not exposed(earned(gd, "Arc", stats(**EXPOSABLE), replace(bolt, label="Clear (Fireball)"))[0])
+    assert not exposed(earned(gd, "Arc", stats(**EXPOSABLE), replace(bolt, is_herald=True))[0])
+    cfg, _ = witness_earned_config({}, gd.find_gem("Arc"), [], [], stats(**EXPOSABLE), group_witnesses=[bolt],
                                    one_button=True, game_data=gd)
-    assert not exposed(cfg), "one button never casts the wall"
+    assert not exposed(cfg), "one button never casts the secondary utility"
 
 
 def test_the_search_gives_an_unproven_exposure_support_no_credit(gd):

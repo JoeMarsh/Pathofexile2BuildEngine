@@ -12,6 +12,7 @@ The casts are the ones the toads already pay for.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -36,6 +37,16 @@ MOST_AREAS, MOST_CASTS = 2.0, 4.0
 DOOM_RULE, DOOM_PART = "doom_blast_on_recast", "blasts_on_a_boss"
 DOOM_LINKS = ("Imminent Doom", "Spell Cascade")  # neither does anything for the toads without the other
 DOOM_CASTS = 2.7  # a second, the fastest filmed. More casts earn no more blasts.
+CURSE_NAMES: frozenset[str] = frozenset({
+    "despair",
+    "elemental weakness",
+    "enfeeble",
+    "temporal chains",
+    "vulnerability",
+    "flammability",
+    "frostbite",
+    "conductivity",
+})
 
 
 def carries(gem: GemInfo | None) -> bool:
@@ -49,16 +60,87 @@ def in_budget(tier: BudgetTier) -> bool:
     return tier.allow_uniques and not tier.is_ssf and is_lineage_allowed_for_tier(tier.name, tier.character_level)
 
 
+def doom_links_legal(gd: GameData, gem: GemInfo | None) -> bool:
+    """True when `doom_blast_on_recast` is open and both `Imminent Doom` and `Spell Cascade` legally support `gem`."""
+    if gem is None or not doom_open(gem):
+        return False
+    for name in DOOM_LINKS:
+        sup = gd.support_gems_by_name.get(name)
+        if sup is None or not gd.can_support_gem(gem, sup):
+            return False
+    return True
+
+
 def with_support(gd: GameData, gem: GemInfo, supports: list[GemInfo], slots: int) -> list[GemInfo]:
-    """The links of a main skill. A Curse always holds the support that gives it damage, and it comes first."""
+    """The links of a main skill. A Curse always holds the support that gives it damage, and it comes first.
+
+    When `doom_blast_on_recast` is open and slots allow, `Imminent Doom` + `Spell Cascade` are paired atomically
+    (and `Overabundance`, which raises `areaLimit` above `MOST_AREAS` and disables Doom Blast, is excluded).
+    When slots or rules do not allow the pair, a lone `Imminent Doom` is never left orphaned.
+    """
     if not carries(gem):
         return supports
-    needed = [SUPPORT, *(DOOM_LINKS if slots > len(DOOM_LINKS) and doom_open(gem) else ())]
-    return [*(gd.support_gems_by_name[n] for n in needed), *(s for s in supports if s.name not in needed)][:max(1, slots)]
+    pair_doom = slots > len(DOOM_LINKS) and doom_links_legal(gd, gem)
+    needed = [SUPPORT, *(DOOM_LINKS if pair_doom else ())]
+    needed_set = set(needed)
+    rest = []
+    for s in supports:
+        if s.name in needed_set:
+            continue
+        if not pair_doom and s.name == DOOM_LINKS[0]:
+            continue
+        if pair_doom and "overabundance" in s.name.lower():
+            continue
+        rest.append(s)
+    return [*(gd.support_gems_by_name[n] for n in needed), *rest][:max(1, slots)]
 
 
 def doom_open(gem: GemInfo) -> bool:
     return carries(gem) and allowed(DOOM_RULE, DOOM_PART, actor=gem.name)
+
+
+def forbids_other_curses(gem: GemInfo | None, supports: Sequence[Any] | None = None) -> bool:
+    """True when a second curse utility would disable verified `doom_blast_on_recast` (`otherCurses > 0`)."""
+    if gem is None or not doom_open(gem):
+        return False
+    if supports is None:
+        return True
+    names = {getattr(s, "name", str(s)) for s in supports}
+    return SUPPORT in names and (set(DOOM_LINKS) <= names or DOOM_LINKS[0] in names)
+
+
+def strip_conflicting_curses(
+    utility_groups: list[dict[str, Any]] | None,
+    main_gem: GemInfo | None,
+    supports: Sequence[Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Remove secondary curse utility groups that would set `otherCurses > 0` and zero out `doom_blasts()`."""
+    if not utility_groups or not forbids_other_curses(main_gem, supports):
+        return list(utility_groups or [])
+    cleaned: list[dict[str, Any]] = []
+    for grp in utility_groups:
+        gems = list(grp.get("gems") or ())
+        if not gems:
+            continue
+        g0_low = str(gems[0].get("name", "")).strip().lower()
+        if g0_low in CURSE_NAMES:
+            continue
+        if g0_low in ("blasphemy", "hand of chayula"):
+            kept = [gems[0]]
+            for ge in gems[1:]:
+                if str(ge.get("name", "")).strip().lower() not in CURSE_NAMES:
+                    kept.append(ge)
+            has_payload = any(
+                str(ge.get("name", "")).strip().lower().endswith(" mark")
+                for ge in kept[1:]
+            )
+            if has_payload:
+                new_grp = dict(grp)
+                new_grp["gems"] = kept
+                cleaned.append(new_grp)
+            continue
+        cleaned.append(grp)
+    return cleaned
 
 
 def doom_blasts(toads: dict[str, Any]) -> float:

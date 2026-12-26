@@ -1,0 +1,21 @@
+[package]
+name = "poe2_wasm_cdylib"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "poe2_accel"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["embed-templates"]
+embed-templates = []
+
+[dependencies]
+poe2_graph = { path = "../../../poe2_accel/crates/poe2_graph", default-features = false }
+poe2_sim = { path = "../../../poe2_accel/crates/poe2_sim", default-features = false }
+poe2_moddb = { path = "../../../poe2_accel/crates/poe2_moddb", default-features = false }
+poe2_calcs = { path = "../../../poe2_accel/crates/poe2_calcs", default-features = false }
+poe2_search = { path = "../../../poe2_accel/crates/poe2_search", default-features = false }
+poe2_paste = { path = "../poe2_paste", default-features = false }
