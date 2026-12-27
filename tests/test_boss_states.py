@@ -49,16 +49,21 @@ def worker_groups():
     worker.close()
 
 
-def test_smelting_counts_full_breaks_of_the_linked_skill(gd):
+def test_smelting_counts_full_breaks_of_the_linked_skill(gd, monkeypatch):
     breaker = dict(armour_break_per_hit=9000.0, **BREAK)
     linked = lambda **values: group("Armour Breaker", "Uruk's Smelting", **{**breaker, **values})
     stacks = lambda skill, *groups: smelting_stacks(gd.find_gem(skill), stats(), groups)
-    # The enemy stays broken for 15 seconds, so the four stacks come 15.5 seconds apart.
-    assert stacks("Perfect Strike", linked()) == 2
-    assert stacks("Sunder", linked()) == 1, "Sundered Armour cannot be broken again"
-    assert stacks("Shield Wall", linked(armour_break_per_hit=0.0)) == 0
-    assert stacks("Shield Wall", linked(consumes_armour_break=True)) == 0
-    assert stacks("Perfect Strike", group("Armour Breaker", **breaker)) == 0, "another skill's break adds nothing"
+    # Official mode: `uruks_smelting_stacks` is unverified -> zero unverified stacks.
+    assert stacks("Perfect Strike", linked()) == 0
+    assert stacks("Sunder", linked()) == 0
+    with monkeypatch.context() as m:
+        m.setattr("poe2_engine.boss_states.allowed", lambda *a, **k: True)
+        # The enemy stays broken for 15 seconds, so the four stacks come 15.5 seconds apart.
+        assert stacks("Perfect Strike", linked()) == 2
+        assert stacks("Sunder", linked()) == 1, "Sundered Armour cannot be broken again"
+        assert stacks("Shield Wall", linked(armour_break_per_hit=0.0)) == 0
+        assert stacks("Shield Wall", linked(consumes_armour_break=True)) == 0
+        assert stacks("Perfect Strike", group("Armour Breaker", **breaker)) == 0, "another skill's break adds nothing"
 
 
 def test_broken_armour_needs_a_measured_break_that_lasts():

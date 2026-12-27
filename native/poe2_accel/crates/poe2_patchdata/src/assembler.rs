@@ -674,6 +674,7 @@ impl PatchData {
                 None,
                 1.0,
             );
+            let pin_e_start = scratch.e_mods.len();
             self.emit_mods(
                 self.mod_slice_u32(c.pinnacle_enemy_mod_start, c.pinnacle_enemy_mod_len),
                 &mut scratch.e_mods,
@@ -683,6 +684,31 @@ impl PatchData {
                 None,
                 1.0,
             );
+            // Normalize legacy pre-v3.39 cached `poe2_patch_data.bin` Pinnacle 50/50/50 elemental resists
+            // to the 5-boss PoE2 1.0 mean (24/0/12/0) matching lua/engine_bridge.lua LADDER_BOSS_RESISTS.
+            let fire_sid = env.stats.fire_resist;
+            let cold_sid = env.stats.cold_resist;
+            let light_sid = env.stats.lightning_resist;
+            let mut f_idx: Option<usize> = None;
+            let mut c_idx: Option<usize> = None;
+            let mut l_idx: Option<usize> = None;
+            for idx in pin_e_start..scratch.e_mods.len() {
+                let m = &scratch.e_mods[idx];
+                if m.kind() == ModType::Base && (m.value - 50.0).abs() < 1e-6 {
+                    if m.stat_id == fire_sid {
+                        f_idx = Some(idx);
+                    } else if m.stat_id == cold_sid {
+                        c_idx = Some(idx);
+                    } else if m.stat_id == light_sid {
+                        l_idx = Some(idx);
+                    }
+                }
+            }
+            if let (Some(fi), Some(ci_r), Some(li)) = (f_idx, c_idx, l_idx) {
+                scratch.e_mods[fi].value = 24.0;
+                scratch.e_mods[ci_r].value = 0.0;
+                scratch.e_mods[li].value = 12.0;
+            }
         }
 
         // 2. Default campaign quest reward passives + allocated passive tree nodes + attribute choices
@@ -1274,6 +1300,7 @@ impl PatchData {
 
         // 5B. Assemble any additional `includeInFullDPS` groups for multi-group `FullDPS`
         env.extra_full_dps_groups.clear();
+        let mut extra_stage_mults: Vec<(usize, u32, f64)> = Vec::new();
         if !req.extra_full_dps_groups.is_empty() {
             let mut g_s_mods = Vec::new();
             let mut g_s_tags = Vec::new();
@@ -1299,7 +1326,7 @@ impl PatchData {
                 g_m_tags.clear();
                 g_m_vlst.clear();
                 g_m_ramp.clear();
-                let (grp_skill, _, _) = self.assemble_skill_group_into(
+                let (grp_skill, _, grp_stage_mult_id) = self.assemble_skill_group_into(
                     grp_req.gem_idx,
                     grp_req.gem_level,
                     grp_req.gem_quality,
@@ -1319,6 +1346,11 @@ impl PatchData {
                     &mut g_m_vlst,
                     &mut g_m_ramp,
                 )?;
+                if let Some(mid) = grp_stage_mult_id {
+                    if grp_skill.max_stages > 0.0 {
+                        extra_stage_mults.push((env.extra_full_dps_groups.len(), mid, grp_skill.max_stages));
+                    }
+                }
                 let mut grp_skill_db = ModDB::default();
                 rebuild_moddb_in_place(
                     &mut grp_skill_db,
@@ -1449,6 +1481,8 @@ impl PatchData {
         env.ctx.enemy_stats.fill(0.0);
 
         let ci = &self.ctx_ids;
+        env.cond_been_hit_recently = ci.cond_been_hit_recently;
+        env.cond_deflected_recently = ci.cond_deflected_recently;
         set_cond(&mut env.ctx.player_conditions, ci.cond_buffed, true);
         set_cond(&mut env.ctx.player_conditions, ci.cond_combat, true);
         set_cond(&mut env.ctx.player_conditions, ci.cond_effective, true);
@@ -1495,23 +1529,50 @@ impl PatchData {
         set_mult(&mut env.ctx.player_multipliers, ci.mult_curr_life_pct, 100.0);
         set_mult(&mut env.ctx.player_multipliers, ci.mult_curr_mana_pct, 100.0);
         set_mult(&mut env.ctx.player_multipliers, ci.mult_curr_es_pct, 100.0);
+        // Match PoB2 Preview `CalcActiveSkill.lua:1044`: unset `skillStageCount` defaults to 1 stage
+        // for both main and secondary FullDPS groups; explicit `active_multipliers` overrides clamp to [1, max_stages].
         if let Some(mid) = main_stage_mult_id {
             if env.skill.max_stages > 0.0 {
-                set_mult(&mut env.ctx.player_multipliers, Some(mid), env.skill.max_stages);
+                set_mult(&mut env.ctx.player_multipliers, Some(mid), 1.0);
+            }
+        }
+        for &(_, mid, g_max) in &extra_stage_mults {
+            if g_max > 0.0 {
+                set_mult(&mut env.ctx.player_multipliers, Some(mid), 1.0);
             }
         }
         for &(mid, val) in &req.active_multipliers {
             if (mid as usize) < env.ctx.player_multipliers.len() {
-                env.ctx.player_multipliers[mid as usize] = val;
-                if main_stage_mult_id == Some(mid) && env.skill.flags.channel_release && val > 0.0 {
+                let mut stored = val;
+                if main_stage_mult_id == Some(mid) && val > 0.0 {
                     let clamped = if env.skill.max_stages > 0.0 {
-                        f64_min(val, env.skill.max_stages)
+                        f64_min(f64_max(val, 1.0), env.skill.max_stages)
                     } else {
                         val
                     };
-                    env.skill.channel_time_multiplier = clamped;
-                    env.skill.hit_time_multiplier = clamped;
+                    stored = clamped;
+                    if env.skill.flags.channel_release {
+                        env.skill.channel_time_multiplier = clamped;
+                        env.skill.hit_time_multiplier = clamped;
+                    }
                 }
+                for &(g_idx, g_mid, g_max) in &extra_stage_mults {
+                    if g_mid == mid && val > 0.0 {
+                        let clamped = if g_max > 0.0 {
+                            f64_min(f64_max(val, 1.0), g_max)
+                        } else {
+                            val
+                        };
+                        stored = clamped;
+                        if let Some(eg) = env.extra_full_dps_groups.get_mut(g_idx) {
+                            if eg.skill.flags.channel_release {
+                                eg.skill.channel_time_multiplier = clamped;
+                                eg.skill.hit_time_multiplier = clamped;
+                            }
+                        }
+                    }
+                }
+                env.ctx.player_multipliers[mid as usize] = stored;
             }
         }
 
@@ -1720,7 +1781,7 @@ impl PatchData {
         let is_channel_release = (glvl.extra_flags & GLVL_FLAG_CHANNEL_RELEASE) != 0
             || (((gem.flags & GEM_FLAG_CHANNEL) != 0) && (glvl.min_channel_time > 0.0 || max_stages > 0.0));
         let stage_time_mult = if is_channel_release && max_stages > 0.0 {
-            max_stages
+            1.0
         } else {
             0.0
         };

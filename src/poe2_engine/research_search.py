@@ -13,7 +13,11 @@ ASSUMPTIONS = {
     "mirage_deadeye_uptime_credit": "Mirage Deadeye adds secondary-skill witness DPS scaled by duration over cooldown.",
     "fire_spell_on_hit_trigger_credit": "Fire Spell on Melee Hit adds witnessed triggered Fire Spell DPS on melee attacks against bosses.",
     "infusion_remnant_supply_rates": "Element-matched suppliers deliver infusion remnants bounded by 1.0.1 cooldown and ailment ceilings.",
-    "shard_scavenger_reload_lift": "Shard Scavenger removes 55% of reload time whenever an ailment is consumed.",
+    "shard_scavenger_reload_lift": "Shard Scavenger removes up to 49.6% (3.0 s buff / 6.05 s ICD Q0 ceiling) of reload time whenever an ailment or broken armour is consumed.",
+    "frozen_locus_breaking_hit": "Manual hits (including Hand of Chayula) break the player's own Frozen Locus Ice Crystal.",
+    "kurgals_leash_command_uptime": "Kurgal's Leash grants Unholy Might on viable lone-boss Commands.",
+    "ice_shot_spray_at_every_hit": "Forked, chained, or pierced Ice Shot arrows spray a fresh shard cone at secondary hits.",
+    "uruks_smelting_stacks": "Each Full Break with the Uruk's Smelting skill adds 5% increased Physical damage taken (up to 20%).",
     "blazing_vortex_copies": "Each arrow a Blazing Vortex swallows hits two targets of a pack, or adds two gas explosions on a single enemy.",
     "charged_mark_shocked_ground": "A boss stands on the Shocked Ground of Charged Mark for 28% of its time, or 42% against a melee player.",
     "item_granted_main_skill": "The dash of Tear Through Reality hits once per cooldown, as the skill of the equipped Benevolence.",
@@ -87,6 +91,10 @@ _NON_BOSS_SIM_ASSUMPTIONS: frozenset[str] = frozenset({
     "armour_between_consumptions",
     "withering_presence_boss_contact",
     "ignited_ground_gas_explosion",
+    "frozen_locus_breaking_hit",
+    "kurgals_leash_command_uptime",
+    "ice_shot_spray_at_every_hit",
+    "uruks_smelting_stacks",
 })
 
 

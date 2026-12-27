@@ -2216,6 +2216,10 @@ def _export_entry_to_xml(
         eval_stats=ev1.stats if ev1.ok else None, main_count=mc,
         one_button=is_1b, combo_pair=combo_pair, supports=sup_gems, gear=gear,
     )
+    if is_1b:
+        for grp in spec.get("skills") or ():
+            if isinstance(grp, dict):
+                grp["oneButton"] = True
     sync_main_skill_stat_set(spec, gem, gear.offense_profile, game_data=gd)
     spec["includeExports"] = True
     ev_final = worker.evaluate_spec(spec)

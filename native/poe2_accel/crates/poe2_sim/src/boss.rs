@@ -1372,6 +1372,13 @@ pub fn boss_trial_loop(
                         }
                         let mut hit_dmg = if raw_hit <= 0.0 {
                             0.0
+                        } else if has_script
+                            && sstate.cur_move.phys > 0.0
+                            && sstate.cur_move.ele > 0.0
+                        {
+                            let scale = raw_hit / (sstate.cur_move.phys + sstate.cur_move.ele);
+                            mitigate_hit(&p.phys_taken, sstate.cur_move.phys * scale)
+                                + mitigate_hit(&p.ele_taken, sstate.cur_move.ele * scale)
                         } else if is_phys_hit {
                             mitigate_hit(&p.phys_taken, raw_hit)
                         } else if is_ele_hit {

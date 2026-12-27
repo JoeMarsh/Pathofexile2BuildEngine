@@ -49,15 +49,19 @@ def stats(**extra):
 
 
 def test_frozen_locus_needs_a_hit_that_breaks_the_crystal(gd):
+    from poe2_engine.research_search import experiment
     gem, st = gd.find_gem("Frozen Locus"), stats()
     main = GroupWitness(index=1, label="Main", gem_name="Frozen Locus", speed=2.)
     strike = GroupWitness(index=2, label="Combo (Falling Thunder)", gem_name="Falling Thunder", speed=2., average_damage=50_000.)
     pay = lambda *groups, **kw: evaluate_paid_boss_cycle(gem, [], st, [main, *groups], gd, **kw).realized_paid_dps
-    assert pay() == 0 and pay(strike, one_button=True) == 0
-    assert 0 < pay(strike) <= 5e5, "one leap and one strike for every explosion"
-    for weak in (dict(average_damage=5_000.), dict(is_meta=True), dict(trigger_rate=1.), dict(is_minion=True),
-                 dict(label="Travel (Falling Thunder)")):
-        assert pay(replace(strike, **weak)) == 0
+    # Official mode: `frozen_locus_breaking_hit` is unverified -> zero unverified credit.
+    assert pay() == 0 and pay(strike) == 0 and pay(strike, one_button=True) == 0
+    with experiment({"frozen_locus_breaking_hit"}):
+        assert pay() == 0 and pay(strike, one_button=True) == 0
+        assert 0 < pay(strike) <= 5e5, "one leap and one strike for every explosion"
+        for weak in (dict(average_damage=5_000.), dict(is_meta=True), dict(trigger_rate=1.), dict(is_minion=True),
+                     dict(label="Travel (Falling Thunder)")):
+            assert pay(replace(strike, **weak)) == 0
 
 
 def test_eviscerate_without_a_counted_frenzy_source_earns_nothing(gd):
@@ -687,14 +691,20 @@ def test_the_boss_fight_charges_utility_casts_every_second():
 
 
 def test_kurgals_leash_needs_a_command_that_a_lone_boss_allows(worker):
-    """Death Storm needs a fallen Skeleton and Explosive Demise a weakened Minion."""
+    """Death Storm needs a fallen Skeleton and Explosive Demise a weakened Minion; Official mode gates unverified Kurgal's Leash."""
+    from poe2_engine.research_search import experiment
     gems = lambda *names: dict(gems=[dict(name=n, level=20, quality=0) for n in names], includeInFullDPS=True)
     staff = [{"slot": "Weapon 1", "raw": "Rarity: NORMAL\nRattling Sceptre\nImplicits: 0"}]
-    gain = {n: price(worker, gems(n, "Kurgal's Leash"), items=staff).stats.effective_dps
-            / price(worker, gems(n), items=staff).stats.effective_dps
-            for n in ("Skeletal Brute", "Skeletal Sniper", "Skeletal Storm Mage", "Skeletal Arsonist")}
-    assert gain["Skeletal Brute"] > 1.1 and gain["Skeletal Sniper"] > 1.1
-    assert gain["Skeletal Storm Mage"] == gain["Skeletal Arsonist"] == 1
+    # Official mode: zero unverified credit across all minions
+    for n in ("Skeletal Brute", "Skeletal Sniper", "Skeletal Storm Mage", "Skeletal Arsonist"):
+        assert (price(worker, gems(n, "Kurgal's Leash"), items=staff).stats.effective_dps
+                == price(worker, gems(n), items=staff).stats.effective_dps), n
+    with experiment({"kurgals_leash_command_uptime"}):
+        gain = {n: price(worker, gems(n, "Kurgal's Leash"), items=staff).stats.effective_dps
+                / price(worker, gems(n), items=staff).stats.effective_dps
+                for n in ("Skeletal Brute", "Skeletal Sniper", "Skeletal Storm Mage", "Skeletal Arsonist")}
+        assert gain["Skeletal Brute"] > 1.1 and gain["Skeletal Sniper"] > 1.1
+        assert gain["Skeletal Storm Mage"] == gain["Skeletal Arsonist"] == 1
 
 
 def test_bombs_of_a_skeletal_arsonist_do_not_explode_gas_clouds(worker):
@@ -706,14 +716,17 @@ def test_bombs_of_a_skeletal_arsonist_do_not_explode_gas_clouds(worker):
 
 
 def test_hand_of_chayula_is_a_strike_that_breaks_the_crystal(gd):
-    """"Dash to an enemy and Strike them". Other Meta skills only trigger what sits in their sockets."""
+    """"Dash to an enemy and Strike them". Other Meta skills only trigger what sits in their sockets; gated behind official_credit."""
+    from poe2_engine.research_search import experiment
     from poe2_engine.rotation_optimizer import crystal_breaker
     gem, st = gd.find_gem("Frozen Locus"), stats(speed=2)
     hand = GroupWitness(index=2, label="Curse", gem_name="Hand of Chayula", speed=1.4, average_damage=45_000, is_meta=True)
-    assert crystal_breaker(gem, st, [hand]) is hand
-    assert crystal_breaker(gem, st, [replace(hand, average_damage=15_000)]) is None, "the crystal survives a weak hit"
-    assert crystal_breaker(gem, st, [replace(hand, gem_name="Cast on Freeze")]) is None
-    assert crystal_breaker(gem, st, [hand], one_button=True) is None
+    assert crystal_breaker(gem, st, [hand]) is None, "unverified rule earns zero Official credit"
+    with experiment({"frozen_locus_breaking_hit"}):
+        assert crystal_breaker(gem, st, [hand]) is hand
+        assert crystal_breaker(gem, st, [replace(hand, average_damage=15_000)]) is None, "the crystal survives a weak hit"
+        assert crystal_breaker(gem, st, [replace(hand, gem_name="Cast on Freeze")]) is None
+        assert crystal_breaker(gem, st, [hand], one_button=True) is None
 
 
 def test_embers_wait_until_the_player_stops_casting(worker):

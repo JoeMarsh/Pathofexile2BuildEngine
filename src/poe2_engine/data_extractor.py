@@ -1364,7 +1364,9 @@ class GameData:
                 elif name_low == "rigwald's ferocity" and is_attack:
                     score += 3.6
                 elif name_low == "uruk's smelting" and (is_attack or is_warcry):
-                    score += 3.6
+                    from .official_credit import allowed as _de_allowed
+                    if _de_allowed("uruks_smelting_stacks", "one_per_full_break", actor="Uruk's Smelting", source="data_extractor"):
+                        score += 3.6
                 elif name_low == "paquate's pact" and is_warcry:
                     score += 4.5
                 elif name_low == "uhtred's constellation" and is_warcry:
@@ -1382,7 +1384,9 @@ class GameData:
                 elif name_low == "vorana's siege" and ("area" in active_tags or is_area_minion or is_totem):
                     score += 2.5
                 elif name_low == "kurgal's leash" and is_minion:
-                    score += 3.2
+                    from .official_credit import allowed as _de_allowed
+                    if _de_allowed("kurgals_leash_command_uptime", "", actor="Kurgal's Leash", source="data_extractor"):
+                        score += 3.2
                 elif name_low in ("breachlord's amalgam", "breachlord's rift") and bool(active_tags & {"cold", "lightning"}):
                     score += 2.5
 

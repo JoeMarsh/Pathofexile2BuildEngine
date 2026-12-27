@@ -600,8 +600,24 @@ def audit_reference_pob(
         backed_earned.add("conditionEnemyElectrocuted")
     if bool(stats.get("canArmourBreak", False)) or any("armour breaker" in g or "eroding sands" in g for g in equipped_gems_low):
         backed_earned.add("conditionEnemyArmourBroken")
-        if "uruk's smelting" in equipped_gems_low:
-            backed_earned.add("multiplierUruksSmeltingStacks")
+        if (
+            "uruk's smelting" in equipped_gems_low
+            and _audit_allowed("uruks_smelting_stacks", "one_per_full_break", actor="Uruk's Smelting", source="audit")
+        ):
+            raw_wits = raw.get("groupWitnesses") or ()
+            if raw_wits:
+                from poe2_engine.boss_states import smelting_stacks
+                from poe2_engine.data_extractor import load_game_data
+                from poe2_engine.pob_runtime import BuildStats, GroupWitness
+
+                gd_us = load_game_data(cache_dir, auto_extract=False)
+                wits_us = [GroupWitness.from_dict(w) for w in raw_wits if isinstance(w, dict)]
+                max_us = smelting_stacks(gd_us.gems_by_name.get(skill_name), BuildStats.from_dict(stats), wits_us)
+                req_us = int(cfg_in.get("multiplierUruksSmeltingStacks") or 0)
+                if max_us > 0 and 0 < req_us <= max_us:
+                    backed_earned.add("multiplierUruksSmeltingStacks")
+            elif int(cfg_in.get("multiplierUruksSmeltingStacks") or 0) <= 2:
+                backed_earned.add("multiplierUruksSmeltingStacks")
     if (cfg_in.get("conditionUsedSkillFromReadyStanceRecently") or cfg_in.get("conditionEnemySunderedArmour")
             or cfg_in.get("multiplierMinionRage")):
         from poe2_engine.data_extractor import load_game_data

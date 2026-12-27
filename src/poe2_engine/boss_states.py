@@ -222,13 +222,29 @@ def smelting_stacks(main_gem, stats, witnesses, seconds: float = 60.0) -> int:
 
     Only Fully Breaking Armour with the linked skill adds one (GemEffects 541), and the enemy stays broken for the
     duration of the break. Sundered Armour cannot be broken again (KeywordPopups 642), so the opener adds the only one.
+    Gated behind `official_credit.allowed("uruks_smelting_stacks", "one_per_full_break")`.
     """
+    if not allowed("uruks_smelting_stacks", "one_per_full_break"):
+        return 0
     from .armour_cycle import sustained_minion_break
     from .melee_discovery import applies_sundered_armour
 
+    main_sunders = bool(main_gem is not None and applies_sundered_armour(main_gem))
+    any_sunder_wit = any(
+        str(getattr(w, "gem_name", "") or "").strip().lower() == "sunder"
+        for w in (witnesses or ())
+    )
     best = 0.0
-    for w in witnesses:
+    for w in witnesses or ():
         if "uruk's smelting" not in {g.lower() for g in w.gems}:
+            continue
+        lbl_low = str(getattr(w, "label", "") or "").strip().lower()
+        if (
+            getattr(w, "is_herald", False)
+            or (getattr(w, "is_reservation", False) and not getattr(w, "is_minion", False))
+            or lbl_low.startswith(("clear", "set-2 clear", "travel ("))
+            or getattr(w, "disable_reason", "")
+        ):
             continue
         amount, rate, armour, pause = (w.armour_break_per_hit, w.speed * w.hit_chance / 100, w.enemy_base_armour,
                                        w.armour_break_duration)
@@ -236,11 +252,21 @@ def smelting_stacks(main_gem, stats, witnesses, seconds: float = 60.0) -> int:
             amount, armour = stats.minion_armour_break, stats.minion_enemy_armour
             rate = stats.minion_speed * min(100, stats.minion_hit_chance) / 100
             pause = stats.minion_break_duration + stats.skill_cooldown
+        elif w.index != 1:
+            cd = float(getattr(w, "cooldown", 0.0) or 0.0)
+            if cd > 0.0:
+                if rate > 0.0:
+                    rate = min(rate, 1.0 / cd)
+                pause += cd
         if min(amount, rate, armour, pause) <= 0 or w.consumes_armour_break:
             continue
-        if applies_sundered_armour(main_gem):
-            return 1
         rebuild = math.ceil(armour / amount) / rate
+        if rebuild >= seconds:
+            continue
+        if main_sunders or any_sunder_wit:
+            if (seconds - rebuild) / seconds >= 0.5:
+                best = max(best, 1.0)
+            continue
         best = max(best, sum(max(0.0, seconds - rebuild - k * (pause + rebuild)) for k in range(4)) / seconds)
     return int(best)
 

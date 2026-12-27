@@ -642,6 +642,34 @@ local allowManaTempest = false
 local manaTempestOrigBaseMods = {}
 local allowIceBiteBuff = false
 local iceBiteOrigStatMap = {}
+local allowKurgalsLeash = false
+
+-- Non-viable, suicidal, or prerequisite-gated Commands that a lone boss fight cannot sustain for Kurgal's Leash.
+local KURGAL_BLOCKED_MINIONS = {
+	["Skeletal Storm Mage"] = true,
+	["Skeletal Arsonist"] = true,
+	["Summon Infernal Hound"] = true,
+	["Spiralling Conspiracy"] = true,
+	["Navira, the Last Mirage"] = true,
+	["Skeletal Reaver"] = true,
+}
+
+-- Parts that need something a lone boss does not supply. Nothing in the engine witnesses it, so they earn nothing.
+--   Death Storm: "Lightning bolts strike all fallen Skeletons in the area". The army has to be dead for it.
+--   Explosive Demise: "Detonate an allied Minion whose current Life is below a threshold". It spends the army.
+--   Bonebreaker, second part: "Upon causing a Heavy Stun it will also create a Shockwave".
+--   Shattering Roar: consumes Freeze on enemies/allies (SkillConsumesFreeze); guarded ahead of PoB2 level-table fix.
+local UNSUPPLIED_MINION_SKILLS = {
+	DeathStormSkeletonStormMageMinion = 0,
+	DestructiveLinkSkeletonBombadierMinion = 0,
+	BoneshatterBruteMinion = 2,
+	ShatteringRoarSkeletalBruteMinion = 0,
+}
+
+local function isUnsuppliedMinionSkill(mGe, part)
+	local which = mGe and UNSUPPLIED_MINION_SKILLS[mGe.id]
+	return which == 0 or (which ~= nil and which == part)
+end
 
 local function applyManaTempestRule(on)
 	if not (data and data.skills and modLib and modLib.createMod) then return end
@@ -720,6 +748,12 @@ end
 function ENGINE_ICE_BITE(on)
 	allowIceBiteBuff = (on == true or on == "true" or on == "1")
 	pcall(applyIceBiteRule, allowIceBiteBuff)
+	wipeGlobalCache()
+	return '{"ok":true}'
+end
+
+function ENGINE_KURGALS_LEASH(on)
+	allowKurgalsLeash = (on == true or on == "true" or on == "1")
 	wipeGlobalCache()
 	return '{"ok":true}'
 end
@@ -3185,29 +3219,73 @@ local function dropUnearnedDefaults()
 	for _, name in ipairs(UNEARNED_DEFAULTS) do set.placeholder[name] = 0 end
 end
 
--- Evasion, damage taken and Deflection in the four seconds after a hit. The calculator assumes nobody hit the character.
--- The first two are shares of the shown values. Deflection is nil when nothing changes.
-local function afterAHit(modDB, out)
-	if not modDB or modDB:Flag(nil, "Condition:BeenHitRecently") then return 1, 1 end
+-- Evasion, damage taken, Deflection and attack/cast speed in the four seconds after a hit.
+-- The calculator assumes nobody hit or deflected the character yet.
+-- The first two and fourth are shares of the shown values. Deflection is nil when nothing changes.
+local function afterAHit(modDB, out, mainSkill)
+	if not modDB then return 1, 1, nil, 1 end
+	local hitAlready = modDB:Flag(nil, "Condition:BeenHitRecently")
+	local deflAlready = modDB:Flag(nil, "Condition:DeflectedRecently")
+	if hitAlready and deflAlready then return 1, 1, nil, 1 end
+	local skillModList = mainSkill and mainSkill.skillModList
+	local skillCfg = mainSkill and mainSkill.skillCfg
+	local speedModDB = skillModList or modDB
 	local function values()
-		return calcLib.mod(modDB, nil, "Evasion", "ArmourAndEvasion", "Defences"), calcLib.mod(modDB, nil, "DamageTaken")
+		local spd = skillCfg and calcLib.mod(speedModDB, skillCfg, "Speed") or 1
+		return calcLib.mod(modDB, nil, "Evasion", "ArmourAndEvasion", "Defences"),
+			calcLib.mod(modDB, nil, "DamageTaken"),
+			spd
 	end
-	local evasion, taken = values()
-	local old = modDB.conditions.BeenHitRecently
-	modDB.conditions.BeenHitRecently = true
-	local hitEvasion, hitTaken = values()
-	modDB.conditions.BeenHitRecently = old
+	local evasion, taken, speedBefore = values()
+	local alwaysBefore = modDB:Flag(nil, "AlwaysDeflect")
+	local oldHit = modDB.conditions.BeenHitRecently
+	local oldDefl = modDB.conditions.DeflectedRecently
+	local oldSkillHit = (skillModList and skillModList ~= modDB and skillModList.conditions) and skillModList.conditions.BeenHitRecently or nil
+	if not hitAlready then
+		modDB.conditions.BeenHitRecently = true
+		if skillModList and skillModList ~= modDB and skillModList.conditions then
+			skillModList.conditions.BeenHitRecently = true
+		end
+	end
+	if not deflAlready and (alwaysBefore or safeNum(out.DeflectChance) > 0) then
+		modDB.conditions.DeflectedRecently = true
+	end
+	local hitEvasion, hitTaken, speedAfter = values()
+	local alwaysAfter = modDB:Flag(nil, "AlwaysDeflect")
+	modDB.conditions.BeenHitRecently = oldHit
+	modDB.conditions.DeflectedRecently = oldDefl
+	if skillModList and skillModList ~= modDB and skillModList.conditions then
+		skillModList.conditions.BeenHitRecently = oldSkillHit
+	end
 	local share = evasion > 0 and hitEvasion / evasion or 1
+	local takenShare = taken > 0 and hitTaken / taken or 1
+	local speedShare = speedBefore > 0 and speedAfter / speedBefore or 1
 	local chance
 	local lost = safeNum(out.Evasion) * (1 - share) * modDB:Sum("BASE", nil, "EvasionGainAsDeflection") / 100
-	if lost ~= 0 and safeNum(out.DeflectChance) > 0 and out.DeflectChance < 100 then
+	if alwaysBefore and not alwaysAfter and safeNum(out.DeflectChance) >= 100 then
+		-- PoB2 CalcDefence bakes `1 - DeflectEffect/100` into MaxHit & TotalEHP when AlwaysDeflect is active
+		-- (e.g. Bait and Switch). After a deflected hit, AlwaysDeflect drops and only rating-based Deflect remains.
+		local defEff = safeNum(out.DeflectEffect)
+		if defEff <= 0 then defEff = 40 end
+		local bakedMult = math.max(0.05, 1 - defEff / 100)
+		takenShare = takenShare / bakedMult
+		local accuracy = round(calcLib.val(build.calcsTab.mainEnv.enemyDB, "Accuracy"))
+		local rating = safeNum(out.DeflectionRating) - lost * calcLib.mod(modDB, nil, "DeflectionRating")
+		local deflect = build.calcsTab.calcs.deflectChance
+		local afterDef = deflect(math.max(0, rating), accuracy)
+		if modDB:Flag(nil, "DeflectIsLucky") then
+			local p = 1 - afterDef / 100
+			afterDef = (1 - p * p) * 100
+		end
+		chance = afterDef
+	elseif lost ~= 0 and safeNum(out.DeflectChance) > 0 and out.DeflectChance < 100 then
 		local accuracy = round(calcLib.val(build.calcsTab.mainEnv.enemyDB, "Accuracy"))
 		local rating = safeNum(out.DeflectionRating) - lost * calcLib.mod(modDB, nil, "DeflectionRating")
 		local deflect = build.calcsTab.calcs.deflectChance
 		local before, after = deflect(out.DeflectionRating, accuracy), deflect(math.max(0, rating), accuracy)
 		chance = before > 0 and out.DeflectChance * after / before or 0
 	end
-	return share, taken > 0 and hitTaken / taken or 1, chance
+	return share, takenShare, chance, speedShare
 end
 
 -- What a hit deals after the projectile chained or forked, as a share of the first hit (Chain III: 40% less).
@@ -4150,9 +4228,13 @@ local function collectBuildMetrics(includeExports, exportMeta)
 					local low = string.lower(tostring(line)):gsub("[\r\n]+", " ")
 					local dSec, dPct = string.match(low, "(%d+) seconds? after being damaged by an enemy hit, take damage equal to (%d+)%%")
 					if dSec and dPct then
-						staggerDelaySeconds = math.max(staggerDelaySeconds, tonumber(dSec) or 0)
-						staggerDelayPct = math.max(staggerDelayPct, tonumber(dPct) or 0)
-						staggerIsDot = false
+						local hitPct = tonumber(dPct) or 0
+						local hitSec = tonumber(dSec) or 0
+						if hitPct >= staggerDelayPct then
+							staggerIsDot = false
+						end
+						staggerDelaySeconds = math.max(staggerDelaySeconds, hitSec)
+						staggerDelayPct = math.max(staggerDelayPct, hitPct)
 					end
 					if string.find(low, "cannot dodge roll", 1, true) or string.find(low, "dodge roll cannot avoid damage", 1, true) then
 						cannotDodgeRoll = true
@@ -4312,7 +4394,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		end
 		if rate > 0 and seconds > 0 then runningLeech[key] = { rate, seconds } end
 	end
-	local evasionAfterHit, damageTakenAfterHit, deflectAfterHit = afterAHit(modDB, out)
+	local evasionAfterHit, damageTakenAfterHit, deflectAfterHit, speedAfterHit = afterAHit(modDB, out, mainSkill)
 	local res = {
 		ok = true,
 		appliedSupports = appliedSupports,
@@ -4401,6 +4483,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			evasionAfterHit = evasionAfterHit,
 			damageTakenAfterHit = damageTakenAfterHit,
 			deflectAfterHit = deflectAfterHit,
+			speedAfterHit = speedAfterHit,
+			iceCrystalLife = safeNum(out.IceCrystalLife),
 			-- Keep a guarantee that expires on deflection separate from unconditional deflection.
 			conditionalDeflect = (function()
 				for _, mod in ipairs(modDB and modDB.mods and modDB.mods.AlwaysDeflect or {}) do
@@ -5817,7 +5901,15 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 	end
 	local activeSkillSet = build.skillsTab.skillSets[build.skillsTab.activeSkillSetId]
 	activeSkillSet.socketGroupList = {}
-	for _, grp in ipairs(skillsList) do
+	local mainGrpNum = tonumber(mainSocketGroup) or 1
+	local buildOneButton = false
+	for _, grpCheck in ipairs(skillsList) do
+		if grpCheck and grpCheck.oneButton == true then
+			buildOneButton = true
+			break
+		end
+	end
+	for grpIdx, grp in ipairs(skillsList) do
 		local gemList = {}
 		for _, g in ipairs(grp.gems or {}) do
 			local gemData, gemId = resolveGemDataDeterministic(g)
@@ -5946,11 +6038,24 @@ local function applySkillGroups(skillsList, mainSocketGroup)
 								break
 							end
 						end
-						-- Its Unholy Might starts "when you Command them", and one button leaves no Command.
-						-- Death Storm needs a fallen Skeleton and Explosive Demise a weakened Minion. Nothing shows that a lone boss leaves one.
-						local first = gemList[1] and gemList[1].gemData and gemList[1].gemData.name
-						if canSup and not (gd.grantedEffect.name == "Kurgal's Leash"
-								and (grp.oneButton or first == "Skeletal Storm Mage" or first == "Skeletal Arsonist")) then
+						-- Kurgal's Leash (`kurgals_leash_command_uptime`): gate behind registry rule, block 1-button across ALL groups,
+						-- block non-main secondary groups (preventing free global player Unholy Might), and block non-viable Commands.
+						local activeName
+						for _, ag in ipairs(gemList) do
+							local agd = ag.gemData
+							if agd and agd.grantedEffect and not agd.grantedEffect.support then
+								activeName = agd.name or agd.grantedEffect.name
+								break
+							end
+						end
+						local blockKurgal = (gd.grantedEffect.name == "Kurgal's Leash") and (
+							(not allowKurgalsLeash)
+							or grp.oneButton
+							or buildOneButton
+							or (grpIdx ~= mainGrpNum)
+							or KURGAL_BLOCKED_MINIONS[activeName or ""]
+						)
+						if canSup and not blockKurgal then
 							table.insert(filtered, geItem)
 						end
 					else
@@ -6144,15 +6249,7 @@ local function resolveAutoBestMinionSkill()
 		return false
 	end
 
-	-- Parts that need something a lone boss does not supply. Nothing in the engine witnesses it, so they earn nothing.
-	--   Death Storm: "Lightning bolts strike all fallen Skeletons in the area". The army has to be dead for it.
-	--   Explosive Demise: "Detonate an allied Minion whose current Life is below a threshold". It spends the army.
-	--   Bonebreaker, second part: "Upon causing a Heavy Stun it will also create a Shockwave".
-	local UNSUPPLIED = { DeathStormSkeletonStormMageMinion = 0, DestructiveLinkSkeletonBombadierMinion = 0, BoneshatterBruteMinion = 2 }
-	local function isUnsupplied(mGe, part)
-		local which = mGe and UNSUPPLIED[mGe.id]
-		return which == 0 or (which ~= nil and which == part)
-	end
+	local isUnsupplied = isUnsuppliedMinionSkill
 
 	local hasGasArrowDetonator = hasUsableDetonator()
 	local isOneButton = grpObj._oneButton == true
@@ -6220,6 +6317,95 @@ local function resolveAutoBestMinionSkill()
 	srcInst.skillMinionSkillStatSetIndexLookupCalcs = { [geId] = { [bestIdx] = bestSs } }
 	build.buildFlag = true
 	build.calcsTab:BuildOutput()
+end
+
+-- Enforce prerequisite minion skill guards (`UNSUPPLIED_MINION_SKILLS`) and `Kurgal's Leash` gating
+-- across ALL socket groups (including secondary `skills[1:]` groups and imported XML via `ENGINE_EVAL_XML`).
+local function enforceMinionPolicies()
+	local changed = false
+	local groups = build.skillsTab and build.skillsTab.socketGroupList or {}
+	local mainGrpIdx = tonumber(build.mainSocketGroup) or 1
+	local buildOneButton = false
+	for _, g in ipairs(groups) do
+		if g and g._oneButton == true then
+			buildOneButton = true
+			break
+		end
+	end
+	for gi, grpObj in ipairs(groups) do
+		if grpObj and grpObj.enabled ~= false and grpObj.gemList then
+			local activeName
+			for _, geItem in ipairs(grpObj.gemList) do
+				local gd = geItem.gemData
+				if gd and gd.grantedEffect and not gd.grantedEffect.support then
+					activeName = gd.name or gd.grantedEffect.name
+					break
+				end
+			end
+			local grpChanged = false
+			for _, geItem in ipairs(grpObj.gemList) do
+				local gd = geItem.gemData
+				local gname = (gd and gd.grantedEffect and gd.grantedEffect.name) or geItem.nameSpec
+				if geItem.enabled ~= false and gname == "Kurgal's Leash" then
+					local blockKurgal = (not allowKurgalsLeash)
+						or grpObj._oneButton == true
+						or buildOneButton
+						or (gi ~= mainGrpIdx)
+						or KURGAL_BLOCKED_MINIONS[activeName or ""]
+					if blockKurgal then
+						geItem.enabled = false
+						grpChanged = true
+					end
+				end
+			end
+			if grpChanged then
+				changed = true
+				if build.skillsTab and build.skillsTab.ProcessSocketGroup then
+					pcall(function() build.skillsTab:ProcessSocketGroup(grpObj) end)
+				end
+			end
+		end
+	end
+	local env = build.calcsTab and build.calcsTab.mainEnv
+	for _, sk in ipairs((env and env.player and env.player.activeSkillList) or {}) do
+		if sk and sk.minion and sk.minion.activeSkillList and #sk.minion.activeSkillList > 0 then
+			local srcInst = sk.activeEffect and sk.activeEffect.srcInstance
+			local geId = sk.activeEffect and sk.activeEffect.grantedEffect and sk.activeEffect.grantedEffect.id
+			if srcInst and geId then
+				local curIdx = tonumber(srcInst.skillMinionSkill) or 1
+				local curMinSk = sk.minion.activeSkillList[curIdx]
+				local curMGe = curMinSk and curMinSk.activeEffect and curMinSk.activeEffect.grantedEffect
+				local curSs = (srcInst.skillMinionSkillStatSetIndexLookup
+					and srcInst.skillMinionSkillStatSetIndexLookup[geId]
+					and srcInst.skillMinionSkillStatSetIndexLookup[geId][curIdx]) or 1
+				if isUnsuppliedMinionSkill(curMGe, curSs) then
+					local fallbackIdx, fallbackSs = nil, 1
+					for mi, mSk in ipairs(sk.minion.activeSkillList) do
+						local mGe = mSk.activeEffect and mSk.activeEffect.grantedEffect
+						local ssCount = math.max(1, (mGe and mGe.statSets and #mGe.statSets) or 1)
+						for ss = 1, ssCount do
+							if not isUnsuppliedMinionSkill(mGe, ss) then
+								fallbackIdx, fallbackSs = mi, ss
+								break
+							end
+						end
+						if fallbackIdx then break end
+					end
+					if fallbackIdx then
+						srcInst.skillMinionSkill = fallbackIdx
+						srcInst.skillMinionSkillCalcs = fallbackIdx
+						srcInst.skillMinionSkillStatSetIndexLookup = { [geId] = { [fallbackIdx] = fallbackSs } }
+						srcInst.skillMinionSkillStatSetIndexLookupCalcs = { [geId] = { [fallbackIdx] = fallbackSs } }
+						changed = true
+					end
+				end
+			end
+		end
+	end
+	if changed then
+		build.buildFlag = true
+		build.calcsTab:BuildOutput()
+	end
 end
 
 -- A curse that spawns toads deals its damage through them, so they are the part to read. Doom Blast is never the part:
@@ -6968,6 +7154,7 @@ local function applyBuildSpec(spec)
 		end
 	end
 	resolveAutoBestMinionSkill()
+	enforceMinionPolicies()
 	resolveAutoBestWarcrySkill()
 end
 
@@ -8399,6 +8586,7 @@ function ENGINE_EVAL_XML(xmlText)
 		build.buildFlag = true
 		runCallback("OnFrame")
 		build.calcsTab:BuildOutput()
+		enforceMinionPolicies()
 		showToads()
 	end)
 	if not ok then
@@ -8413,11 +8601,33 @@ end
 function ENGINE_EXPLOSION_RULE(nodeId)
  nodeId=tonumber(nodeId)
  local env=build.calcsTab.mainEnv
- local node=build.spec.allocNodes[nodeId]
- if not node then return dkjson.encode({ok=true}) end
- local mod
+ local node=nodeId and build.spec.allocNodes[nodeId] or nil
+ local mod,sourceName
  for _,m in ipairs(env.player.modDB:Tabulate("LIST",nil,"ExplodeMod")) do
-  if m.mod.source==("Tree:"..nodeId) then mod=m.value end
+  if node and m.mod.source==("Tree:"..nodeId) then
+   mod=m.value
+   sourceName=node.dn
+   break
+  end
+ end
+ if not mod then
+  for _,m in ipairs(env.player.modDB:Tabulate("LIST",nil,"ExplodeMod")) do
+   local src=tostring((m.mod and m.mod.source) or "")
+   if string.sub(src,1,5)=="Item:" and type(m.value)=="table" and m.value.type=="Chaos" then
+    local isCursed=false
+    for _,tag in ipairs(m.mod) do
+     if tag.type=="ActorCondition" and tag.actor=="enemy" and tag.var=="Cursed" then
+      isCursed=true
+      break
+     end
+    end
+    if isCursed then
+     mod=m.value
+     sourceName="Rupture the Soul (Coin)"
+     break
+    end
+   end
+  end
  end
  if not mod then return dkjson.encode({ok=true}) end
  for i,g in ipairs(build.skillsTab.socketGroupList) do
@@ -8426,7 +8636,7 @@ function ENGINE_EXPLOSION_RULE(nodeId)
    local row=calc({mainSocketGroup=i},false)
    local life=env.data.monsterLifeTable[env.enemyLevel]
    if life>0 and row.AverageHit and row.AverageHit>0 and row.ExplodeChance then
-    return dkjson.encode({ok=true,rule={source=node.dn,baseType=mod.type,basePct=mod.amount,
+    return dkjson.encode({ok=true,rule={source=sourceName,baseType=mod.type,basePct=mod.amount,
        chance=row.ExplodeChance/100,lifeRatio=row.AverageHit/life,radius=row.AreaOfEffectRadiusMetres}})
    end
   end

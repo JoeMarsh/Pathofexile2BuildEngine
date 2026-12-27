@@ -2735,3 +2735,497 @@ def test_v339_c5_comet_close_cast_control_backflip_hook(monkeypatch):
     assert sim._credited_backflip_m(geo) == pytest.approx(2.0)
 
 
+# ===========================================================================
+# Commit 6 (Audit Waves L & M — 13 Rules) Regression Tests
+# ===========================================================================
+
+# ---------------------------------------------------------------------------
+# 52. Frozen Locus (`frozen_locus_breaking_hit`): official gate, map-clear guard, live IceCrystalLife
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_frozen_locus_official_gate_pack_clear_and_live_crystal_life(gd, pob_worker):
+    from poe2_engine.research_search import experiment
+    from poe2_engine.rotation_optimizer import (
+        crystal_breaker,
+        evaluate_paid_boss_cycle,
+        score_pack_clear_capability,
+    )
+    from poe2_engine.sim import PackClearOption
+
+    locus = gd.find_gem("Frozen Locus")
+    assert locus is not None
+
+    # 1. Live PoBWorker exports output.IceCrystalLife for Frozen Locus!
+    ev_locus = pob_worker.evaluate_spec({
+        "classId": 4, "ascendancyId": 0, "level": 90, "nodes": [], "mainSocketGroup": 1,
+        "items": [{"slot": "Weapon 1", "raw": "Rarity: NORMAL\nGothic Quarterstaff\nImplicits: 0"}],
+        "skills": [{"gems": [{"name": "Frozen Locus", "level": 20, "quality": 0}], "includeInFullDPS": True}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_locus.ok and ev_locus.stats.ice_crystal_life == pytest.approx(9536.0, rel=0.05)
+
+    # 2. Official mode: zero boss crystal-break credit (even with Hand of Chayula or manual Strike)
+    st = _stats(speed=2.0, effective_dps=500_000.0, ice_crystal_life=22_000.0)
+    gw_main = GroupWitness(index=1, label="Main", gem_name="Frozen Locus", speed=2.0)
+    gw_hand = GroupWitness(index=2, label="Combo (Hand of Chayula)", gem_name="Hand of Chayula", speed=1.4, average_damage=45_000.0, is_meta=True)
+    gw_strike = GroupWitness(index=3, label="Combo (Falling Thunder)", gem_name="Falling Thunder", speed=2.0, average_damage=50_000.0)
+    assert crystal_breaker(locus, st, [gw_main, gw_hand]) is None
+    assert crystal_breaker(locus, st, [gw_main, gw_strike]) is None
+    assert evaluate_paid_boss_cycle(locus, [], st, [gw_main, gw_hand], gd).realized_paid_dps == 0.0
+
+    # 3. Map-clear & 1-button leak closed: PackClearOption & score_pack_clear_capability reject solo/zero-breaker Frozen Locus
+    assert not PackClearOption(mode="main", gem=locus, stats=st).eligible_for_clear()
+    assert not PackClearOption(mode="combo", gem=locus, stats=st, shatter_group_index=0).eligible_for_clear()
+    assert PackClearOption(mode="combo", gem=locus, stats=st, shatter_group_index=3).eligible_for_clear()
+    ev_pack = EvaluationResult(True, 90, "", "", "Frozen Locus", 0, 0, st)
+    assert score_pack_clear_capability(locus, ev_pack, gd) == 0.0
+
+    # 4. Experimental mode: uses live ice_crystal_life (22,000 > 20,500) AND excludes corpse/cooldown/wall/ailment-consume skills
+    with experiment({"frozen_locus_breaking_hit"}):
+        assert crystal_breaker(locus, st, [gw_main, replace(gw_strike, average_damage=20_500.0)]) is None
+        assert crystal_breaker(locus, st, [gw_main, replace(gw_strike, average_damage=23_000.0)]) is not None
+        assert crystal_breaker(locus, st, [gw_main, replace(gw_strike, cooldown=4.0)]) is None
+        assert crystal_breaker(locus, st, [gw_main, replace(gw_strike, consumes_freeze=True)]) is None
+        assert crystal_breaker(locus, st, [gw_main, replace(gw_strike, gem_name="Detonate Dead", granted_effect_id="DetonateDeadPlayer")]) is None
+        assert crystal_breaker(locus, st, [gw_main, replace(gw_strike, gem_name="Shield Wall")]) is None
+        assert crystal_breaker(locus, st, [gw_main, gw_hand]) is gw_hand
+
+
+# ---------------------------------------------------------------------------
+# 53. Kurgal's Leash (`kurgals_leash_command_uptime`): Official gate, secondary group & 1B bypasses, XML import
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_kurgals_leash_official_gate_secondary_group_and_xml(pob_worker):
+    from poe2_engine.research_search import experiment
+
+    sceptre = [{"slot": "Weapon 1", "raw": "Rarity: NORMAL\nRattling Sceptre\nImplicits: 0"}]
+
+    def _eval(skills, **extra):
+        r = pob_worker.evaluate_spec({
+            "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": sceptre,
+            "config": {"enemyIsBoss": "Pinnacle"}, "mainSocketGroup": 1, "skills": skills, **extra,
+        })
+        assert r.ok, r.error
+        return r
+
+    # 1. Official mode: zero unverified +30% Extra Chaos on main Brute AND on secondary skills[1] minion beside Arc!
+    brute_plain = _eval([{"gems": [{"name": "Skeletal Brute", "level": 20}], "includeInFullDPS": True}])
+    brute_kl = _eval([{"gems": [{"name": "Skeletal Brute", "level": 20}, {"name": "Kurgal's Leash", "level": 1}], "includeInFullDPS": True}])
+    assert brute_kl.stats.effective_dps == pytest.approx(brute_plain.stats.effective_dps, rel=1e-4)
+
+    arc_plain = _eval([
+        {"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True},
+        {"gems": [{"name": "Skeletal Brute", "level": 20}], "includeInFullDPS": False},
+    ])
+    arc_sec_kl = _eval([
+        {"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True},
+        {"gems": [{"name": "Skeletal Brute", "level": 20}, {"name": "Kurgal's Leash", "level": 1}], "includeInFullDPS": False},
+    ])
+    assert arc_sec_kl.stats.effective_dps == pytest.approx(arc_plain.stats.effective_dps, rel=1e-4)
+
+    # 2. Experimental mode: main Brute works; 1B, secondary skills[1], and suicidal/gated Commands remain blocked!
+    with experiment({"kurgals_leash_command_uptime"}):
+        brute_exp = _eval(
+            [{"gems": [{"name": "Skeletal Brute", "level": 20}, {"name": "Kurgal's Leash", "level": 1}], "includeInFullDPS": True}],
+            includeExports=True,
+        )
+        assert brute_exp.stats.effective_dps > brute_plain.stats.effective_dps * 1.15
+        # Exported XML with Kurgal's Leash re-evaluated outside experiment (Official mode) MUST drop Unholy Might!
+        kl_xml = brute_exp.pob_xml
+
+        # 1-button on ANY group blocks Kurgal's Leash
+        brute_1b = _eval([{"gems": [{"name": "Skeletal Brute", "level": 20}, {"name": "Kurgal's Leash", "level": 1}], "includeInFullDPS": True, "oneButton": True}])
+        assert brute_1b.stats.effective_dps == pytest.approx(brute_plain.stats.effective_dps, rel=1e-4)
+        # Secondary skills[1] minion group MUST NOT grant the player free global +30% Extra Chaos!
+        arc_sec_exp = _eval([
+            {"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True},
+            {"gems": [{"name": "Skeletal Brute", "level": 20}, {"name": "Kurgal's Leash", "level": 1}], "includeInFullDPS": False},
+        ])
+        assert arc_sec_exp.stats.effective_dps == pytest.approx(arc_plain.stats.effective_dps, rel=1e-4)
+        # Suicidal/gated Commands (Reaver) blocked too
+        reaver_plain = _eval([{"gems": [{"name": "Skeletal Reaver", "level": 20}], "includeInFullDPS": True}])
+        reaver_kl = _eval([{"gems": [{"name": "Skeletal Reaver", "level": 20}, {"name": "Kurgal's Leash", "level": 1}], "includeInFullDPS": True}])
+        assert reaver_kl.stats.effective_dps == pytest.approx(reaver_plain.stats.effective_dps, rel=1e-4)
+
+    # 3. Imported XML re-evaluated in Official mode MUST disable Kurgal's Leash!
+    assert kl_xml
+    xml_off = pob_worker.evaluate_xml(kl_xml)
+    assert xml_off.ok
+    assert xml_off.stats.effective_dps == pytest.approx(brute_plain.stats.effective_dps, rel=1e-3)
+
+
+# ---------------------------------------------------------------------------
+# 54. Ladder Boss Resistances (`ladder_boss_resistances`): Lua vs Rust `poe2_calcs` 24/0/12/0 parity
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_ladder_boss_resistances_lua_rust_24_0_12_parity(pob_worker):
+    from poe2_engine import patch_data as pdm
+    from poe2_engine.config import CACHE_DIR, POB_ROOT
+
+    if not pdm.is_native_available():
+        pytest.skip("poe2_accel patchdata unavailable")
+    bin_path = CACHE_DIR / "poe2_patch_data.bin"
+    if not bin_path.is_file():
+        pdm.dump_patch_data(bin_path, pob_root=POB_ROOT)
+
+    with pdm.load_patch_data(bin_path) as pd:
+        for gem_name in ("Comet", "Fireball", "Arc"):
+            spec = {
+                "classId": 1, "ascendancyId": 0, "level": 90, "nodes": [], "items": [],
+                "config": {"enemyIsBoss": "Pinnacle", "enemyLevel": 82},
+                "mainSocketGroup": 1,
+                "skills": [{"gems": [{"name": gem_name, "level": 20, "quality": 0}], "includeInFullDPS": True}],
+            }
+            lua_ev = pob_worker.evaluate_spec(spec)
+            assert lua_ev.ok, lua_ev.error
+            rust_calcs, _ = pdm.assemble_and_eval_batch(pd, [spec], n_threads=1)
+            rc = rust_calcs[0]
+            assert rc.ok
+            # Previously Rust used 50/50/50/0 (0.50x Cold / 0.57x Lightning / 0.66x Fire vs Lua!).
+            # Both must now match 24/0/12/0 within 2%!
+            assert rc.average_hit == pytest.approx(lua_ev.stats.average_damage, rel=0.02), (
+                gem_name, rc.average_hit, lua_ev.stats.average_damage
+            )
+
+
+# ---------------------------------------------------------------------------
+# 55. Ladder Boss Attack Timing (`ladder_boss_attack_timing`): Mixed Phys+Ele normal hit Python/C parity
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_divinity_mixed_normal_hit_split_python_c_parity(gd):
+    arc = gd.find_gem("Arc")
+    # 75% Lightning Res / 0 Armour build vs 0% Lightning Res / 0 Armour build against Arbiter of Divinity
+    # whose primary 0s-CD Spear strike is 50% Phys / 50% Lightning (heavy=False)!
+    base_st = _stats(
+        life=2500.0, life_unreserved=2500.0, mana=1000.0, mana_unreserved=1000.0, mana_regen=200.0,
+        armour=0.0, evasion=0.0, evade_chance=0.0, block_chance=0.0, deflect_chance=0.0,
+        fire_res=75.0, cold_res=75.0, lightning_res=75.0, chaos_res=0.0,
+        phys_max_hit=2500.0, fire_max_hit=10_000.0, cold_max_hit=10_000.0, lightning_max_hit=10_000.0,
+        min_ele_max_hit=10_000.0, chaos_max_hit=2500.0,
+        effective_dps=180_000.0, total_dps=180_000.0, speed=2.0, mana_cost=20.0,
+        life_regen=120.0, recovery_flasks={},
+    )
+    low_res_st = replace(
+        base_st,
+        lightning_res=0.0, fire_res=0.0, cold_res=0.0,
+        fire_max_hit=2500.0, cold_max_hit=2500.0, lightning_max_hit=2500.0, min_ele_max_hit=2500.0,
+    )
+
+    py_hi = sim.simulate_boss_encounter(base_st, "ladder_divinity", runs=20, seed=42, main_gem=arc, _native_ok=False)
+    c_hi = sim.simulate_boss_encounter(base_st, "ladder_divinity", runs=20, seed=42, main_gem=arc, _native_ok=True)
+    py_lo = sim.simulate_boss_encounter(low_res_st, "ladder_divinity", runs=20, seed=42, main_gem=arc, _native_ok=False)
+    c_lo = sim.simulate_boss_encounter(low_res_st, "ladder_divinity", runs=20, seed=42, main_gem=arc, _native_ok=True)
+
+    # Bit-exact Python == C parity!
+    assert py_hi.survival_rate == c_hi.survival_rate
+    assert py_hi.avg_ttk_seconds == c_hi.avg_ttk_seconds
+    assert py_hi.one_shot_deaths == c_hi.one_shot_deaths
+    assert py_hi.attrition_deaths == c_hi.attrition_deaths
+    assert py_lo.survival_rate == c_lo.survival_rate
+    assert py_lo.attrition_deaths == c_lo.attrition_deaths
+    # With mixed split fixed, 75% Ele Res mitigates the 50% Lightning half of Spear strike!
+    assert (py_hi.one_shot_deaths + py_hi.attrition_deaths) < (py_lo.one_shot_deaths + py_lo.attrition_deaths) or py_hi.survival_rate > py_lo.survival_rate
+
+
+# ---------------------------------------------------------------------------
+# 56. Infernal Hounds (`infernal_hounds_beside_another_skill`): no stale 0.1 bias, no ungated Ignite
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_infernal_hounds_no_stale_redirect_bias_and_no_ungated_ignite(gd):
+    from poe2_engine import tree_optimizer
+
+    assert "summon infernal hound" not in optimizer._SECONDARY_IGNITE_ENABLERS
+    swarm = gd.find_gem("Ravenous Swarm")
+    assert swarm is not None
+    # Non-Hound minion build must NOT earn conditionEnemyIgnited from a secondary Summon Infernal Hound!
+    util_hound = [{"label": "Ascendancy (Summon Infernal Hound)", "enabled": True, "gems": [{"name": "Summon Infernal Hound", "level": 20}]}]
+    cfg = optimizer.infer_earned_config(dict(optimizer.HONEST_BOSS_CONFIG), swarm, [], util_hound, eval_stats=_stats(ignite_chance=0.0))
+    assert not cfg.get("conditionEnemyIgnited")
+
+    # Tree optimizer must NOT boost infernal hound / hellhound keywords on non-Hound minion builds!
+    kws = {k for k, _ in tree_optimizer._keywords_for_skill(swarm, "Sceptre", "es_hybrid", "minion_spirit")}
+    assert "infernal hound" not in kws and "hellhound" not in kws
+    hound = gd.find_gem("Summon Infernal Hound")
+    if hound is not None:
+        kws_h = {k for k, _ in tree_optimizer._keywords_for_skill(hound, "Sceptre", "es_hybrid", "minion_spirit")}
+        assert "infernal hound" in kws_h
+
+
+# ---------------------------------------------------------------------------
+# 57. Ice Shot (`ice_shot_spray_at_every_hit`): spray="first" Official vs spray="each" Experimental
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_ice_shot_spray_official_first_vs_experimental_each(gd):
+    from poe2_engine.research_search import experiment
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    ice_shot = gd.find_gem("Ice Shot")
+    st_fork = _stats(projectile_count=1.0, fork_count=1.0, chain_count=0.0, pierce_count=0.0)
+    geo = resolve_skill_geometry("Ice Shot", eval_stats=st_fork)
+    cov_off = sim._skill_coverage_factor(ice_shot, stats=st_fork, geometry=geo)
+    with experiment({"ice_shot_spray_at_every_hit"}):
+        cov_exp = sim._skill_coverage_factor(ice_shot, stats=st_fork, geometry=geo)
+    assert cov_off == pytest.approx(2.67, abs=0.05)
+    assert cov_exp > cov_off + 0.8
+
+
+# ---------------------------------------------------------------------------
+# 58. Uruk's Smelting (`uruks_smelting_stacks`): official gate, one_button filter, cooldown, rebuild >= 60s
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_uruks_smelting_official_gate_one_button_and_sunder_rebuild(gd, monkeypatch):
+    from poe2_engine import audit
+
+    sunder = gd.find_gem("Sunder")
+    eq = gd.find_gem("Earthquake")
+    breaker = dict(
+        index=2, label="Utility", gem_name="Armour Breaker", gems=["Armour Breaker", "Uruk's Smelting"],
+        speed=2.0, hit_chance=100.0, armour_break_per_hit=9000.0, armour_break_duration=15.0, enemy_base_armour=8063.0,
+    )
+    gw_brk = GroupWitness(**breaker)
+    gw_main = GroupWitness(index=1, label="Main", gem_name="Earthquake", gems=["Earthquake"], speed=2.0, hit_chance=100.0)
+
+    # 1. Official mode: zero stacks in boss_states AND optimizer.infer_earned_config!
+    assert boss_states.smelting_stacks(eq, _stats(), [gw_main, gw_brk]) == 0
+    cfg_opt = optimizer.infer_earned_config(dict(optimizer.HONEST_BOSS_CONFIG), eq, [], [], eval_stats=_stats(can_armour_break=True), group_witnesses=[gw_main, gw_brk])
+    assert not cfg_opt.get("multiplierUruksSmeltingStacks")
+
+    # 2. Experimental (allowed mocked):
+    with monkeypatch.context() as m:
+        m.setattr("poe2_engine.boss_states.allowed", lambda *a, **k: True)
+        # Fast breaker -> 2 stacks on Earthquake, 1 stack on Sunder
+        assert boss_states.smelting_stacks(eq, _stats(), [gw_main, gw_brk]) == 2
+        assert boss_states.smelting_stacks(sunder, _stats(), [gw_main, gw_brk]) == 1
+        # Sunder with rebuild >= 60s (10 break/hit @ 2/s = 403s!) MUST return 0, NOT 1!
+        gw_slow = replace(gw_brk, armour_break_per_hit=10.0)
+        assert boss_states.smelting_stacks(sunder, _stats(), [gw_main, gw_slow]) == 0
+        # Secondary skill with 25s cooldown gets capped by cooldown (cannot spam at 2/s!)
+        gw_cd = replace(gw_brk, cooldown=25.0, armour_break_per_hit=3000.0)
+        assert boss_states.smelting_stacks(eq, _stats(), [gw_main, gw_cd]) == 0
+        # optimizer.infer_earned_config respects one_button=True (filters secondary witness via boss_witnesses)!
+        cfg_1b = optimizer.infer_earned_config(
+            dict(optimizer.HONEST_BOSS_CONFIG), eq, [], [], eval_stats=_stats(can_armour_break=True),
+            group_witnesses=[gw_main, gw_brk], one_button=True,
+        )
+        assert not cfg_1b.get("multiplierUruksSmeltingStacks")
+        # Clear (...) witness excluded too
+        gw_clear = replace(gw_brk, label="Clear (Armour Breaker)")
+        assert boss_states.smelting_stacks(eq, _stats(), [gw_main, gw_clear]) == 0
+    assert audit is not None
+
+
+# ---------------------------------------------------------------------------
+# 59. Not Hit Recently (`not_hit_recently_share`): Bait and Switch, Vow of Naoma, of Ulaman
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_not_hit_recently_bait_and_switch_vow_of_naoma_and_ulaman(gd, pob_worker):
+    # 1. Live PoBWorker: Bait and Switch -> deflectChance=100, damageTakenAfterHit ~= 1.6667, deflectAfterHit == 0.0!
+    base_spec = {
+        "classId": 4, "ascendancyId": 0, "level": 90, "nodes": [], "mainSocketGroup": 1,
+        "items": [{"slot": "Weapon 1", "raw": "Rarity: NORMAL\nRusted Sword\nImplicits: 0"}],
+        "skills": [{"gems": [{"name": "Basic Attack", "level": 20}], "includeInFullDPS": True}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    ev_base = pob_worker.evaluate_spec(base_spec)
+    assert ev_base.ok
+
+    ev_bait = pob_worker.evaluate_spec({
+        **base_spec,
+        "config": {"enemyIsBoss": "Pinnacle", "customMods": "Deflect Hits you take if you haven't Deflected Recently"},
+    })
+    assert ev_bait.ok
+    assert ev_bait.stats.deflect_chance == pytest.approx(100.0, abs=0.1)
+    assert ev_bait.stats.damage_taken_after_hit == pytest.approx(1.0 / 0.60, rel=0.01)
+    assert ev_bait.stats.deflect_after_hit == pytest.approx(0.0, abs=0.1)
+
+    # 2. Live PoBWorker: Vow of Naoma (-20% Damage taken if not Hit Recently) -> damageTakenAfterHit == 1.25
+    ev_vow = pob_worker.evaluate_spec({
+        **base_spec,
+        "config": {"enemyIsBoss": "Pinnacle", "customMods": "20% less Damage taken if you haven't been Hit Recently"},
+    })
+    assert ev_vow.ok
+    assert ev_vow.stats.damage_taken_after_hit == pytest.approx(1.25, rel=0.01)
+
+    # 3. Live PoBWorker: of Ulaman (+17% Attack Speed if not Hit Recently) -> speedAfterHit == 1 / 1.17
+    ev_ulaman = pob_worker.evaluate_spec({
+        **base_spec,
+        "config": {"enemyIsBoss": "Pinnacle", "customMods": "17% increased Attack Speed if you haven't been Hit Recently"},
+    })
+    assert ev_ulaman.ok
+    assert ev_ulaman.stats.speed_after_hit == pytest.approx(1.0 / 1.17, rel=0.01)
+
+    # 4. scoring.py strips Bait and Switch / Vow of Naoma fake MaxHit AND of Ulaman 1.17x speed in Official mode!
+    from poe2_engine.config import BUDGET_TIERS
+    tier = BUDGET_TIERS["endgame"]
+    arc = gd.find_gem("Arc")
+    st_plain = _stats(
+        life=3000.0, life_unreserved=3000.0, mana=800.0, mana_unreserved=800.0, mana_regen=150.0,
+        phys_max_hit=6000.0, min_ele_max_hit=15_000.0, chaos_max_hit=6000.0, total_ehp=20_000.0,
+        fire_res=75.0, cold_res=75.0, lightning_res=75.0, chaos_res=30.0,
+        effective_dps=300_000.0, total_dps=300_000.0, speed=2.0, mana_cost=20.0,
+    )
+    st_vow = replace(
+        st_plain,
+        phys_max_hit=6000.0 * 1.25, min_ele_max_hit=15_000.0 * 1.25, total_ehp=20_000.0 * 1.25,
+        damage_taken_after_hit=1.25,
+    )
+    sc_plain = scoring.score_evaluation(EvaluationResult(True, 90, "", "", "Arc", 0, 0, st_plain), tier, arc, 10.0, playstyle="hardcore")
+    sc_vow = scoring.score_evaluation(EvaluationResult(True, 90, "", "", "Arc", 0, 0, st_vow), tier, arc, 10.0, playstyle="hardcore")
+    assert sc_vow.defense_score == pytest.approx(sc_plain.defense_score, abs=0.05)
+
+    st_ul = replace(st_plain, effective_dps=300_000.0 * 1.17, total_dps=300_000.0 * 1.17, speed_after_hit=1.0 / 1.17)
+    sc_ul = scoring.score_evaluation(EvaluationResult(True, 90, "", "", "Arc", 0, 0, st_ul), tier, arc, 10.0, playstyle="balanced")
+    sc_p_bal = scoring.score_evaluation(EvaluationResult(True, 90, "", "", "Arc", 0, 0, st_plain), tier, arc, 10.0, playstyle="balanced")
+    assert sc_ul.dps_score == pytest.approx(sc_p_bal.dps_score, abs=0.05)
+
+    # 5. HC stress test multiplies 2.1s follow-up dmg2 by damage_taken_after_hit!
+    st_hc_tight = _stats(
+        life=5200.0, life_unreserved=5200.0, mana=800.0, mana_unreserved=800.0, mana_regen=150.0,
+        phys_max_hit=8500.0, min_ele_max_hit=20_000.0, chaos_max_hit=10_000.0, total_ehp=25_000.0,
+        fire_res=75.0, cold_res=75.0, lightning_res=75.0, chaos_res=40.0,
+        life_regen=200.0, effective_dps=300_000.0, speed=2.0, mana_cost=10.0,
+    )
+    hc_clean = sim.run_deterministic_hc_stress_test(st_hc_tight, main_gem=arc)
+    hc_bait = sim.run_deterministic_hc_stress_test(replace(st_hc_tight, damage_taken_after_hit=1.6667), main_gem=arc)
+    assert hc_bait.details["heavy_phys_rem_pct"] < hc_clean.details["heavy_phys_rem_pct"]
+
+
+# ---------------------------------------------------------------------------
+# 60. Minion Command Prerequisites (`minion_command_prerequisites`): ENGINE_EVAL_XML & secondary UNSUPPLIED
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_minion_command_prerequisites_xml_and_secondary_unsupplied(pob_worker):
+    # 1. Export Skeletal Storm Mage XML (Arc = skillMinionSkill="1"), mutate XML to skillMinionSkill="2" (Death Storm),
+    #    and verify ENGINE_EVAL_XML enforces UNSUPPLIED and keeps Arc DPS (NOT 2.153x Death Storm!).
+    ev_arc = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Skeletal Storm Mage", "level": 20, "quality": 0}], "includeInFullDPS": True, "autoBestMinionSkill": True}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+        "includeExports": True,
+    })
+    assert ev_arc.ok and ev_arc.pob_xml and 'skillMinionSkill="1"' in ev_arc.pob_xml
+    xml_death_storm = ev_arc.pob_xml.replace('skillMinionSkill="1"', 'skillMinionSkill="2"')
+    ev_xml = pob_worker.evaluate_xml(xml_death_storm)
+    assert ev_xml.ok
+    assert ev_xml.stats.effective_dps == pytest.approx(ev_arc.stats.effective_dps, rel=0.01)
+
+    # 2. Secondary FullDPS minion group (without autoBestMinionSkill) MUST also enforce UNSUPPLIED!
+    ev_sec = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Arc", "level": 20, "quality": 0}], "includeInFullDPS": True},
+            {"gems": [{"name": "Skeletal Storm Mage", "level": 20, "quality": 0, "skillMinionSkill": 2}], "includeInFullDPS": True},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    ev_sec_arc = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Arc", "level": 20, "quality": 0}], "includeInFullDPS": True},
+            {"gems": [{"name": "Skeletal Storm Mage", "level": 20, "quality": 0, "skillMinionSkill": 1}], "includeInFullDPS": True},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_sec.ok and ev_sec_arc.ok
+    assert ev_sec.stats.full_dps == pytest.approx(ev_sec_arc.stats.full_dps, rel=0.01)
+
+
+# ---------------------------------------------------------------------------
+# 61. Phased Form (`phased_form_delayed_damage`): Python/C bit-exact map stagger queue parity
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_phased_form_map_stagger_queue_python_c_parity(gd):
+    arc = gd.find_gem("Arc")
+    st_pf = _stats(
+        life=2800.0, life_unreserved=2800.0, energy_shield=1200.0, mana=900.0, mana_unreserved=900.0,
+        mana_regen=180.0, life_regen=180.0, es_regen=80.0, es_recharge_rate=300.0, es_recharge_delay=4.0,
+        armour=2000.0, evasion=2000.0, evade_chance=20.0,
+        fire_res=75.0, cold_res=75.0, lightning_res=75.0, chaos_res=30.0,
+        phys_max_hit=6500.0, min_ele_max_hit=16_000.0, chaos_max_hit=6500.0, total_ehp=22_000.0,
+        effective_dps=180_000.0, total_dps=180_000.0, speed=2.0, mana_cost=25.0,
+        stagger_delay_pct=30.0, stagger_delay_seconds=4.0, stagger_is_dot=False,
+    )
+    py_map = sim.simulate_map_run(st_pf, main_gem=arc, runs=24, seed=77, playstyle="hardcore", _native_ok=False)
+    c_map = sim.simulate_map_run(st_pf, main_gem=arc, runs=24, seed=77, playstyle="hardcore", _native_ok=True)
+    assert py_map.survival_rate == c_map.survival_rate
+    assert py_map.completion_rate == c_map.completion_rate
+    assert py_map.avg_clear_seconds == c_map.avg_clear_seconds
+    assert py_map.pack_clear_seconds == c_map.pack_clear_seconds
+
+
+# ---------------------------------------------------------------------------
+# 62. Shard Scavenger (`shard_scavenger_reload_lift`): boss-only, 3.0/6.05 Q0 ceiling, Broken Armour consumer
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_shard_scavenger_boss_only_q0_ceiling_and_armour_consumer(gd):
+    from poe2_engine.research_search import experiment
+
+    hvr = gd.find_gem("High Velocity Rounds")
+    frag = gd.find_gem("Fragmentation Rounds")
+    assert hvr is not None and frag is not None
+    st_xb = _stats(
+        active_buffs=["Shard Scavenger"], speed=2.0, firing_rate=4.0, reload_time=0.8,
+        effective_dps=200_000.0,
+    )
+    # 1. Official mode: 1.0x on BOTH boss and pack
+    assert scoring.honest_meta_dps_multiplier(frag, st_xb, for_pack=False) == 1.0
+    assert scoring.honest_meta_dps_multiplier(frag, st_xb, for_pack=True) == 1.0
+    assert scoring.honest_meta_dps_multiplier(hvr, st_xb, for_pack=False) == 1.0
+
+    # 2. Experimental mode: pack STILL 1.0x; boss capped at 1 + (3.0 / 6.05) * 0.65 (NEVER 0.55!), works for HVR too!
+    with experiment({"shard_scavenger_reload_lift"}):
+        assert scoring.honest_meta_dps_multiplier(frag, st_xb, for_pack=True) == 1.0
+        assert scoring.honest_meta_dps_multiplier(hvr, st_xb, for_pack=True) == 1.0
+        expected = 1.0 + (3.0 / 6.05) * 0.65
+        assert scoring.honest_meta_dps_multiplier(frag, st_xb, for_pack=False) == pytest.approx(expected, rel=1e-6)
+        assert scoring.honest_meta_dps_multiplier(hvr, st_xb, for_pack=False) == pytest.approx(expected, rel=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# 63. Rupture Cursed Kill Chain (`rupture_cursed_kill_chain`): zero Official credit + Assassin's Coin rule
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c6_rupture_cursed_kill_chain_zero_official_credit_and_coin_rule(pob_worker):
+    # 1. Without Rupture node or Assassin's Coin, ENGINE_EXPLOSION_RULE returns None
+    ev_plain = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Despair", "level": 20}], "includeInFullDPS": True}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_plain.ok
+    assert pob_worker.explosion_rule(23352) is None
+
+    # 2. Equipping 1.0 Prospero's Coin `AssassinCoinRupturetheSoul1` (12% Chaos cursed-enemy explode):
+    #    ENGINE_EXPLOSION_RULE recovers the 12% Chaos rule for Combat Lab, while Official DPS stays unchanged (0 credit)!
+    coin_ring = {
+        "slot": "Ring 1",
+        "raw": (
+            "Rarity: RARE\nProspero Test\nAmethyst Ring\n--------\nImplicits: 0\n"
+            "Cursed Enemies killed by you, or by Allies in your Presence, have a 12% chance to explode, "
+            "dealing a quarter of their maximum Life as Chaos damage"
+        ),
+    }
+    ev_coin = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [coin_ring], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Despair", "level": 20}], "includeInFullDPS": True}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_coin.ok
+    assert ev_coin.stats.effective_dps == pytest.approx(ev_plain.stats.effective_dps, rel=1e-6)
+    rule = pob_worker.explosion_rule(23352)
+    assert rule is not None and rule["baseType"] == "Chaos" and rule["chance"] == pytest.approx(0.12, abs=0.01)
+
+
+

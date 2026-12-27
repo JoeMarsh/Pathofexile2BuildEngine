@@ -65,7 +65,9 @@ struct MapLiveState {
     life_flask_charges: f64,
     mana_flask_charges: f64,
     owed: f64,
-    owed_ps: f64,
+    stagger_rem: [f64; 64],
+    stagger_rate: [f64; 64],
+    stagger_n: usize,
     recent_until: f64,
     hit_clock: f64,
     dead: bool,
@@ -205,21 +207,40 @@ fn map_apply_discrete_hit(
             lost += (es_before - st.es) + (mana_before - st.mana);
         }
         if lost > 0.0 && st.life > 0.0 {
-            st.owed += lost * p.prevented_ratio;
-            st.owed_ps += lost * p.prevented_ratio / p.stagger_seconds;
+            let amt = lost * p.prevented_ratio;
+            let rate = amt / p.stagger_seconds;
+            if st.stagger_n < 64 {
+                st.stagger_rem[st.stagger_n] = p.stagger_seconds;
+                st.stagger_rate[st.stagger_n] = rate;
+                st.stagger_n += 1;
+            } else {
+                st.stagger_rate[63] += amt / st.stagger_rem[63];
+            }
+            st.owed += amt;
         }
     }
 }
 
 #[inline]
 fn map_pay_prevented(p: &MapRunParams, st: &mut MapLiveState, seconds: f64) {
-    let want = st.owed_ps * seconds;
-    let due = if st.owed < want { st.owed } else { want };
-    st.owed -= due;
-    if st.owed <= 1e-6 {
-        st.owed = 0.0;
-        st.owed_ps = 0.0;
+    let mut due = 0.0;
+    let mut kept_n = 0usize;
+    let mut rem_total = 0.0;
+    for si in 0..st.stagger_n {
+        let r = st.stagger_rem[si];
+        let rt = st.stagger_rate[si];
+        let take = if seconds < r { seconds } else { r };
+        due += rt * take;
+        let rem = r - take;
+        if rem > 1e-9 {
+            st.stagger_rem[kept_n] = rem;
+            st.stagger_rate[kept_n] = rt;
+            kept_n += 1;
+            rem_total += rt * rem;
+        }
     }
+    st.stagger_n = kept_n;
+    st.owed = if kept_n > 0 { rem_total } else { 0.0 };
     if p.stagger_is_dot != 0 && p.eternal_life != 0 && st.es > 0.0 {
         return;
     }
@@ -255,7 +276,7 @@ fn map_handle_death(p: &MapRunParams, st: &mut MapLiveState, cause_code: i32) ->
     }
     st.had_death = true;
     st.owed = 0.0;
-    st.owed_ps = 0.0;
+    st.stagger_n = 0;
     if st.map_portals_left > 0 {
         st.map_portals_left -= 1;
         st.portal_penalty_t += 12.0;
@@ -515,7 +536,9 @@ pub fn map_run_packs_and_rares(
         },
         mana_flask_charges: p.mf_capacity,
         owed: 0.0,
-        owed_ps: 0.0,
+        stagger_rem: [0.0; 64],
+        stagger_rate: [0.0; 64],
+        stagger_n: 0,
         recent_until: f64::NEG_INFINITY,
         hit_clock: 0.0,
         dead: false,

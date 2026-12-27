@@ -461,7 +461,6 @@ _SECONDARY_FREEZE_ENABLERS = frozenset({
 _SECONDARY_IGNITE_ENABLERS: frozenset[str] = frozenset({
     "flame wall",
     "oil grenade",
-    "summon infernal hound",
     "fire trap",
     "explosive shot",
     "explosive grenade",
@@ -3654,7 +3653,9 @@ def infer_earned_config(
         # 5. Earned Ascendancy Notable Configs (STRICTLY gated on live allocated ascendancy notables!)
         asc_notables = {str(x).lower() for x in (getattr(eval_stats, "allocated_asc_notables", None) or [])}
         # Trials of partners bring no witnesses. The names still say that an Exposure support may be the source of the flag.
-        boss_states(cfg, main_gem, eval_stats, group_witnesses or (), hit_speed, group_witnesses or (GemsOnly(equipped_names | support_names),))
+        from poe2_engine.verifier import boss_witnesses as _boss_wits_opt
+        _filtered_boss_wits = _boss_wits_opt(list(group_witnesses), one_button) if group_witnesses else ()
+        boss_states(cfg, main_gem, eval_stats, _filtered_boss_wits, hit_speed, group_witnesses or (GemsOnly(equipped_names | support_names),))
         if "refracted infusion" in asc_notables and bool(
             equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
         ):
@@ -4315,6 +4316,13 @@ def _build_spec_dict(
                     existing_first_gems.add(glow)
             # 4. Ascendancy Companion / Offensive Buff Skills (e.g. Summon Infernal Hound, Elemental Storm, Blood Boil, Supporting Fire)
             elif glow in ("summon infernal hound", "elemental storm", "supporting fire", "blood boil", "elemental expression"):
+                if glow == "summon infernal hound" and main_gem.name.lower() != "summon infernal hound":
+                    from .official_credit import allowed as _hound_allowed
+                    if not _hound_allowed(
+                        "infernal_hounds_beside_another_skill", "",
+                        actor="Summon Infernal Hound", source="optimizer",
+                    ):
+                        continue
                 pref_map = {
                     "summon infernal hound": ("Elemental Army", "Meat Shield II", "Minion Mastery"),
                     "elemental storm": ("Magnified Area II", "Prolonged Duration II", "Concentrated Area"),
@@ -4461,6 +4469,10 @@ def _build_spec_dict(
 
     # Enforce PoE2 0.5 per-skill gemFamily exclusion & one copy of each Lineage support across groups
     _enforce_poe2_support_legality(skills, game_data)
+    if one_button:
+        for grp in skills:
+            if isinstance(grp, dict):
+                grp["oneButton"] = True
 
     # Final safety net: NEVER allow Elemental Focus / Elemental Armament III on Main Skill to pair with illegal main-skill Elemental Ailments
     # Only count secondary skill groups as ailment enablers when that secondary group ITSELF does NOT link Elemental Focus / Ele Armament III!
@@ -4820,7 +4832,14 @@ def optimize_support_gems(
             st = set(sup_obj.tags)
             return "buff" in st and "persistent" in st
 
+        from .official_credit import allowed as _sup_credit_allowed
+        _allow_kurgal_seed = _sup_credit_allowed(
+            "kurgals_leash_command_uptime", "", actor="Kurgal's Leash", source="optimizer",
+        )
+
         def _seed_support(sname: str) -> None:
+            if sname == "Kurgal's Leash" and not _allow_kurgal_seed:
+                return
             _seed_into(candidates, sname, allow_minion_buff=not is_minion_skill)
 
         if "command" in main_tags:
@@ -6672,7 +6691,9 @@ def optimize_spirit_gems(
         if "fire" in eff_tags:
             cand_names.append("Herald of Ash")
         if is_xbow_main and (_sp_prof.payoff_condition or combo_pair is not None):
-            cand_names.append("Shard Scavenger")
+            from .official_credit import allowed as _ss_cand_allowed
+            if _ss_cand_allowed("shard_scavenger_reload_lift", "uptime_multiplier", actor="Shard Scavenger", source="optimizer"):
+                cand_names.append("Shard Scavenger")
         cand_names.append("Eternal Rage")
     if is_ele_twister or gear.offense_profile == "elemental_hit":
         cand_names.extend(["Trinity", "Charge Regulation", "Herald of Ice", "Herald of Thunder", "Herald of Ash", "Eternal Rage", "Berserk"])
@@ -6685,7 +6706,10 @@ def optimize_spirit_gems(
     elif gear.defense_profile == "ci_es":
         cand_names.extend(["Convalescence", "Grim Feast", "Mana Remnants"])
     if is_ranged_proj:
-        cand_names.extend(["Herald of Thunder", "Herald of Ice", "Herald of Ash", "Shard Scavenger"])
+        cand_names.extend(["Herald of Thunder", "Herald of Ice", "Herald of Ash"])
+        from .official_credit import allowed as _ss_rp_allowed
+        if _ss_rp_allowed("shard_scavenger_reload_lift", "uptime_multiplier", actor="Shard Scavenger", source="optimizer"):
+            cand_names.append("Shard Scavenger")
     if is_ele:
         cand_names.extend(["Trinity", "Elemental Conflux", "Herald of Thunder", "Herald of Ice", "Herald of Ash"])
     if is_spell:

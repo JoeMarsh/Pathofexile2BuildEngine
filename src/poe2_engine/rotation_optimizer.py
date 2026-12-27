@@ -101,18 +101,59 @@ LIVING_BOMB_DAMAGE = 142_606  # 200% of the Ailment Threshold of a level 82 mons
 LIVING_BOMB_SECONDS = 15.0
 
 
-def _manual_hits(groups):
-    return [g for g in groups or () if g.index != 1 and g.speed > 0 and g.average_damage > 0
-            and not (g.trigger_rate or g.is_reservation or g.is_minion or g.is_herald or g.is_curse)
-            and (not g.is_meta or g.gem_name == "Hand of Chayula")  # the player strikes with it, "Strike them, triggering socketed Marks"
-            and not str(g.label or "").strip().lower().startswith(("clear", "set-2 clear", "travel ("))]
+_NON_MANUAL_BREAKER_NAMES = frozenset({
+    "shield wall",
+    "frozen locus",
+    "living bomb",
+    "elemental sundering",
+    "detonate dead",
+    "volatile dead",
+    "profane ritual",
+    "raise zombie",
+    "unearth",
+})
+
+
+def _manual_hits(groups, *, allow_hand_of_chayula: bool = True):
+    out = []
+    for g in groups or ():
+        if g.index == 1 or g.speed <= 0 or g.average_damage <= 0:
+            continue
+        if g.trigger_rate or g.is_reservation or g.is_minion or g.is_herald or g.is_curse:
+            continue
+        if g.is_meta and not (allow_hand_of_chayula and g.gem_name == "Hand of Chayula"):
+            continue
+        if str(g.label or "").strip().lower().startswith(("clear", "set-2 clear", "travel (")):
+            continue
+        if float(getattr(g, "cooldown", 0.0) or 0.0) > 0.0:
+            continue
+        if (
+            getattr(g, "consumes_freeze", False)
+            or getattr(g, "consumes_shock", False)
+            or getattr(g, "consumes_ignite", False)
+            or getattr(g, "consumes_armour_break", False)
+        ):
+            continue
+        ge_id = str(getattr(g, "granted_effect_id", "") or "")
+        if ge_id in _CORPSE_ONLY_EFFECT_IDS or ge_id == "RaiseZombiePlayer":
+            continue
+        if str(g.gem_name or "").strip().lower() in _NON_MANUAL_BREAKER_NAMES:
+            continue
+        out.append(g)
+    return out
 
 
 def crystal_breaker(gem, stats, groups, one_button=False):
     """The manual hit that destroys a Frozen Locus crystal, or None. Without one the crystal never explodes."""
     if one_button or stats.speed <= 0:
         return None
-    return max((g for g in _manual_hits(groups) if g.average_damage >= LOCUS_CRYSTAL_LIFE),
+    from .official_credit import allowed
+
+    if not allowed("frozen_locus_breaking_hit", "", actor=getattr(gem, "name", "Frozen Locus"), source="rotation_optimizer"):
+        return None
+    live_life = float(getattr(stats, "ice_crystal_life", 0.0) or 0.0)
+    crystal_life = live_life if live_life > 0.0 else LOCUS_CRYSTAL_LIFE
+    return max((g for g in _manual_hits(groups, allow_hand_of_chayula=True) if g.average_damage >= crystal_life),
                key=lambda g: g.speed, default=None)
 
 
@@ -1993,7 +2034,7 @@ def score_pack_clear_capability(
     geometry: Any | None = None,
 ) -> float:
     """Data-driven pack-clear throughput score (`Normal/Rare` target DPS x geometric coverage x Mana sustainability)."""
-    if requires_wall_shatter(gem, geometry) or not ev.ok or ev.stats.effective_dps <= 1.0:
+    if requires_wall_shatter(gem, geometry) or requires_crystal_break(gem) or not ev.ok or ev.stats.effective_dps <= 1.0:
         return 0.0
     st = ev.stats
     tags = {t.lower() for t in gem.tags}

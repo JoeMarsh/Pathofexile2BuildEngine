@@ -106,6 +106,8 @@ class BuildStats:
     evasion_after_hit: float = 1.0
     damage_taken_after_hit: float = 1.0
     deflect_after_hit: float | None = None
+    speed_after_hit: float = 1.0
+    ice_crystal_life: float = 0.0
     spell_block_chance: float = 0.0
     es_regen: float = 0.0
     life_leech_rate: float = 0.0
@@ -531,6 +533,8 @@ class BuildStats:
             evasion_after_hit=float(d.get("evasionAfterHit", 1.0)),
             damage_taken_after_hit=float(d.get("damageTakenAfterHit", 1.0)),
             deflect_after_hit=None if d.get("deflectAfterHit") is None else float(d["deflectAfterHit"]),
+            speed_after_hit=float(d.get("speedAfterHit", 1.0) or 1.0),
+            ice_crystal_life=max(0.0, float(d.get("iceCrystalLife", 0.0) or 0.0)),
             spell_block_chance=float(d.get("spellBlockChance", 0.0)),
             es_regen=float(d.get("esRegen", 0.0)),
             life_leech_rate=float(d.get("lifeLeechRate", 0.0)),
@@ -1370,6 +1374,7 @@ class PoBWorker:
         self._spectre_spirit_discount_open = False
         self._mana_tempest_open = False
         self._ice_bite_open = False
+        self._kurgals_leash_open = False
         self._has_export_xml_fast: bool | None = None
         self._boot()
 
@@ -1509,6 +1514,15 @@ class PoBWorker:
             self._ice_bite_open = open_flag
             self._call_json("ENGINE_ICE_BITE", "1" if open_flag else "0")
 
+    def _set_kurgals_leash(self) -> None:
+        """Gate Kurgal's Leash Unholy Might behind `kurgals_leash_command_uptime`."""
+        from .official_credit import allowed
+
+        open_flag = bool(allowed("kurgals_leash_command_uptime", "", actor="Kurgal's Leash", source="pob_runtime"))
+        if open_flag != self._kurgals_leash_open:
+            self._kurgals_leash_open = open_flag
+            self._call_json("ENGINE_KURGALS_LEASH", "1" if open_flag else "0")
+
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
         if arg and any(name in arg for name in STRIKES_PER_USE):
             self._open_strikes()
@@ -1536,6 +1550,11 @@ class PoBWorker:
             or (arg and any(tok in arg for tok in ("Ice Bite", "IceBite")))
         ):
             self._set_ice_bite()
+        if fn_name != "ENGINE_KURGALS_LEASH" and (
+            self._kurgals_leash_open
+            or (arg and any(tok in arg for tok in ("Kurgal's Leash", "KurgalsLeash")))
+        ):
+            self._set_kurgals_leash()
         if self._use_wasm:
             if _WASM_BRIDGE is None:
                 raise PoBRuntimeError("WASM Lua bridge is not registered")

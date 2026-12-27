@@ -1360,7 +1360,12 @@ def _build_pack_clear_options(
         except Exception:
             return None
 
-    from .rotation_optimizer import evaluate_paid_boss_cycle, requires_corpse, requires_wall_shatter
+    from .rotation_optimizer import (
+        evaluate_paid_boss_cycle,
+        requires_corpse,
+        requires_crystal_break,
+        requires_wall_shatter,
+    )
     from .sim import first_corpse_seconds
 
     options: list[PackClearOption] = []
@@ -1499,13 +1504,13 @@ def _build_pack_clear_options(
                     ))
 
         shatter_index = 0
-        if requires_wall_shatter(main_gem):
-            # A requested pairing is not evidence that the partner can trigger the wall.
+        if requires_wall_shatter(main_gem) or requires_crystal_break(main_gem):
+            # A requested pairing is not evidence that the partner can trigger the wall or break the crystal.
             active = getattr(boss_eval, "active_weapon_set", 1) or 1
             groups = [w for w in boss_eval.group_witnesses if w.weapon_set in (0, active)]
             paid = evaluate_paid_boss_cycle(main_gem, [], boss_eval.stats, groups, game_data)
             if (paid.realized_paid_dps > 0 and paid.shatter_group_index > 1
-                    and any(w.index == paid.shatter_group_index and w.gem_name == partner_name for w in groups)):
+                    and (not partner_name or any(w.index == paid.shatter_group_index and w.gem_name == partner_name for w in groups))):
                 shatter_index = paid.shatter_group_index
         # Also offer the full 2-button combo rotation on packs so builds whose combo out-clears
         # standalone skills still pick combo cleanly.

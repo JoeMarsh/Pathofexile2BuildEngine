@@ -139,7 +139,17 @@ pub struct EvalStats {
     pub hit_chance: f64,
     pub guard_reasons: u32,
     pub needs_oracle: bool,
-    pub _pad_meta: [u8; 3],
+    /// Bit 0: `stagger_is_dot`; Bit 1: `deflect_after_hit` is populated (distinguishing 0.0% from unset).
+    pub post_hit_flags: u8,
+    pub _pad_meta: [u8; 2],
+    /// Delayed-damage stagger percent (e.g. Phased Form 30.0%), 0.0 = inherit base.
+    pub stagger_delay_pct: f64,
+    /// Post-hit Evasion share (`<= 0` or `1.0` = inherit base).
+    pub evasion_after_hit: f64,
+    /// Post-hit DamageTaken multiplier (`<= 0` or `1.0` = inherit base).
+    pub damage_taken_after_hit: f64,
+    /// Post-hit DeflectChance (0..100), active when `(post_hit_flags & 2) != 0`.
+    pub deflect_after_hit: f64,
     /// Optional skill/trigger/duration/proj-speed metadata for registry-gated verified rules.
     pub verified_meta: VerifiedSkillMeta,
 }
@@ -172,7 +182,12 @@ impl EvalStats {
             hit_chance: b.hit_chance,
             guard_reasons: 0,
             needs_oracle: false,
-            _pad_meta: [0; 3],
+            post_hit_flags: 0,
+            _pad_meta: [0; 2],
+            stagger_delay_pct: 0.0,
+            evasion_after_hit: 1.0,
+            damage_taken_after_hit: 1.0,
+            deflect_after_hit: 0.0,
             verified_meta: VerifiedSkillMeta::default(),
         }
     }
@@ -249,7 +264,17 @@ impl EvalStats {
             hit_chance: out.hit_chance,
             guard_reasons: out.oracle_reasons,
             needs_oracle: out.needs_oracle,
-            _pad_meta: [0; 3],
+            post_hit_flags: (if out.defence.stagger_is_dot { 1 } else { 0 })
+                | (if out.defence.deflect_after_hit >= 0.0 { 2 } else { 0 }),
+            _pad_meta: [0; 2],
+            stagger_delay_pct: out.defence.stagger_delay_pct,
+            evasion_after_hit: out.defence.evasion_after_hit,
+            damage_taken_after_hit: out.defence.damage_taken_after_hit,
+            deflect_after_hit: if out.defence.deflect_after_hit >= 0.0 {
+                out.defence.deflect_after_hit
+            } else {
+                0.0
+            },
             verified_meta: VerifiedSkillMeta {
                 ignite_dps: out.ignite_dps,
                 total_dot_dps: out.total_dot_dps,

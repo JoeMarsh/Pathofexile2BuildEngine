@@ -386,23 +386,43 @@ def honest_meta_dps_multiplier(
             fsoh_ceiling = _fire_spell_on_hit_ceiling_multiplier(main_gem, stats, group_witnesses)
             if fsoh_ceiling > 1.0 and _name_credit("fire_spell_on_hit_trigger_credit", "Fire Spell on Melee Hit", fsoh_ceiling):
                 mult *= fsoh_ceiling
-    # PoE2 Shard Scavenger: consuming Freeze/Shock/Ignite on a Crossbow skill grants 6s of free bolts
-    # (ChanceToNotConsumeAmmo = 100%, eliminating reload time so Speed -> FiringRate in CalcOffence.lua:3200).
-    if "shard scavenger" in buffs_low and main_gem is not None:
-        fr_rate = float(getattr(stats, "firing_rate", 0.0) or 0.0)
-        eff_spd = float(getattr(stats, "speed", 0.0) or 0.0)
-        rel_t = float(getattr(stats, "reload_time", 0.0) or 0.0)
-        dlow = (main_gem.description or "").lower()
-        from poe2_engine.skill_profiles import get_skill_profile
+        # PoE2 Shard Scavenger (GE[431], SS[540], shard_scavenger.lua): consuming Freeze, Shock, Ignite,
+        # or Fully Broken Armour on a Crossbow build grants a 3.0 s zero-bolt-consumption buff on a
+        # 6.05 s @L20 internal cooldown (absolute Q0 uptime ceiling = 3.0 / 6.05 = 49.59%, boss only).
+        if "shard scavenger" in buffs_low and main_gem is not None:
+            fr_rate = float(getattr(stats, "firing_rate", 0.0) or 0.0)
+            eff_spd = float(getattr(stats, "speed", 0.0) or 0.0)
+            rel_t = float(getattr(stats, "reload_time", 0.0) or 0.0)
+            dlow = (main_gem.description or "").lower()
+            from poe2_engine.skill_profiles import get_skill_profile
 
-        payoff_c = get_skill_profile(None, main_gem).payoff_condition
-        consumes_ele_ail = payoff_c in ("freeze", "shock") or any(
-            p in dlow for p in ("consumes freeze", "consume freeze", "frozen enemy", "consumes shock", "consumes ignite")
-        )
-        if consumes_ele_ail and rel_t > 0.0 and fr_rate > eff_spd > 0.0:
-            reload_lift = min(0.65, (fr_rate / eff_spd) - 1.0)
-            if _name_credit("shard_scavenger_reload_lift", "Shard Scavenger", 1.0 + 0.55 * reload_lift):
-                mult *= 1.0 + 0.55 * reload_lift
+            payoff_c = get_skill_profile(None, main_gem).payoff_condition
+            wits_ss = group_witnesses if group_witnesses is not None else getattr(stats, "group_witnesses", None) or ()
+            consumes_state = (
+                payoff_c in ("freeze", "shock", "ignite", "armour_break")
+                or bool(getattr(stats, "consumes_freeze", False))
+                or any(
+                    p in dlow
+                    for p in (
+                        "consumes freeze", "consume freeze", "frozen enemy",
+                        "consumes shock", "consumes ignite",
+                        "fully broken armour", "broken armour", "consumes armour",
+                    )
+                )
+                or any(
+                    getattr(w, "consumes_freeze", False)
+                    or getattr(w, "consumes_shock", False)
+                    or getattr(w, "consumes_ignite", False)
+                    or getattr(w, "consumes_armour_break", False)
+                    for w in wits_ss
+                )
+            )
+            if consumes_state and rel_t > 0.0 and fr_rate > eff_spd > 0.0:
+                reload_lift = min(0.65, (fr_rate / eff_spd) - 1.0)
+                q0_ceiling = 3.0 / 6.05
+                ss_mult = 1.0 + q0_ceiling * reload_lift
+                if _name_credit("shard_scavenger_reload_lift", "Shard Scavenger", ss_mult):
+                    mult *= ss_mult
     return mult
 
 
@@ -521,6 +541,11 @@ def score_evaluation(
         raw_skill_cycle = sg_overlap = 1.0  # as in the simulator, the measured cycle holds both
     dot_dps_score = max(0.0, min(s.effective_dps, max(0.0, float(getattr(s, "total_dot_dps", 0.0) or 0.0) - merged_ignite(s, sg_overlap))))
     hit_dps_score = max(0.0, s.effective_dps - dot_dps_score)
+    spd_after_hit = float(getattr(s, "speed_after_hit", 1.0) or 1.0)
+    if spd_after_hit < 0.9999:
+        from .official_credit import allowed as _score_allowed
+        if not _score_allowed("not_hit_recently_share", "gaps", actor="of Ulaman", action="score_dps", source="scoring"):
+            hit_dps_score *= max(0.25, spd_after_hit)
     shotgun_adjusted_dps = hit_dps_score * sg_overlap + dot_dps_score
     cycle_mult = (
         raw_skill_cycle
@@ -592,7 +617,8 @@ def score_evaluation(
     # In Hardcore, Max Hit floors are strictly un-deflected (no RNG bypass). In Balanced/Softcore, allow a
     # modest reliability-weighted Deflection factor using live PoB2 caps (`constants.json`).
     deflect_eff = float(s.deflect_effect) if float(getattr(s, "deflect_effect", 0.0) or 0.0) > 0.0 else base_deflect_eff
-    deflect_frac = (min(deflect_chance_cap, max(0.0, s.deflect_chance)) / 100.0) * (
+    eff_deflect_chance = float(s.deflect_after_hit) if getattr(s, "deflect_after_hit", None) is not None else float(s.deflect_chance)
+    deflect_frac = (min(deflect_chance_cap, max(0.0, eff_deflect_chance)) / 100.0) * (
         min(max_deflect_eff, max(0.0, deflect_eff)) / 100.0
     )
     deflect_rel = 0.0 if ps == "hardcore" else 0.55
@@ -601,11 +627,15 @@ def score_evaluation(
     eff_ele_max_hit = s.min_ele_max_hit * stagger_adj * deflect_mh_mult
     eff_total_ehp = s.total_ehp * stagger_adj
     if s.evasion_after_hit != 1.0 or s.damage_taken_after_hit != 1.0:
-        # Total EHP is spent over many hits, and all but the first of a series meet the character after a hit.
+        # Total EHP and Max Hit against repeated hits meet the character after a hit (BeenHitRecently / DeflectedRecently).
+        # Strip temporary pre-hit reductions (Vow of Naoma -20%, Mods[10816] -35%, Bait and Switch AlwaysDeflect).
         from .sim import _HitRecently
         evade = min(0.95, max(0.0, s.evade_chance / 100.0))
         after = _HitRecently(s, evade, 0.0).hit
         eff_total_ehp *= (1.0 - evade) / max(0.05, 1.0 - after[0]) / max(0.05, after[2])
+        if after[2] > 1.0:
+            eff_phys_max_hit /= after[2]
+            eff_ele_max_hit /= after[2]
     if is_ci_mom_no_eb and pool > 0.0:
         # Strip phantom Mana-behind-1-Life inflation from PoB2 MaxHit / TotalEHP on non-EB CI builds
         raw_pool_with_mana = max(pool, eff_life + s.energy_shield + unreserved_mana * mom_frac)
@@ -805,8 +835,8 @@ def score_evaluation(
 
     # Action-Economy & QoL Automation incentive:
     # Self-cast curses suffer cast lock + 1.5s ground activation delay (3.0s with Whispers of Doom) and 0% white-pack uptime;
-    # Blasphemy (0-button 100% pack/boss aura), Hand of Chayula (1-dash Curse + Mark + Power Charge), and Weaver's Trap /
-    # Called Shots / Scrap Collector / Shard Scavenger eliminate button bloat and pack setup friction.
+    # Blasphemy (0-button 100% pack/boss aura) and Hand of Chayula (1-dash Curse + Mark)
+    # eliminate button bloat and pack setup friction.
     _known_curses_sc = {
         "despair", "elemental weakness", "vulnerability", "flammability",
         "conductivity", "hypothermia", "temporal chains", "enfeeble",

@@ -2933,17 +2933,20 @@
             "test": "external:Rupture adjacency on cursed kills"
           },
           "engine": {
-            "state": "partial",
-            "note": "Secondary skill extraction recovers both variants through XML. The synthetic EnemyExplode group is absent from ordinary gem inventories. Neither source proves a cursed kill."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: ENGINE_EXPLOSION_RULE recovers Lich/Abyssal Lich node 23352 and 1.0 Prospero's Coin AssassinCoinRupturetheSoul1 (12% Chaos cursed-enemy ExplodeMod) for Combat Lab while granting zero Official training/ranking DPS or map-clear credit.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_rupture_cursed_kill_chain_zero_official_credit_and_coin_rule"
           },
           "pob2": {
             "state": "partial",
             "note": "Both variants allocate 23352 in Preview. Option 390 changes the passive for Abyssal Lich. Preview emits a conditional explosion and omits the synthetic skill from build JSON."
           },
           "trainer": {
-            "state": "partial",
-            "note": "The eligibility guard excludes recursive credit. Pack attribution remains unresolved.",
-            "test": "tests/test_combat_mechanics.py::test_fire_infusion_training_needs_a_compatible_source"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Zero Official DPS/EHP/map-clear credit granted for Rupture the Soul, Rupture the Flesh, or Assassin's Coin Rupture; recursive chain attribution remains unresolved.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_rupture_cursed_kill_chain_zero_official_credit_and_coin_rule"
           },
           "inspector": {
             "state": "partial",
@@ -6315,12 +6318,12 @@
         "kind": "state",
         "name": "boss damage uptime"
       },
-      "summary": "Crossbow builds with an ailment-consuming payoff received up to 0.55 x 65% extra damage for removed reload time whenever Shard Scavenger was enabled. The six second buff's uptime depends on consumption timing that was not priced.",
+      "summary": "Crossbow builds with an ailment- or broken-armour-consuming payoff previously received up to 0.55 x 65% extra damage for removed reload time whenever Shard Scavenger was enabled. Client text proves the buff lasts 3.0 s on a 6.05 s internal cooldown at L20 Q0 (hard Q0 ceiling 49.6%).",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 ShardScavengerPlayer effect 431 set 540, level 20, quality 0: buff duration 6,050 ms, skill effect duration 3,000 ms.",
+        "source": "PoE2 1.0.1 ShardScavengerPlayer effect 431 set 540, level 20, quality 0 (shard_scavenger.lua): base_skill_effect_duration = 3,000 ms (Buff Duration), base_secondary_skill_effect_duration = 6,050 ms (ICD: minimum duration between consumptions; Q0 ceiling 3.0 / 6.05 = 49.6%).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "base_secondary_skill_effect_duration",
@@ -6332,12 +6335,12 @@
         "client_record": {
           "kind": "fixed_value",
           "state": "supported",
-          "scope": "PoE2 1.0 ShardScavengerPlayer effect 431 set 540, level 20, quality 0: buff duration 6,050 ms, skill effect duration 3,000 ms.",
+          "scope": "PoE2 1.0.1 ShardScavengerPlayer effect 431 set 540, level 20, quality 0: Buff duration 3,000 ms (base_skill_effect_duration), ICD 6,050 ms (base_secondary_skill_effect_duration) -> 49.6% Q0 ceiling.",
           "evidence": [
             {
               "kind": "client_stat",
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0"
             }
           ]
@@ -6345,7 +6348,7 @@
         "uptime_multiplier": {
           "kind": "benefit",
           "state": "unresolved",
-          "scope": "up to 1.36x applied to boss damage whenever the gem is enabled",
+          "scope": "up to 1 + (3.0/6.05) * 0.65 = 1.322x applied to boss damage only in experimental mode when enabled.",
           "assumptions": [
             "The effect is active for the stated share of the fight",
             "Preview excludes the skill from full DPS"
@@ -6361,17 +6364,19 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "scoring.honest_meta_dps_multiplier asks official_credit. Official runs apply 1.0. A paired experiment may apply the estimate.",
-            "test": "tests/test_official_credit.py::test_name_multipliers_need_a_verified_rule",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "v3.39: scoring.honest_meta_dps_multiplier gates Shard Scavenger inside `if not for_pack:` behind official_credit (1.0x Official on boss & map packs; experimental boss-only capped at 3.0/6.05 Q0 ceiling and covers Fully Broken Armour consumers such as High Velocity Rounds).",
+            "test": "tests/test_v339_rules.py::test_v339_c6_shard_scavenger_boss_only_q0_ceiling_and_armour_consumer"
           },
           "trainer": {
             "state": "partial",
             "note": "Reaches the trainer through boss and map simulation and the rotation optimizer. No trainer-level replay yet."
           },
           "optimizer": {
-            "state": "partial",
-            "note": "rotation_optimizer.py line 1159 uses the same gated helper."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: rotation_optimizer.py:1833 uses for_pack=True (zero pack leak) and optimizer.py skips wasting 30 Spirit screening trials on Shard Scavenger in Official mode.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_shard_scavenger_boss_only_q0_ceiling_and_armour_consumer"
           },
           "pob2": {
             "state": "partial",
@@ -6655,7 +6660,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "Steam 27491293 MonsterVarieties 427, 3151, 2201 and 2211 with their GrantedEffectStatSets, cooldowns and animation events, plus eight 1.0 videos listed in docs/research/boss-ladder.md.",
+        "source": "PoE2 1.0.1 Steam 27615557/27643583 MonsterVarieties 442, 3250, 2269 and 2279 (1.0.0: 427, 3151, 2201, 2211) with their GrantedEffectStatSets, cooldowns and animation events, plus eight 1.0 videos listed in docs/research/boss-ladder.md.",
         "url": "https://www.youtube.com/watch?v=JljflOf3qU4",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -6683,6 +6688,12 @@
           "pob2": {
             "state": "partial",
             "note": "Preview prices the player's hits against a generic boss. Fight timing is outside it."
+          },
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: fixed mixed Phys+Ele normal scripted boss hits (heavy=False, e.g. Arbiter of Divinity 50% Phys / 50% Lightning Spear strike) to split phys_taken + ele_taken bit-identically across Python (sim.py), C (_sim_kernel.c), and Rust (poe2_sim/src/boss.rs).",
+            "test": "tests/test_v339_rules.py::test_v339_c6_divinity_mixed_normal_hit_split_python_c_parity"
           }
         },
         "next": "Model range: no melee swings out of reach and about one second of walking between attacks. Then time Divinity."
@@ -7325,7 +7336,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills 288, 508, 723 and 725 with GrantedEffectStatSets 4279, 8719 and 8720.",
+        "source": "PoE2 1.0.1 client, Steam 27643583: ActiveSkills 288, 508, 723, 725 and 1103 with GrantedEffectStatSets 4283 (shockwave 4284), 8728, 8729 and 9385 (1.0.0: 4279, 8719, 8720).",
         "patch": "poe2_1.0",
         "stat_ids": [],
         "validation": "Client text names each prerequisite. Saved leaders were priced on one use by every minion on every cooldown. Repriced, Storm Mages keep 0.21 to 0.31 of their damage, Brutes 0.49 to 0.63 and Arsonists 0.64 to 0.79. Corpses or stuns that a build does supply are not credited yet, so these are floors. One Death Storm bolt equals 5.1 to 7.5 s of one mage's Arc. With one or two bolts on every Command Storm Mages would gain 1.03 to 1.42."
@@ -7338,9 +7349,9 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "The bridge skips the three parts when it picks a minion's best skill.",
-            "test": "tests/test_audited_prices.py::test_minion_commands_that_need_corpses_allies_or_a_stun_are_not_picked",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "v3.39: enforceMinionPolicies() enforces UNSUPPLIED_MINION_SKILLS (Death Storm, Explosive Demise, Bonebreaker shockwave, and ShatteringRoarSkeletalBruteMinion) across main groups, secondary skills[1:] groups, and imported XML via ENGINE_EVAL_XML (closing the 2.153x Death Storm XML bypass).",
+            "test": "tests/test_v339_rules.py::test_v339_c6_minion_command_prerequisites_xml_and_secondary_unsupplied"
           },
           "pob2": {
             "state": "partial",
@@ -7423,7 +7434,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: GemEffects 1088 and GrantedEffectStatSets 1630.",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GemEffects 1088 and GrantedEffectStatSets 1631 (1.0.0: 1630).",
         "patch": "poe2_1.0",
         "stat_ids": [],
         "validation": "Footage of a 1.0 Brute army (4:39 gem text, 4:48 to 4:51 the Command): one Brute obeys, all visible Brutes get the dark aura, Clerics do not, and the buff shows 0:15. A Command costs 16 to 42 mana per second and 3 to 13% of the player's time. With the equipped flask all 42 saved builds can pay, which leaves 0.985 to 1.0. One-button groups drop the support. Six Storm Mage builds and one Arsonist build drop it too and keep 0.82 to 0.86, because their Commands need a fallen or weakened Minion.",
@@ -7436,13 +7447,20 @@
         "priority": 2,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The bridge drops the support from one-button groups, Storm Mages and Arsonists.",
-            "test": "tests/test_audited_prices.py::test_kurgals_leash_needs_a_command_that_a_lone_boss_allows"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: gated behind ENGINE_KURGALS_LEASH / official_credit.allowed(\"kurgals_leash_command_uptime\") (zero Official credit); propagates oneButton across all groups and imported builds, blocks secondary skills[1:] global player Unholy Might bypass and XML imports, and blocks non-viable/suicidal Commands (Storm Mage, Arsonist, Infernal Hound, Spiralling Conspiracy, Navira, Reaver).",
+            "test": "tests/test_v339_rules.py::test_v339_c6_kurgals_leash_official_gate_secondary_group_and_xml"
           },
           "trainer": {
             "state": "partial",
-            "note": "The mana of the Command is not charged. Every saved build can pay it with its flask."
+            "note": "Zero Official credit while unverified; experimental mode still needs Command mana (83-173 Mana) and cast-time (1.0-1.25 s) billing if promoted."
+          },
+          "optimizer": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: Kurgal's Leash support seeding (optimizer.py) and +3.2 priority bias (data_extractor.py) are gated off in Official mode while unverified.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_kurgals_leash_official_gate_secondary_group_and_xml"
           }
         },
         "next": "Look for 1.0 footage of a Storm Mage Command in a boss fight."
@@ -7634,22 +7652,25 @@
         "systems": {
           "trainer": {
             "state": "tested",
-            "note": "The paid cycle needs a manual hit above the crystal's life.",
-            "test": "tests/test_audited_prices.py::test_frozen_locus_needs_a_hit_that_breaks_the_crystal",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "Official mode grants zero unverified boss or map-pack Frozen Locus crystal-break credit; _build_pack_clear_options() checks requires_crystal_break alongside requires_wall_shatter. Experimental mode requires a manual hit above live ice_crystal_life.",
+            "test": "tests/test_audited_prices.py::test_frozen_locus_needs_a_hit_that_breaks_the_crystal"
           },
           "pob2": {
             "state": "partial",
             "note": "Preview prices the explosion at the use rate."
           },
           "optimizer": {
-            "state": "partial",
-            "note": "Candidate search does not yet add a breaking hit on purpose."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "score_pack_clear_capability() returns 0.0 for solo Frozen Locus without a verified crystal breaker.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_frozen_locus_official_gate_pack_clear_and_live_crystal_life"
           },
           "engine": {
-            "state": "partial",
-            "note": "The strike of Hand of Chayula counts as a breaking hit, other Meta skills do not.",
-            "test": "tests/test_audited_prices.py::test_hand_of_chayula_is_a_strike_that_breaks_the_crystal"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: crystal_breaker() (including Hand of Chayula and manual hits) is gated behind official_credit.allowed(\"frozen_locus_breaking_hit\"), reads live PoB2 output.IceCrystalLife, excludes corpse/wall/cooldown/ailment-consume skills in _manual_hits, and PackClearOption.eligible_for_clear() / score_pack_clear_capability() require requires_crystal_break.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_frozen_locus_official_gate_pack_clear_and_live_crystal_life"
           }
         },
         "next": "Look for 1.0 footage of a recast at the limit. A boss that breaks crystals would add a little."
@@ -9421,7 +9442,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills 116, GrantedEffectStatSets 8972 and 8973, Projectiles 1848 and 1849.",
+        "source": "PoE2 1.0.1 client, Steam 27643583: ActiveSkills 116, GrantedEffectStatSets 8981 and 8982 (1.0.0: 8972, 8973), Projectiles 1850 and 1851 (1.0.0: 1848, 1849).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "base_number_of_projectiles",
@@ -9440,9 +9461,9 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "Maps count one spray for each arrow: 2.6, 3.4, 4.2 and 5.2 of eight monsters with 1, 2, 3 and 5 arrows. A link adds the hits of the arrow alone.",
-            "test": "tests/test_skill_geometry_sim.py::test_ice_shot_reaches_what_its_shards_hit_and_no_more_is_paid_for_links",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "Official maps count one spray per arrow (spray=\"first\": 2.6, 3.4, 4.2 and 5.2 of 8 monsters with 1, 2, 3 and 5 arrows). v3.39 wires spray=\"each\" behind official_credit.allowed(\"ice_shot_spray_at_every_hit\", \"further_spray\") for paired research experiments and drops dead Cold Exposure from Ice Shot primer seeds.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_ice_shot_spray_official_first_vs_experimental_each"
           },
           "website": {
             "state": "missing",
@@ -9459,10 +9480,10 @@
           "evidence": [
             {
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
               "kind": "client_stat",
-              "row": "GrantedEffectStatSets 8973",
+              "row": "GrantedEffectStatSets 8982",
               "stat_id": "base_number_of_projectiles",
               "value": 7
             },
@@ -9512,7 +9533,7 @@
         "checked": "2026-12-24",
         "patch": "poe2_1.0",
         "sources": [
-          "client build 27491293, ActiveSkills 116 and GrantedEffectStatSets 8972 and 8973",
+          "client build 27643583, ActiveSkills 116, GrantedEffectStatSets 8981 and 8982, Projectiles 1850 and 1851",
           "https://poe2db.tw/us/Ice_Shot",
           "https://pathofexile2.com/community/post/683",
           "https://www.youtube.com/watch?v=ufDimZjQeCo",
@@ -10870,7 +10891,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: MonsterVarieties and the endgame column of MonsterResistances. Fire/cold/lightning/chaos: Hask 75/0/0/0, Sevira 0/0/0/0, Xesht 15/15/15/0, Divinity -15/0/45/0, Ash 45/-15/0/0. PoE2DB gives the same for Hask and Ash.",
+        "source": "PoE2 1.0.1 client, Steam 27615557: MonsterVarieties 442/3250/2269/2279/2277 and endgame MonsterResistances. Capped Fire/cold/lightning/chaos: Hask 75/0/0/0 (raw 90% Fire = 15% overcap in MR[6] Fire4[3]), Sevira 0/0/0/0, Xesht 15/15/15/0, Divinity -15/0/45/0, Ash 45/-15/0/0. Mean: 24/0/12/0.",
         "url": "https://poe2db.tw/us/The_Arbiter_of_Ash",
         "patch": "poe2_1.0",
         "stat_ids": [],
@@ -10881,13 +10902,13 @@
       ],
       "coverage": {
         "priority": 2,
-        "next": "Price each ladder boss with its own resistance once the bridge reports penetration and exposure separately. Do the same for map bosses, which average 15.5 fire, 15.9 cold and 11.2 lightning.",
+        "next": "Formal 2nd-auditor promotion of 1.0.1 MonsterResistances, verify Lv 79 Hask 90% raw Fire Res (15% overcap) against Fire Exposure/Flammability, and price each ladder boss with its own resistance (including Xesht 15% Cold penetration).",
         "systems": {
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "The mean applies to every evaluation against the Pinnacle preset. Packs and typed values are untouched.",
-            "test": "tests/test_audited_prices.py::test_ladder_bosses_resist_what_the_client_gives_them"
+            "note": "User-approved 5-boss 24/0/12/0 Pinnacle mean preserved in lua/engine_bridge.lua; v3.39 syncs Rust poe2_calcs / lua/dump_patch_data.lua and poe2_patchdata/src/assembler.rs to 24/0/12/0 (closing the 2.00x Cold / 1.76x Lightning / 1.52x Fire Lua-vs-Rust parity bug).",
+            "test": "tests/test_v339_rules.py::test_v339_c6_ladder_boss_resistances_lua_rust_24_0_12_parity"
           },
           "pob2": {
             "state": "partial",
@@ -12257,7 +12278,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: ShroudPlayer, KeywordPopups 1098, 1099, 1108 and 1109.",
+        "source": "PoE2 1.0.1 client, Steam 27615557/27643583: ShroudPlayer, KeywordPopups 1102, 1103, 1112, 1113 and 1151 (1.0.0: 1098, 1099, 1108, 1109, 1147).",
         "patch": "poe2_1.0",
         "stat_ids": [],
         "url": "https://poe2db.tw/us/Shroud"
@@ -12270,8 +12291,8 @@
         "priority": 2,
         "systems": {
           "engine": {
-            "state": "missing",
-            "note": "The ten names that the switch for Stealth accepts do not exist in the 1.0 data, so it never fires. Pay Stealth by use, never as a permanent state."
+            "state": "partial",
+            "note": "Zero Official credit: the obsolete 10-name Stealth switch was removed in 2d10d9cd and Grasp of Darkness / Shadow Extraction Backstab are zeroed in engine_bridge.lua. Pay Stealth/Eclipse/Shade Echoes by use only once verified."
           },
           "optimizer": {
             "state": "partial",
@@ -12352,7 +12373,7 @@
         "checked": "2026-12-23",
         "patch": "poe2_1.0",
         "sources": [
-          "client build 27491293, KeywordPopups 1098, 1099, 1108, 1109 and 1147",
+          "client build 27615557, KeywordPopups 1102, 1103, 1112, 1113 and 1151",
           "https://www.youtube.com/watch?v=LcNGqRenWeA",
           "https://www.youtube.com/watch?v=Besrwij--yc",
           "https://www.youtube.com/watch?v=820iMQC4EsA",
@@ -12393,12 +12414,20 @@
         "priority": 2,
         "systems": {
           "engine": {
-            "state": "missing",
-            "note": "No credit."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: zero Official attack DPS and zero ungated conditionEnemyIgnited credit beside another main skill; removed \"summon infernal hound\" from _SECONDARY_IGNITE_ENABLERS and gated dead 0-DPS Ascendancy (Summon Infernal Hound) auto-socketing.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_infernal_hounds_no_stale_redirect_bias_and_no_ungated_ignite"
           },
           "trainer": {
             "state": "missing",
             "note": "No credit. Counted in full it is worth 5.3 points on that build."
+          },
+          "optimizer": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: removed stale PoE2 0.1 Loyal Hellhound 20%-damage-redirect keyword & Ascendancy bonus from tree_optimizer.py on non-Hound builds (20% redirect was removed in PoE2 0.2).",
+            "test": "tests/test_v339_rules.py::test_v339_c6_infernal_hounds_no_stale_redirect_bias_and_no_ungated_ignite"
           }
         },
         "next": "Watch the Hounds on a 1.0 film of a boss."
@@ -13172,7 +13201,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client: GemEffects 541, GrantedEffectStatSets 1271, KeywordPopups 167 and 642.",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GemEffects 541, GrantedEffectStatSets 1272 (1.0.0: 1271), KeywordPopups 167 and 642.",
         "patch": "poe2_1.0",
         "stat_ids": [
           "support_demolisher_physical_damage_taken_+%_on_fully_armour_breaking_up_to_20%"
@@ -13189,9 +13218,21 @@
         "systems": {
           "trainer": {
             "state": "tested",
-            "note": "Pays the mean number of whole stacks in a minute from the measured break of the linked skill.",
-            "test": "tests/test_boss_states.py::test_smelting_counts_full_breaks_of_the_linked_skill",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "Official runs earn 0 stacks while unverified; experimental runs pay mean whole stacks from measured breaks of the linked skill.",
+            "test": "tests/test_boss_states.py::test_smelting_counts_full_breaks_of_the_linked_skill"
+          },
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: smelting_stacks() gated behind official_credit.allowed(\"uruks_smelting_stacks\", \"one_per_full_break\") (zero Official stacks); enforces secondary-skill cooldowns, ignores Clear/Herald witnesses, and requires rebuild < 60 s (and >= 50% fight coverage) even when Sundered Armour applies.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_uruks_smelting_official_gate_one_button_and_sunder_rebuild"
+          },
+          "optimizer": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: optimizer.py passes boss_witnesses(..., one_button) into boss_states(), data_extractor.py gates +3.6 Uruk's Smelting priority bias, and audit.py requires official_credit + linked armour-breaking witness + stack cap.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_uruks_smelting_official_gate_one_button_and_sunder_rebuild"
           }
         }
       },
@@ -14951,8 +14992,10 @@
         "priority": 2,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Bosses take it back as one hit after 4 seconds, maps spread it over 4 seconds and leave the recharge of Energy Shield alone."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: bosses take strict 30/70 echo as one hit after 4 s; maps now use an exact 64-slot stagger queue bit-identical across Python (sim.py), C (_sim_kernel.c), and Rust (map_run.rs) eliminating the monotonic owed_ps ratchet under consecutive hits. Rust poe2_calcs/poe2_search also propagate DelayedHit stagger into mutated trees.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_phased_form_map_stagger_queue_python_c_parity"
           },
           "trainer": {
             "state": "partial",
@@ -15215,9 +15258,9 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "The state follows the hits of the simulated fight and map. Effective health in the score uses the state after a hit.",
-            "test": "tests/test_after_a_hit.py::test_a_hit_ends_the_doubled_evasion_for_four_seconds",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "v3.39: afterAHit() flips BeenHitRecently and DeflectedRecently, strips Bait and Switch AlwaysDeflect (1.6667x damageTakenAfterHit, post-hit rating deflectAfterHit), exports speedAfterHit (stripping of Ulaman 1.17x speed in Official mode), scales eff_phys_max_hit/eff_ele_max_hit in scoring.py and follow-up dmg2 in HC stress test, and mirrors BeenHitRecently/DeflectedRecently in Rust poe2_calcs + poe2_search.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_not_hit_recently_bait_and_switch_vow_of_naoma_and_ulaman"
           },
           "pob2": {
             "state": "partial",
@@ -15225,8 +15268,10 @@
             "test": "tests/test_after_a_hit.py::test_hyrris_ire_loses_half_its_evasion_after_a_hit"
           },
           "optimizer": {
-            "state": "partial",
-            "note": "Searches that rank by the total effective health of Path of Building still read the value before a hit. Attack speed after a hit is not paid."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "v3.39: corrected prior false note (of Ulaman Attack Speed IS now stripped via speedAfterHit in scoring.py and sim.py in Official mode; Rust poe2_search combat_fitness & Tier A strip Hyrri's Ire / Vow of Naoma / Bait and Switch pre-hit stats). Some Python secondary total_ehp sorters still await post-hit migration.",
+            "test": "tests/test_v339_rules.py::test_v339_c6_not_hit_recently_bait_and_switch_vow_of_naoma_and_ulaman"
           }
         },
         "next": "Read the gaps between hits off films with a visible Life or Energy Shield number."
@@ -15245,7 +15290,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, KeywordPopups 44 and Stats 20951",
+        "source": "PoE2 1.0.1 client, Steam 27643583: KeywordPopups 44 and Stats 20953 (1.0.0: 20951), Stats 27480 (Bait and Switch), Stats 4396 (Vow of Naoma), Stats 26025 (of Ulaman).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "double_evasion_rating_if_you_havent_been_hit_recently",
@@ -15275,15 +15320,8 @@
         "gaps": {
           "kind": "frequency",
           "state": "unresolved",
-          "scope": "How often real bosses and packs hit. Hits of 2% or more within 2.5 s as one group: the simulation gives 7 to 12 a minute in maps, films 2.9 to 5.5. A simulated map is squeezed into about three minutes, so it holds about 23 groups, one stretch of film 25 to 35.",
-          "evidence": [
-            {
-              "kind": "observed",
-              "namespace": "observation",
-              "source": "https://www.youtube.com/watch?v=RcDEdqMFB7Y",
-              "conditions": "20 to 540 s, an Abyssal Lich in maps: 25 groups of hits, 2.9 a minute"
-            }
-          ],
+          "scope": "How often real bosses and packs hit. Prior RcDEdqMFB7Y clip was invalidated on 2026-12-25 (Lv 35 campaign zone, not T15 maps); 4 other 1.0.0 map clips gave 74/142 = 0.521 calm-hit share (awaiting 1.0.1 Hyrri's Ire clips and 2nd-auditor review).",
+          "evidence": [],
           "next": "Read the gaps between hits off films."
         }
       },

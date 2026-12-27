@@ -673,8 +673,10 @@ class PackClearOption:
     shatter_group_index: int = 0
 
     def eligible_for_clear(self) -> bool:
-        return (not _rotation_optimizer.requires_wall_shatter(self.gem, self.geometry)
-                or (self.mode == "combo" and self.shatter_group_index > 1))
+        if (_rotation_optimizer.requires_wall_shatter(self.gem, self.geometry)
+                or _rotation_optimizer.requires_crystal_break(self.gem)):
+            return self.mode == "combo" and self.shatter_group_index > 1
+        return True
 
 
 @dataclass
@@ -1827,7 +1829,15 @@ def _skill_coverage_factor(
             disc_frac = min(1.0, (math.pi * eff_r * eff_r) / a_pack)
             base = 2.0 + 4.6 * (disc_frac ** 0.80)
         elif effect == "IceShotPlayer":
-            base = _ice_shot_reach(proj, chain, fork, pierce, chained, forked)
+            _ice_spray = (
+                "each"
+                if _official_credit.allowed(
+                    "ice_shot_spray_at_every_hit", "further_spray",
+                    actor="Ice Shot", action="clear", source="sim",
+                )
+                else "first"
+            )
+            base = _ice_shot_reach(proj, chain, fork, pierce, chained, forked, spray=_ice_spray)
         elif arch == "straight_projectile":
             # A bolt hits one monster. Only its explosion, more bolts, chains or a line of monsters add others.
             kind = secondary.get("kind") if isinstance(secondary, dict) else None
@@ -2584,6 +2594,11 @@ class _PreparedBossSetup:
         m_ign = _rotation_optimizer.merged_ignite(stats, sg_boss)
         dot_dps_boss = max(0.0, min(stats.effective_dps, max(0.0, stats.total_dot_dps - m_ign)))
         hit_dps_boss = max(0.0, stats.effective_dps - dot_dps_boss)
+        _spd_after_hit = float(getattr(stats, "speed_after_hit", 1.0) or 1.0)
+        if _spd_after_hit < 0.9999 and not _official_credit.allowed(
+            "not_hit_recently_share", "gaps", actor="of Ulaman", action="boss_dps", source="sim",
+        ):
+            hit_dps_boss *= max(0.25, _spd_after_hit)
         self.hit_dps_boss = hit_dps_boss
         delivered_dps_base = max(0.0, (hit_dps_boss * sg_boss + dot_dps_boss) * meta_dps_mult)
 
@@ -3726,6 +3741,9 @@ def simulate_boss_encounter(
                             raw_hit *= deflect_mult
                         if raw_hit <= 0.0:
                             hit_dmg = 0.0
+                        elif script and move.phys > 0.0 and move.ele > 0.0:
+                            scale = raw_hit / (move.phys + move.ele)
+                            hit_dmg = phys_taken(move.phys * scale) + ele_taken(move.ele * scale)
                         elif is_phys_hit:
                             hit_dmg = phys_taken(raw_hit)
                         elif is_ele_hit:
@@ -4198,8 +4216,11 @@ def run_deterministic_hc_stress_test(
             cur_e, cur_m, cur_l, _ = _apply_hit_damage(
                 dmg1 * stagger_echo_ratio, cur_e, cur_m, cur_l, mom_frac=mom_frac, eternal_life=eternal_life
             )
+        # Follow-up swing lands at 2.1 s (strictly inside the 4.0 s Recently window after dmg1),
+        # so "if you haven't been Hit/Deflected Recently" reductions (Vow of Naoma, Bait and Switch) are GONE!
+        dmg2_after = dmg2 * max(1.0, float(getattr(stats, "damage_taken_after_hit", 1.0) or 1.0))
         cur_e, cur_m, cur_l, _ = _apply_hit_damage(
-            dmg2, cur_e, cur_m, cur_l, mom_frac=mom_frac, is_chaos=(kind == "chaos"), chaos_immune=chaos_immune,
+            dmg2_after, cur_e, cur_m, cur_l, mom_frac=mom_frac, is_chaos=(kind == "chaos"), chaos_immune=chaos_immune,
             chaos_not_double_es_damage=normal_chaos_es, eternal_life=eternal_life,
         )
         rem_after_2 = ((cur_l + cur_e + cur_m * mom_frac) / max(1.0, pool)) * 100.0 if cur_l > 0.0 else -10.0
@@ -6176,6 +6197,11 @@ class _PreparedMapOption:
         base_eff_dps = max(1.0, stats.effective_dps * sg_pack * meta_dps_mult * sk_up_pack * pack_rot)
         if stats.skill_flags.get("paid_contact_cycle"):
             base_eff_dps = max(1.0, stats.effective_dps * meta_dps_mult)
+        _map_spd_after_hit = float(getattr(stats, "speed_after_hit", 1.0) or 1.0)
+        if _map_spd_after_hit < 0.9999 and not _official_credit.allowed(
+            "not_hit_recently_share", "gaps", actor="of Ulaman", action="map_dps", source="sim",
+        ):
+            base_eff_dps = max(1.0, base_eff_dps * max(0.25, _map_spd_after_hit))
         self.sg_pack = sg_pack
         self.pack_rot = pack_rot
         self.sk_up_pack = sk_up_pack
@@ -6757,9 +6783,22 @@ def simulate_map_run(
     can_use_boss_prep = simulate_boss_encounter is _DEFAULT_SIMULATE_BOSS_ENCOUNTER
     boss_stats_eff = boss_stats or stats
 
-    owed = owed_ps = 0.0
+    owed = 0.0
+    stagger_rem: list[float] = []
+    stagger_rate: list[float] = []
     recent_until = -math.inf
     ghost_regen_timer = 0.0
+
+    def _push_stagger(lost_amt: float) -> None:
+        nonlocal owed
+        amt = lost_amt * prevented_ratio
+        rate = amt / stagger_seconds
+        if len(stagger_rem) < 64:
+            stagger_rem.append(stagger_seconds)
+            stagger_rate.append(rate)
+        else:
+            stagger_rate[63] += amt / stagger_rem[63]
+        owed += amt
 
     def _apply_discrete_hit(
         raw_base: float,
@@ -6774,7 +6813,7 @@ def simulate_map_run(
         shock_mult: float,
         h_clock: float,
     ) -> tuple[float, float, float, int, float]:
-        nonlocal ghost_regen_timer, recent_until, owed, owed_ps
+        nonlocal ghost_regen_timer, recent_until, owed
         if h_clock < recent_until:
             ev_p, def_p, st_t = rh_hit_ev, rh_hit_def, rh_hit_t
         else:
@@ -6893,17 +6932,28 @@ def simulate_map_run(
             if not stagger_is_dot:
                 lost += orig_es - cur_es + orig_mana - cur_mana
             if lost > 0.0:
-                owed += lost * prevented_ratio
-                owed_ps += lost * prevented_ratio / stagger_seconds
+                _push_stagger(lost)
         return cur_es, cur_mana, cur_life, cur_shrouds, cur_es_delay
 
     def _pay_prevented(seconds: float) -> None:
-        nonlocal owed, owed_ps, es, mana, life
-        _req = owed_ps * seconds
-        due = owed if owed < _req else _req
-        owed -= due
-        if owed <= 1e-6:
-            owed = owed_ps = 0.0
+        nonlocal owed, es, mana, life
+        due = 0.0
+        kept_n = 0
+        rem_total = 0.0
+        for si in range(len(stagger_rem)):
+            r = stagger_rem[si]
+            rt = stagger_rate[si]
+            take = seconds if seconds < r else r
+            due += rt * take
+            rem = r - take
+            if rem > 1e-9:
+                stagger_rem[kept_n] = rem
+                stagger_rate[kept_n] = rt
+                kept_n += 1
+                rem_total += rt * rem
+        del stagger_rem[kept_n:]
+        del stagger_rate[kept_n:]
+        owed = rem_total if kept_n > 0 else 0.0
         if stagger_is_dot and eternal_life and es > 0.0:
             return
         kept, energy = (0.0, es) if stagger_is_dot else (es, 0.0)
@@ -7094,7 +7144,9 @@ def simulate_map_run(
     for run_idx in range(runs):
         recent_until = -math.inf
         completed_runs += 1
-        owed = owed_ps = 0.0
+        owed = 0.0
+        stagger_rem.clear()
+        stagger_rate.clear()
         life = max_life
         es = max_es
         mana = max_mana
@@ -7126,13 +7178,15 @@ def simulate_map_run(
 
         def _handle_map_death(cause: str) -> bool:
             """Return True if run continues via portal retry, False if run is dead."""
-            nonlocal had_death, map_portals_left, portal_penalty_t, life, es, mana, owed, owed_ps
+            nonlocal had_death, map_portals_left, portal_penalty_t, life, es, mana, owed
             nonlocal life_flask_charges, mana_flask_charges, es_recharge_delay, dead
             nonlocal ghost_shrouds, ghost_shroud_timer, ghost_regen_timer, conv_active, conv_cd_pause_map
             if not had_death:
                 first_failures[cause] += 1
             had_death = True
-            owed = owed_ps = 0.0
+            owed = 0.0
+            stagger_rem.clear()
+            stagger_rate.clear()
             if map_portals_left > 0:
                 map_portals_left -= 1
                 portal_penalty_t += 12.0
@@ -7468,8 +7522,7 @@ def simulate_map_run(
                         if not stagger_is_dot:
                             lost += orig_es - es + orig_mana - mana
                         if lost > 0.0:
-                            owed += lost * prevented_ratio
-                            owed_ps += lost * prevented_ratio / stagger_seconds
+                            _push_stagger(lost)
                     if life <= 0.0:
                         if not _handle_map_death("pack"):
                             break

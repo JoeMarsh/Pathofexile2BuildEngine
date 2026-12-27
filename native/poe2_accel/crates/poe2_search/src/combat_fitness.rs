@@ -497,18 +497,45 @@ pub fn eval_stats_to_boss_params(stats: &EvalStats, base: &BossTrialParams) -> B
         0
     };
 
-    let (ce, he) = scale_calm_hit_prob(stats.evade_chance / 100.0, base.calm_evade, base.hit_evade, 0.95);
+    let (ce, mut he) = scale_calm_hit_prob(stats.evade_chance / 100.0, base.calm_evade, base.hit_evade, 0.95);
+    let ev_share = safe_finite(stats.evasion_after_hit, 1.0);
+    if ev_share > 0.0 && (ev_share - 1.0).abs() > 1e-6 {
+        he = if ce > 0.0 && ce < 0.95 {
+            (0.95 * ev_share / (ev_share + 0.95 / ce - 1.0)).clamp(0.0, 0.95)
+        } else {
+            ce
+        };
+    }
     p.calm_evade = ce;
     p.hit_evade = he;
 
-    let (cd, hd) = scale_calm_hit_prob(
+    let (mut cd, mut hd) = scale_calm_hit_prob(
         stats.deflect_chance / 100.0,
         base.calm_deflect,
         base.hit_deflect,
         0.95,
     );
+    if (stats.post_hit_flags & 2) != 0 {
+        hd = safe_finite(stats.deflect_after_hit / 100.0, 0.0).clamp(0.0, 0.95);
+        if stats.deflect_chance >= 100.0 {
+            cd = 0.0;
+        }
+    }
     p.calm_deflect = cd;
     p.hit_deflect = hd;
+
+    let dt_after = safe_finite(stats.damage_taken_after_hit, 1.0);
+    if dt_after > 0.0 && (dt_after - 1.0).abs() > 1e-6 {
+        p.hit_taken = dt_after;
+    }
+
+    let stag_pct = safe_finite(stats.stagger_delay_pct, 0.0).clamp(0.0, 75.0);
+    if stag_pct > 0.0 {
+        let frac = stag_pct * 0.01;
+        p.stagger_echo_ratio = frac / (1.0 - frac);
+        p.stagger_delay_s = 4.0;
+        p.stagger_is_dot = if (stats.post_hit_flags & 1) != 0 { 1 } else { 0 };
+    }
 
     let bp = safe_finite(stats.block_chance / 100.0, 0.0).clamp(0.0, 0.90);
     p.block_p = bp;
@@ -650,18 +677,46 @@ pub fn eval_stats_to_map_params(stats: &EvalStats, base: &MapRunParams) -> MapRu
     );
     p.chaos_immune = if stats.chaos_max_hit >= 1e8 { 1 } else { 0 };
 
-    let (ce, he) = scale_calm_hit_prob(stats.evade_chance / 100.0, base.calm_evade, base.hit_evade, 0.95);
+    let (ce, mut he) = scale_calm_hit_prob(stats.evade_chance / 100.0, base.calm_evade, base.hit_evade, 0.95);
+    let ev_share = safe_finite(stats.evasion_after_hit, 1.0);
+    if ev_share > 0.0 && (ev_share - 1.0).abs() > 1e-6 {
+        he = if ce > 0.0 && ce < 0.95 {
+            (0.95 * ev_share / (ev_share + 0.95 / ce - 1.0)).clamp(0.0, 0.95)
+        } else {
+            ce
+        };
+    }
     p.calm_evade = ce;
     p.hit_evade = he;
 
-    let (cd, hd) = scale_calm_hit_prob(
+    let (mut cd, mut hd) = scale_calm_hit_prob(
         stats.deflect_chance / 100.0,
         base.calm_deflect,
         base.hit_deflect,
         0.95,
     );
+    if (stats.post_hit_flags & 2) != 0 {
+        hd = safe_finite(stats.deflect_after_hit / 100.0, 0.0).clamp(0.0, 0.95);
+        if stats.deflect_chance >= 100.0 {
+            cd = 0.0;
+        }
+    }
     p.calm_deflect = cd;
     p.hit_deflect = hd;
+
+    let dt_after = safe_finite(stats.damage_taken_after_hit, 1.0);
+    if dt_after > 0.0 && (dt_after - 1.0).abs() > 1e-6 {
+        p.hit_taken = dt_after;
+    }
+
+    let stag_pct = safe_finite(stats.stagger_delay_pct, 0.0).clamp(0.0, 75.0);
+    if stag_pct > 0.0 {
+        let frac = stag_pct * 0.01;
+        p.has_stagger = 1;
+        p.prevented_ratio = frac / (1.0 - frac);
+        p.stagger_seconds = 4.0;
+        p.stagger_is_dot = if (stats.post_hit_flags & 1) != 0 { 1 } else { 0 };
+    }
 
     let bp = safe_finite(stats.block_chance / 100.0, 0.0).clamp(0.0, 0.90);
     p.block_p = bp;
@@ -878,7 +933,28 @@ pub fn compute_real_combat_fitness(
     let boss_surv = sim.boss_deathless_rate.clamp(0.0, 1.0);
     let boss_os = sim.boss_one_shot_rate.clamp(0.0, 1.0);
     let mana_up = sim.mana_uptime.clamp(0.0, 1.0);
-    let ehp_term = 8.0 * f64_log10(1.0 + stats.ehp.max(0.0) / 2_000.0);
+    let stag_f = safe_finite(stats.stagger_delay_pct, 0.0).clamp(0.0, 75.0) * 0.01;
+    let stagger_adj = if stag_f > 0.0 {
+        let is_dot = (stats.post_hit_flags & 1) != 0;
+        let red = if is_dot { (stag_f * 0.40).min(0.12) } else { (stag_f * 0.25).min(0.10) };
+        (1.0 - stag_f) / (1.0 - red).max(0.75)
+    } else {
+        1.0
+    };
+    let mut adj_ehp = stats.ehp.max(0.0) * stagger_adj;
+    let dt_after = safe_finite(stats.damage_taken_after_hit, 1.0);
+    let ev_share = safe_finite(stats.evasion_after_hit, 1.0);
+    if (ev_share > 0.0 && (ev_share - 1.0).abs() > 1e-6) || (dt_after > 0.0 && (dt_after - 1.0).abs() > 1e-6) {
+        let evade = (stats.evade_chance / 100.0).clamp(0.0, 0.95);
+        let ev_after = if ev_share > 0.0 && (ev_share - 1.0).abs() > 1e-6 && evade > 0.0 && evade < 0.95 {
+            (0.95 * ev_share / (ev_share + 0.95 / evade - 1.0)).clamp(0.0, 0.95)
+        } else {
+            evade
+        };
+        let dt_div = if dt_after > 0.0 { dt_after } else { 1.0 };
+        adj_ehp *= (1.0 - evade) / (1.0 - ev_after).max(0.05) / dt_div.max(0.05);
+    }
+    let ehp_term = 8.0 * f64_log10(1.0 + adj_ehp / 2_000.0);
 
     let mut score = match playstyle {
         Playstyle::Softcore => {

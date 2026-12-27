@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from types import SimpleNamespace as NS
 
+from poe2_engine.config import POB_ROOT
 from poe2_engine.data_extractor import load_game_data
 from poe2_engine.optimizer import _pick_spirit_gems
 from poe2_engine.pob_runtime import PoBWorker
@@ -81,7 +82,7 @@ def test_e4_ravenous_swarm_uses_leftover_spirit_for_co_minions():
     assert any(n in names for n in ("Raging Spirits", "Skeletal Storm Mage", "Skeletal Arsonist", "Skeletal Cleric")), names
 
 
-def test_e4_uruks_smelting_credited_for_armour_breaking_minion():
+def test_e4_uruks_smelting_credited_for_armour_breaking_minion(monkeypatch):
     from dataclasses import replace
 
     from poe2_engine.pob_runtime import BuildStats, GroupWitness
@@ -97,13 +98,17 @@ def test_e4_uruks_smelting_credited_for_armour_breaking_minion():
     main = GroupWitness(1, "Main", "Ravenous Swarm", gems=["Ravenous Swarm", "Uruk's Smelting", "Armour Breaker"])
     earned = lambda st: witness_earned_config({"enemyIsBoss": "Pinnacle"}, gem, [], [], st, game_data=gd,
                                               supports=[uruk, ab], group_witnesses=[main])[0]
-    # A break lasts 15 seconds, and the swarm needs over 6 more for the next one.
-    assert earned(measured).get("multiplierUruksSmeltingStacks") == 1
-    assert not earned(flagged).get("multiplierUruksSmeltingStacks")
+    # Official mode: `uruks_smelting_stacks` is unverified -> zero stacks.
+    assert not earned(measured).get("multiplierUruksSmeltingStacks")
+    with monkeypatch.context() as m:
+        m.setattr("poe2_engine.boss_states.allowed", lambda *a, **k: True)
+        # A break lasts 15 seconds, and the swarm needs over 6 more for the next one.
+        assert earned(measured).get("multiplierUruksSmeltingStacks") == 1
+        assert not earned(flagged).get("multiplierUruksSmeltingStacks")
 
 
 def test_p1_preview_sigil_of_power_default_placeholder_is_zero():
-    txt = (ROOT / "vendor/PathOfBuilding-PoE2/src/Modules/ConfigOptions.lua").read_text(encoding="utf-8")
+    txt = (POB_ROOT / "src/Modules/ConfigOptions.lua").read_text(encoding="utf-8")
     hit = [ln for ln in txt.splitlines() if 'var = "sigilOfPowerStages"' in ln]
     assert hit and "defaultPlaceholderState = 0" in hit[0], hit
 

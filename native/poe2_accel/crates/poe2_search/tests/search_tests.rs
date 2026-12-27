@@ -1437,3 +1437,74 @@ fn test_verified_rules_zero_unverified_credit_and_exact_prereqs() {
     no_herald.verified_meta.prereq_flags = 0;
     assert_eq!(apply_verified_rules(&no_herald, &ek_on).dps, no_herald.dps);
 }
+
+#[test]
+fn phased_form_and_not_hit_recently_update_sim_params_on_mutations() {
+    use poe2_search::{
+        default_boss_params, default_map_params, eval_stats_to_boss_params,
+        eval_stats_to_map_params,
+    };
+
+    let base_boss = default_boss_params();
+    let base_map = default_map_params();
+    assert_eq!(base_boss.stagger_echo_ratio, 0.0);
+    assert_eq!(base_map.has_stagger, 0);
+
+    // 1. Mutated tree adding Chronomancer Phased Form (30% Hit stagger over 4 s)
+    let phased = EvalStats {
+        dps: 200_000.0,
+        ehp: 20_000.0,
+        life: 3_000.0,
+        mana: 800.0,
+        es: 1_500.0,
+        phys_max_hit: 8_000.0,
+        ele_max_hit: 20_000.0,
+        chaos_max_hit: 10_000.0,
+        resists: [0.0, 75.0, 75.0, 75.0, 50.0],
+        stagger_delay_pct: 30.0,
+        post_hit_flags: 0, // Hit stagger (not DoT)
+        evasion_after_hit: 1.0,
+        damage_taken_after_hit: 1.0,
+        ..EvalStats::default()
+    };
+    let bp_phased = eval_stats_to_boss_params(&phased, &base_boss);
+    let mp_phased = eval_stats_to_map_params(&phased, &base_map);
+    assert!((bp_phased.stagger_echo_ratio - (30.0 / 70.0)).abs() < 1e-9);
+    assert_eq!(bp_phased.stagger_delay_s, 4.0);
+    assert_eq!(bp_phased.stagger_is_dot, 0);
+    assert_eq!(mp_phased.has_stagger, 1);
+    assert!((mp_phased.prevented_ratio - (30.0 / 70.0)).abs() < 1e-9);
+    assert_eq!(mp_phased.stagger_seconds, 4.0);
+
+    // 2. Mutated gear/tree adding Hyrri's Ire + Vow of Naoma + Bait and Switch
+    let cond_build = EvalStats {
+        dps: 200_000.0,
+        ehp: 40_000.0,
+        life: 3_000.0,
+        mana: 800.0,
+        es: 500.0,
+        evasion: 20_000.0,
+        evade_chance: 60.0,
+        deflect_chance: 100.0,
+        phys_max_hit: 12_000.0,
+        ele_max_hit: 25_000.0,
+        chaos_max_hit: 10_000.0,
+        resists: [0.0, 75.0, 75.0, 75.0, 50.0],
+        evasion_after_hit: 0.5,
+        damage_taken_after_hit: 1.6667,
+        post_hit_flags: 2, // deflect_after_hit populated (0.0%)
+        deflect_after_hit: 0.0,
+        ..EvalStats::default()
+    };
+    let bp_cond = eval_stats_to_boss_params(&cond_build, &base_boss);
+    let mp_cond = eval_stats_to_map_params(&cond_build, &base_map);
+    assert!((bp_cond.calm_evade - 0.60).abs() < 1e-6);
+    assert!(bp_cond.hit_evade > 0.35 && bp_cond.hit_evade < 0.50);
+    assert_eq!(bp_cond.calm_deflect, 0.0, "100% deflect already baked into max_hit");
+    assert_eq!(bp_cond.hit_deflect, 0.0, "Bait and Switch drops to 0% after deflected hit");
+    assert!((bp_cond.hit_taken - 1.6667).abs() < 1e-6);
+    assert!((mp_cond.hit_evade - bp_cond.hit_evade).abs() < 1e-9);
+    assert_eq!(mp_cond.calm_deflect, 0.0);
+    assert_eq!(mp_cond.hit_deflect, 0.0);
+    assert!((mp_cond.hit_taken - 1.6667).abs() < 1e-6);
+}

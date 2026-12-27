@@ -1134,6 +1134,7 @@ def compile_build_spec(
         g_sups: list[int] = []
         g_midx = 0xFFFFFFFF
         g_cnt = 0
+        g_stage: tuple[int, float] | None = None
         if gems:
             ap = min(active_pos, len(gems) - 1)
             ag = gems[ap]
@@ -1148,6 +1149,18 @@ def compile_build_spec(
             g_qual = int(ag["quality"]) if ag.get("quality") is not None else 20
             if ag.get("count"):
                 g_cnt = int(ag["count"])
+            stg_val = ag.get("skillStageCount") or grp.get("skillStageCount")
+            if stg_val is not None:
+                try:
+                    stg_f = float(stg_val)
+                except (TypeError, ValueError):
+                    stg_f = 0.0
+                if stg_f > 0.0:
+                    g_name = str(ag.get("name") or "").replace(" ", "")
+                    if g_name:
+                        sm_id = patch_data.lookup_mult(f"{g_name}Stage")
+                        if sm_id >= 0:
+                            g_stage = (sm_id, stg_f)
             for mk in ("skillMinion", "skill_minion", "minion", "minion_key"):
                 mv = ag.get(mk) or grp.get(mk)
                 if mv:
@@ -1164,8 +1177,9 @@ def compile_build_spec(
                         if sidx >= 0:
                             g_sups.append(sidx)
                             break
-        return g_idx, g_lvl, g_qual, g_sups, g_midx, g_cnt
+        return g_idx, g_lvl, g_qual, g_sups, g_midx, g_cnt, g_stage
 
+    stage_mults: list[tuple[int, float]] = []
     if "main_gem_idx" in inner:
         main_gem_idx = int(inner["main_gem_idx"])
         supports = [int(s) for s in (inner.get("support_gem_idxs") or ())]
@@ -1180,7 +1194,7 @@ def compile_build_spec(
         main_sg = int(inner.get("mainSocketGroup", inner.get("main_socket_group", 1)) or 1)
         main_idx0 = max(0, min(len(skills_list) - 1, main_sg - 1)) if skills_list else -1
         if main_idx0 >= 0 and isinstance(skills_list[main_idx0], Mapping):
-            g_idx, g_lvl, g_qual, g_sups, g_midx, g_cnt = _extract_group(skills_list[main_idx0])
+            g_idx, g_lvl, g_qual, g_sups, g_midx, g_cnt, g_stg = _extract_group(skills_list[main_idx0])
             main_gem_idx = g_idx
             main_gem_level = g_lvl
             main_gem_quality = g_qual
@@ -1189,6 +1203,8 @@ def compile_build_spec(
                 main_minion_idx = g_midx
             if main_active_count == 0 and g_cnt > 0:
                 main_active_count = g_cnt
+            if g_stg is not None:
+                stage_mults.append(g_stg)
         # Collect any additional `includeInFullDPS` / `include_in_full_dps` groups!
         for sgi, grp in enumerate(skills_list):
             if sgi == main_idx0 or not isinstance(grp, Mapping):
@@ -1197,8 +1213,10 @@ def compile_build_spec(
                 continue
             if not (grp.get("includeInFullDPS") or grp.get("include_in_full_dps")):
                 continue
-            eg_idx, eg_lvl, eg_qual, eg_sups, eg_midx, eg_cnt = _extract_group(grp)
+            eg_idx, eg_lvl, eg_qual, eg_sups, eg_midx, eg_cnt, eg_stg = _extract_group(grp)
             if eg_idx >= 0:
+                if eg_stg is not None:
+                    stage_mults.append(eg_stg)
                 extra_full_dps_groups.append(
                     CompiledExtraSkillGroup(
                         gem_idx=eg_idx,
@@ -1331,7 +1349,7 @@ def compile_build_spec(
 
     conds: list[int] = []
     econds: list[int] = []
-    mults: list[tuple[int, float]] = []
+    mults: list[tuple[int, float]] = list(stage_mults)
     for ck, cv in cfg.items():
         if not isinstance(ck, str):
             continue

@@ -389,7 +389,12 @@ if _HAS_CTYPES:
             ("hit_chance", c_double),
             ("guard_reasons", c_uint32),
             ("needs_oracle", c_uint8),
-            ("_pad_meta", c_uint8 * 3),
+            ("post_hit_flags", c_uint8),
+            ("_pad_meta", c_uint8 * 2),
+            ("stagger_delay_pct", c_double),
+            ("evasion_after_hit", c_double),
+            ("damage_taken_after_hit", c_double),
+            ("deflect_after_hit", c_double),
             ("verified_meta", CVerifiedSkillMeta),
         ]
 
@@ -1731,6 +1736,12 @@ def eval_tier_b_batch(
                     dst.resists[j] = float(st["resists"][j])
             dst.guard_reasons = int(st.get("guard_reasons", 0))
             dst.needs_oracle = 1 if st.get("needs_oracle") else 0
+            dst.stagger_delay_pct = float(st.get("stagger_delay_pct", 0.0))
+            dst.evasion_after_hit = float(st.get("evasion_after_hit", 1.0))
+            dst.damage_taken_after_hit = float(st.get("damage_taken_after_hit", 1.0))
+            _dah = st.get("deflect_after_hit")
+            dst.post_hit_flags = (1 if st.get("stagger_is_dot") else 0) | (2 if _dah is not None else 0)
+            dst.deflect_after_hit = float(_dah) if _dah is not None else 0.0
             vm = st.get("verified_meta")
             if isinstance(vm, CVerifiedSkillMeta):
                 dst.verified_meta = vm
@@ -1769,6 +1780,12 @@ def eval_tier_b_batch(
             dst.hit_chance = float(getattr(st, "hit_chance", 100.0))
             dst.guard_reasons = int(getattr(st, "oracle_reasons", getattr(st, "guard_reasons", 0)))
             dst.needs_oracle = 1 if getattr(st, "needs_oracle", False) else 0
+            dst.stagger_delay_pct = float(getattr(st, "stagger_delay_pct", 0.0) or 0.0)
+            dst.evasion_after_hit = float(getattr(st, "evasion_after_hit", 1.0) or 1.0)
+            dst.damage_taken_after_hit = float(getattr(st, "damage_taken_after_hit", 1.0) or 1.0)
+            _dah_o = getattr(st, "deflect_after_hit", None)
+            dst.post_hit_flags = (1 if getattr(st, "stagger_is_dot", False) else 0) | (2 if _dah_o is not None else 0)
+            dst.deflect_after_hit = float(_dah_o) if _dah_o is not None else 0.0
 
     vr_ptr = byref(verified_rules) if verified_rules is not None else None
     bp_ptr = byref(boss_params) if boss_params is not None else None

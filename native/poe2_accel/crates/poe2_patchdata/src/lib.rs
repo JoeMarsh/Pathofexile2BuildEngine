@@ -193,8 +193,9 @@ mod tests {
         let fm_out = pd.assemble_and_calc(&fm_req, &mut env, &mut scratch).expect("calc Frost Mage");
         assert!(!fm_out.needs_oracle, "Frost Mage should clear oracle: reasons={}", fm_out.oracle_reasons);
         assert_eq!(fm_out.minion_active_count, 10);
-        // 10 bare L20 Q20 Frost Mages vs Pinnacle 50% Cold Res = 165 * 1.20 * 0.8 * 1.11 * 0.50 * 10 = 879.12 DPS!
-        assert!(fm_out.total_dps > 800.0 && fm_out.total_dps < 960.0, "Frost Mage dps={}", fm_out.total_dps);
+        // 10 bare L20 Q20 Frost Mages vs Pinnacle 0% Cold Res (24/0/12/0 ladder_boss_resistances parity with engine_bridge.lua)
+        // = 165 * 1.20 * 0.8 * 1.11 * 1.00 * 10 = 1758.24 DPS!
+        assert!(fm_out.total_dps > 1600.0 && fm_out.total_dps < 1920.0, "Frost Mage dps={}", fm_out.total_dps);
         assert!(fm_out.minion_life > 500.0, "Frost Mage life={}", fm_out.minion_life);
 
         // Exotic unresolved minion sentinel (u32::MAX - 1) MUST keep ORACLE_MINION_OFFENCE!
@@ -252,10 +253,12 @@ mod tests {
         let mut env = pd.new_calc_env();
         let mut scratch = AssemblyScratch::with_capacity(pd.stat_names.len());
 
-        // 1. Flameblast MUST populate max_stages=10, channel_time_multiplier=10, hit_time_multiplier=10,
-        //    and scale damage by 10 stages (+750% MORE) with 10x slower release rate (not 0 stages / 10x speed!).
+        // 1. Flameblast MUST populate max_stages=10, default to 1 stage when skillStageCount is unset
+        //    (matching PoB2 Preview CalcActiveSkill.lua:1044), and scale cleanly to 10 stages
+        //    (+750% MORE, 10x slower release rate = 0.40/s) when FlameblastStage=10 is passed!
         let (fb_idx, _) = pd.find_gem("Flameblast").expect("find Flameblast");
-        let fb_req = BuildAssemblyRequest {
+        let fb_stage_mid = pd.find_mult_id("FlameblastStage").expect("FlameblastStage mult");
+        let fb_1_req = BuildAssemblyRequest {
             class_id: 7, // Sorceress
             character_level: 95,
             main_gem_idx: fb_idx,
@@ -263,18 +266,21 @@ mod tests {
             main_gem_quality: 0,
             ..BuildAssemblyRequest::default()
         };
-        let fb_out = pd.assemble_and_calc(&fb_req, &mut env, &mut scratch).expect("calc Flameblast");
+        let fb_1_out = pd.assemble_and_calc(&fb_1_req, &mut env, &mut scratch).expect("calc Flameblast default 1-stage");
         assert_eq!(env.skill.max_stages, 10.0, "Flameblast max_stages must be 10");
-        assert_eq!(env.skill.channel_time_multiplier, 10.0, "Flameblast channel_time_multiplier must be 10");
-        assert_eq!(env.skill.hit_time_multiplier, 10.0, "Flameblast hit_time_multiplier must be 10");
+        assert_eq!(env.skill.channel_time_multiplier, 1.0, "Flameblast default channel_time_multiplier must be 1");
+        assert_eq!(env.skill.hit_time_multiplier, 1.0, "Flameblast default hit_time_multiplier must be 1");
+        // Now request full 10 stages (matching optimizer/rotation_import skillStageCount=10):
+        let mut fb_10_req = fb_1_req.clone();
+        fb_10_req.active_multipliers.push((fb_stage_mid, 10.0));
+        let fb_out = pd.assemble_and_calc(&fb_10_req, &mut env, &mut scratch).expect("calc Flameblast 10-stage");
+        assert_eq!(env.skill.max_stages, 10.0, "Flameblast max_stages must be 10");
+        assert_eq!(env.skill.channel_time_multiplier, 10.0, "Flameblast 10-stage channel_time_multiplier must be 10");
+        assert_eq!(env.skill.hit_time_multiplier, 10.0, "Flameblast 10-stage hit_time_multiplier must be 10");
         // Base cast time = 0.25s -> 4.0 stages/s -> 10 stages = 2.50s -> hit_speed = 0.40/s (NOT 4.0/s!)
         assert!(fb_out.speed > 3.5 && fb_out.speed < 4.5, "stage speed={}", fb_out.speed);
         assert!(fb_out.hit_speed > 0.35 && fb_out.hit_speed < 0.45, "release hit_speed={}", fb_out.hit_speed);
-        // Compare 10 stages vs forced 1 stage: 10 stages (+750% MORE = 8.5x) vs 1 stage (+75% MORE = 1.75x) -> ~4.85x avg hit!
-        let fb_stage_mid = pd.find_mult_id("FlameblastStage").expect("FlameblastStage mult");
-        let mut fb_1_req = fb_req.clone();
-        fb_1_req.active_multipliers.push((fb_stage_mid, 1.0));
-        let fb_1_out = pd.assemble_and_calc(&fb_1_req, &mut env, &mut scratch).expect("calc Flameblast 1-stage");
+        // Compare 10 stages (+750% MORE = 8.5x) vs 1 stage (+75% MORE = 1.75x) -> ~4.85x avg hit!
         assert!(
             fb_out.average_damage > fb_1_out.average_damage * 4.5,
             "10-stage avg={} must greatly exceed 1-stage avg={}",

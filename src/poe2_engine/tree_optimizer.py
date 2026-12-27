@@ -318,10 +318,10 @@ def _keywords_for_skill(
             ("lord of horrors", 8.5),
             ("self sacrificing", 9.5),
             ("crystalline phylactery", 14.0),
-            ("infernal hound", 7.0),
-            ("hellhound", 7.0),
         ])
         g_low = gem.name.lower()
+        if g_low == "summon infernal hound":
+            kws.extend([("infernal hound", 7.0), ("hellhound", 7.0)])
         if any(k in g_low for k in ("frost mage", "storm mage", "arsonist", "sniper", "cleric")):
             kws.extend([
                 ("minions have 20% increased area of effect", 6.5),
@@ -1036,8 +1036,7 @@ def optimize_ascendancy_nodes_live(
                 # CI has 1 Max Life, so reserving 33% of Life yields 0 Spirit/ES/Mana.
                 bonus -= 25.0
             if is_minion:
-                if "infernal hound" in txt or "hellhound" in nlow:
-                    # 20% damage redirect + Ignite/Detonator enabler for Command minions
+                if ("infernal hound" in txt or "hellhound" in nlow) and main_name_low == "summon infernal hound":
                     bonus += 3.2
                 if (
                     defense_profile not in ("ci_es", "ci_evasion_es")

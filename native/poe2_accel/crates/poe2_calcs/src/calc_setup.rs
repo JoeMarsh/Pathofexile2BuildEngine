@@ -110,6 +110,7 @@ pub struct ExtraStats {
     pub reduce_enemy_block: u16,
     pub life_loss_prevented: u16,
     pub life_loss_below_half_prevented: u16,
+    pub delayed_hit: u16,
     pub evade_chance_max: u16,
     pub enemy_hit_chance: u16,
     pub enemy_cannot_be_evaded: u16,
@@ -460,6 +461,7 @@ impl ExtraStats {
             reduce_enemy_block: find_stat(names, "reduceEnemyBlock"),
             life_loss_prevented: find_stat(names, "LifeLossPrevented"),
             life_loss_below_half_prevented: find_stat(names, "LifeLossBelowHalfPrevented"),
+            delayed_hit: find_stat(names, "DelayedHit"),
             evade_chance_max: find_stat(names, "EvadeChanceMax"),
             enemy_hit_chance: find_stat(names, "HitChance"),
             enemy_cannot_be_evaded: find_stat(names, "CannotBeEvaded"),
@@ -959,6 +961,9 @@ pub struct CalcEnv {
     pub raw: RawEnvInputs,
     pub keystones: Vec<String>,
     pub has_self_cast_flag: bool,
+    /// Optional condition IDs for post-hit defence evaluation (`BeenHitRecently`, `DeflectedRecently`).
+    pub cond_been_hit_recently: Option<u32>,
+    pub cond_deflected_recently: Option<u32>,
     /// Base context snapshot copied back when reusing `CalcEnv` across evaluations.
     base_player_stats: Vec<f64>,
 }
@@ -1015,6 +1020,8 @@ impl CalcEnv {
             raw,
             keystones,
             has_self_cast_flag: true,
+            cond_been_hit_recently: None,
+            cond_deflected_recently: None,
             base_player_stats,
         }
     }
@@ -1143,6 +1150,8 @@ impl CalcEnv {
             raw,
             keystones: snap.keystones.clone(),
             has_self_cast_flag: true,
+            cond_been_hit_recently: None,
+            cond_deflected_recently: None,
             base_player_stats,
         }
     }

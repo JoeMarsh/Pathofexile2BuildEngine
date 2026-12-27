@@ -176,12 +176,44 @@ fn eval_tier_b_one(
 /// aligned with `compute_real_combat_fitness` so Tier-A top-K survivors reliably capture Tier-B winners.
 #[inline]
 fn tier_a_screen_score(stats: &EvalStats, playstyle: Playstyle) -> f64 {
+    let stag_f = if stats.stagger_delay_pct.is_finite() {
+        stats.stagger_delay_pct.clamp(0.0, 75.0) * 0.01
+    } else {
+        0.0
+    };
+    let stagger_adj = if stag_f > 0.0 {
+        let is_dot = (stats.post_hit_flags & 1) != 0;
+        let red = if is_dot { (stag_f * 0.40).min(0.12) } else { (stag_f * 0.25).min(0.10) };
+        (1.0 - stag_f) / (1.0 - red).max(0.75)
+    } else {
+        1.0
+    };
+    let dt_after = if stats.damage_taken_after_hit.is_finite() && stats.damage_taken_after_hit > 0.0 {
+        stats.damage_taken_after_hit
+    } else {
+        1.0
+    };
+    let dt_div = dt_after.max(1.0);
+    let ev_share = if stats.evasion_after_hit.is_finite() && stats.evasion_after_hit > 0.0 {
+        stats.evasion_after_hit
+    } else {
+        1.0
+    };
+    let mut adj_ehp = stats.ehp.max(0.0) * stagger_adj;
+    if (ev_share - 1.0).abs() > 1e-6 || (dt_after - 1.0).abs() > 1e-6 {
+        let evade = (stats.evade_chance / 100.0).clamp(0.0, 0.95);
+        let ev_after = if (ev_share - 1.0).abs() > 1e-6 && evade > 0.0 && evade < 0.95 {
+            (0.95 * ev_share / (ev_share + 0.95 / evade - 1.0)).clamp(0.0, 0.95)
+        } else {
+            evade
+        };
+        adj_ehp *= (1.0 - evade) / (1.0 - ev_after).max(0.05) / dt_after.max(0.05);
+    }
     let dps_t = 18.0 * (1.0 + stats.dps.max(0.0) / 10_000.0).log10();
-    let ehp_t = 14.0 * (1.0 + stats.ehp.max(0.0) / 2_000.0).log10();
-    let min_mh = stats
-        .phys_max_hit
-        .min(stats.ele_max_hit)
-        .min(stats.chaos_max_hit.max(1.0));
+    let ehp_t = 14.0 * (1.0 + adj_ehp / 2_000.0).log10();
+    let min_mh = (stats.phys_max_hit * stagger_adj / dt_div)
+        .min(stats.ele_max_hit * stagger_adj / dt_div)
+        .min((stats.chaos_max_hit.max(1.0) * stagger_adj) / dt_div);
     let mh_t = 16.0 * (1.0 + min_mh.max(0.0) / 1_500.0).log10();
     let min_ele_res = stats.resists[1].min(stats.resists[2]).min(stats.resists[3]);
     let res_pen = if min_ele_res < 75.0 {

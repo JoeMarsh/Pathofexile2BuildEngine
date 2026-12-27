@@ -2201,6 +2201,10 @@ SIM_EXPORT int32_t boss_trial_loop_c(
                         double hit_dmg;
                         if (raw_hit <= 0.0) {
                             hit_dmg = 0.0;
+                        } else if (has_script && sstate.cur_move.phys > 0.0 && sstate.cur_move.ele > 0.0) {
+                            double scale = raw_hit / (sstate.cur_move.phys + sstate.cur_move.ele);
+                            hit_dmg = mitigate_hit(&p->phys_taken, sstate.cur_move.phys * scale)
+                                    + mitigate_hit(&p->ele_taken, sstate.cur_move.ele * scale);
                         } else if (is_phys_hit) {
                             hit_dmg = mitigate_hit(&p->phys_taken, raw_hit);
                         } else if (is_ele_hit) {
@@ -2766,7 +2770,9 @@ typedef struct {
     double life_flask_charges;
     double mana_flask_charges;
     double owed;
-    double owed_ps;
+    double stagger_rem[64];
+    double stagger_rate[64];
+    int stagger_n;
     double recent_until;
     double hit_clock;
     int dead;
@@ -2867,20 +2873,39 @@ static void map_apply_discrete_hit(
             lost += (es_before - st->es) + (mana_before - st->mana);
         }
         if (lost > 0.0 && st->life > 0.0) {
-            st->owed += lost * p->prevented_ratio;
-            st->owed_ps += lost * p->prevented_ratio / p->stagger_seconds;
+            double amt = lost * p->prevented_ratio;
+            double rate = amt / p->stagger_seconds;
+            if (st->stagger_n < 64) {
+                st->stagger_rem[st->stagger_n] = p->stagger_seconds;
+                st->stagger_rate[st->stagger_n] = rate;
+                st->stagger_n++;
+            } else {
+                st->stagger_rate[63] += amt / st->stagger_rem[63];
+            }
+            st->owed += amt;
         }
     }
 }
 
 static inline void map_pay_prevented(const MapRunParams *p, MapLiveState *st, double seconds) {
-    double want = st->owed_ps * seconds;
-    double due = (st->owed < want) ? st->owed : want;
-    st->owed -= due;
-    if (st->owed <= 1e-6) {
-        st->owed = 0.0;
-        st->owed_ps = 0.0;
+    double due = 0.0;
+    int kept_n = 0;
+    double rem_total = 0.0;
+    for (int si = 0; si < st->stagger_n; si++) {
+        double r = st->stagger_rem[si];
+        double rt = st->stagger_rate[si];
+        double take = (seconds < r) ? seconds : r;
+        due += rt * take;
+        double rem = r - take;
+        if (rem > 1e-9) {
+            st->stagger_rem[kept_n] = rem;
+            st->stagger_rate[kept_n] = rt;
+            kept_n++;
+            rem_total += rt * rem;
+        }
     }
+    st->stagger_n = kept_n;
+    st->owed = (kept_n > 0) ? rem_total : 0.0;
     if (p->stagger_is_dot && p->eternal_life && st->es > 0.0) {
         return;
     }
@@ -2905,7 +2930,7 @@ static inline int map_handle_death(const MapRunParams *p, MapLiveState *st, int 
     }
     st->had_death = 1;
     st->owed = 0.0;
-    st->owed_ps = 0.0;
+    st->stagger_n = 0;
     if (st->map_portals_left > 0) {
         st->map_portals_left -= 1;
         st->portal_penalty_t += 12.0;
@@ -3105,7 +3130,7 @@ static int32_t map_run_packs_and_rares_impl(
     st.life_flask_charges = p->no_life_flask_recovery ? 0.0 : p->lf_capacity;
     st.mana_flask_charges = p->mf_capacity;
     st.owed = 0.0;
-    st.owed_ps = 0.0;
+    st.stagger_n = 0;
     st.recent_until = -INFINITY;
     st.hit_clock = 0.0;
     st.dead = 0;

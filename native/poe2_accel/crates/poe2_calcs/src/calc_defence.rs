@@ -189,6 +189,14 @@ pub struct DefenceOutputs {
     pub life_regen_recovery: f64,
     pub mana_regen_recovery: f64,
     pub es_regen_recovery: f64,
+    /// Delayed-damage stagger percent (e.g. Phased Form 30.0% hit stagger or Progenesis DoT stagger).
+    pub stagger_delay_pct: f64,
+    pub stagger_is_dot: bool,
+    /// Post-hit shares (BeenHitRecently / DeflectedRecently flipped true, matching Lua `afterAHit`).
+    pub evasion_after_hit: f64,
+    pub damage_taken_after_hit: f64,
+    /// Post-hit DeflectChance (0..100), or `-1.0` when unchanged.
+    pub deflect_after_hit: f64,
 }
 
 impl Default for DefenceOutputs {
@@ -237,6 +245,11 @@ impl Default for DefenceOutputs {
             life_regen_recovery: 0.0,
             mana_regen_recovery: 0.0,
             es_regen_recovery: 0.0,
+            stagger_delay_pct: 0.0,
+            stagger_is_dot: false,
+            evasion_after_hit: 1.0,
+            damage_taken_after_hit: 1.0,
+            deflect_after_hit: -1.0,
         }
     }
 }
@@ -2007,6 +2020,125 @@ pub fn compute_defence(env: &mut CalcEnv, str_val: f64, int_val: f64) -> Defence
     );
     es_regen_rec += zo_overflow_es;
 
+    // Delayed-hit stagger (e.g. Chronomancer Phased Form: `DelayedHit` BASE 0.3 with PriorHit tag)
+    // and DoT stagger (`LifeLossPrevented`). Mirrors lua/engine_bridge.lua stagger detection.
+    let mut delayed_hit_pct = 0.0;
+    if ex.delayed_hit != STAT_UNSET {
+        let (_, dmods) = env.player_db.bucket_slice(ex.delayed_hit);
+        for m in dmods {
+            if m.kind() == ModType::Base
+                && !env.raw.skip_player_source_ids.contains(&m.source_id)
+            {
+                delayed_hit_pct += m.value * 100.0;
+            }
+        }
+        delayed_hit_pct = f64_clamp(delayed_hit_pct, 0.0, 75.0);
+    }
+    let (stagger_delay_pct, stagger_is_dot) = if delayed_hit_pct > 0.0 && delayed_hit_pct >= life_loss_prev_total {
+        (delayed_hit_pct, false)
+    } else if life_loss_prev_total > 0.0 {
+        (f64_clamp(life_loss_prev_total, 0.0, 75.0), true)
+    } else {
+        (0.0, false)
+    };
+
+    // Post-hit conditional state evaluation (mirrors lua/engine_bridge.lua `afterAHit`):
+    // flips BeenHitRecently + DeflectedRecently so Hyrri's Ire, Careful Consideration,
+    // Vow of Naoma, and Bait and Switch cannot keep permanent pre-hit stats in Rust search.
+    let mut evasion_after_hit = 1.0;
+    let mut damage_taken_after_hit = 1.0;
+    let mut deflect_after_hit = -1.0;
+    {
+        let hit_id = env.cond_been_hit_recently.map(|i| i as usize);
+        let defl_id = env.cond_deflected_recently.map(|i| i as usize);
+        let has_hit_id = hit_id.is_some_and(|i| i < env.ctx.player_conditions.len());
+        let has_defl_id = defl_id.is_some_and(|i| i < env.ctx.player_conditions.len());
+        if has_hit_id || has_defl_id {
+            let old_hit = hit_id
+                .filter(|&i| i < env.ctx.player_conditions.len())
+                .map(|i| env.ctx.player_conditions[i])
+                .unwrap_or(true);
+            let old_defl = defl_id
+                .filter(|&i| i < env.ctx.player_conditions.len())
+                .map(|i| env.ctx.player_conditions[i])
+                .unwrap_or(true);
+            if !old_hit || !old_defl {
+                let (ev_before, taken_before, always_before, ev_to_defl, defl_mult_b, defl_lucky) = {
+                    let pvb = env.player_view();
+                    let sb = &env.stats;
+                    let exb = &env.extra;
+                    let ev_m = calc_mod(&pvb, &[sb.evasion, sb.armour_and_evasion, sb.defences]);
+                    let tk_inc = pvb.sum_multi(ModType::Inc, &[exb.dmg_taken, exb.hit_dmg_taken]);
+                    let tk_more = pvb.more_multi(&[exb.dmg_taken, exb.hit_dmg_taken]);
+                    let tk_m = f64_max(0.0, 1.0 + tk_inc * 0.01) * tk_more;
+                    let alw = sb.always_deflect != STAT_UNSET && pvb.flag(sb.always_deflect);
+                    let e2d = pvb.sum(ModType::Base, sb.evasion_gain_as_deflection);
+                    let dm = calc_mod(&pvb, &[sb.deflection_rating]);
+                    let dl = sb.deflect_is_lucky != STAT_UNSET && pvb.flag(sb.deflect_is_lucky);
+                    (ev_m, tk_m, alw, e2d, dm, dl)
+                };
+                if let Some(hi) = hit_id {
+                    if hi < env.ctx.player_conditions.len() && !old_hit {
+                        env.ctx.player_conditions[hi] = true;
+                    }
+                }
+                if let Some(di) = defl_id {
+                    if di < env.ctx.player_conditions.len() && !old_defl && (always_before || defl_chance > 0.0) {
+                        env.ctx.player_conditions[di] = true;
+                    }
+                }
+                let (ev_after, taken_after, always_after) = {
+                    let pva = env.player_view();
+                    let sa = &env.stats;
+                    let exa = &env.extra;
+                    let ev_m = calc_mod(&pva, &[sa.evasion, sa.armour_and_evasion, sa.defences]);
+                    let tk_inc = pva.sum_multi(ModType::Inc, &[exa.dmg_taken, exa.hit_dmg_taken]);
+                    let tk_more = pva.more_multi(&[exa.dmg_taken, exa.hit_dmg_taken]);
+                    let tk_m = f64_max(0.0, 1.0 + tk_inc * 0.01) * tk_more;
+                    let alw = sa.always_deflect != STAT_UNSET && pva.flag(sa.always_deflect);
+                    (ev_m, tk_m, alw)
+                };
+                if let Some(hi) = hit_id {
+                    if hi < env.ctx.player_conditions.len() {
+                        env.ctx.player_conditions[hi] = old_hit;
+                    }
+                }
+                if let Some(di) = defl_id {
+                    if di < env.ctx.player_conditions.len() {
+                        env.ctx.player_conditions[di] = old_defl;
+                    }
+                }
+                if ev_before > 0.0 {
+                    evasion_after_hit = ev_after / ev_before;
+                }
+                if taken_before > 0.0 {
+                    damage_taken_after_hit = taken_after / taken_before;
+                }
+                let lost_defl = pools.evasion * (1.0 - evasion_after_hit) * ev_to_defl * 0.01;
+                if always_before && !always_after && defl_chance >= 100.0 {
+                    let baked_mult = f64_max(0.05, 1.0 - deflect_effect * 0.01);
+                    damage_taken_after_hit /= baked_mult;
+                    let rating_after = f64_max(0.0, deflection_rating - lost_defl * defl_mult_b);
+                    let mut d_after = deflect_chance(rating_after, enemy_acc);
+                    if defl_lucky {
+                        let nd = 1.0 - d_after * 0.01;
+                        d_after = (1.0 - nd * nd) * 100.0;
+                    }
+                    deflect_after_hit = d_after;
+                } else if lost_defl.abs() > 1e-9 && defl_chance > 0.0 && defl_chance < 100.0 {
+                    let rating_after = f64_max(0.0, deflection_rating - lost_defl * defl_mult_b);
+                    let d_before = deflect_chance(deflection_rating, enemy_acc);
+                    let d_after = deflect_chance(rating_after, enemy_acc);
+                    deflect_after_hit = if d_before > 0.0 {
+                        defl_chance * d_after / d_before
+                    } else {
+                        0.0
+                    };
+                }
+            }
+        }
+    }
+
     DefenceOutputs {
         pools,
         evade_chance,
@@ -2047,5 +2179,10 @@ pub fn compute_defence(env: &mut CalcEnv, str_val: f64, int_val: f64) -> Defence
         life_regen_recovery: life_regen_rec,
         mana_regen_recovery: mana_regen_rec,
         es_regen_recovery: es_regen_rec,
+        stagger_delay_pct,
+        stagger_is_dot,
+        evasion_after_hit,
+        damage_taken_after_hit,
+        deflect_after_hit,
     }
 }

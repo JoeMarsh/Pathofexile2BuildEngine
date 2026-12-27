@@ -514,7 +514,10 @@ ARCHIVE_V320 = Path(
 )
 REAL_KEYS = (
     ("Ritualist::Explosive Spear", "socket", True),
-    ("Shaman::Whirling Assault", "socket", True),
+    # v3.39: historical v3.20 Shaman::Whirling Assault relied on Lingering Illusion -> Charged Staff
+    # Power Charges (closed by `comet_charged_payoffs`) and now cleanly rejects; use a v3.39-valid
+    # socket-priced archive build instead and assert the rejection below.
+    ("Abyssal Lich::Arc", "socket", True),
     ("Oracle::Shield Wall", "verifier", True),
     ("Amazon::Storm Wave", "verifier", False),
     ("Stormweaver::Wind Blast", "verifier", True),
@@ -523,11 +526,17 @@ REAL_KEYS = (
 
 @pytest.mark.skipif(not ARCHIVE_V320.is_file(), reason="local v320 tuned archive not present")
 def test_real_archived_builds_reprice_and_paired_parity():
+    from poe2_engine.archive_reprice import Rejected
+
     data = json.loads(ARCHIVE_V320.read_text(encoding="utf-8-sig"))
     gd = load_game_data(auto_extract=False)
     eco = load_economy_snapshot(allow_network=False)
 
     with closing(PoBWorker()) as worker:
+        # Stale v3.20 Charged Staff build with unverified Lingering Illusion Power Charges must reject.
+        with pytest.raises(Rejected) as exc_info:
+            restore_priced_build(worker, gd, eco, trainer.ArchiveEntry.from_dict(data["archetypes"]["Shaman::Whirling Assault"]))
+        assert "charged_staff_without_power_charges" in exc_info.value.args
         for key, expected_pricing, expect_boss_skip in REAL_KEYS:
             raw = data["archetypes"][key]
             a = trainer.ArchiveEntry.from_dict(raw)
