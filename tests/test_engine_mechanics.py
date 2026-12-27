@@ -49,8 +49,8 @@ def test_endgame_scaling_curses_crit_runes_jewels_anoint_and_seeds(game_data, ec
             utility_groups=utilities,
         ))
         assert ev_no_util.ok and ev_with_util.ok
-        # Curses + Sigil of Power + Archmage (enableGlobal1/2) must substantially boost real PoB2 DPS!
-        assert ev_with_util.stats.effective_dps > ev_no_util.stats.effective_dps * 1.4
+        # Elemental Weakness curse boosts real PoB2 DPS without unverified Mana Tempest auto-socketing!
+        assert ev_with_util.stats.effective_dps > ev_no_util.stats.effective_dps * 1.20
         # Crit gear must elevate crit multiplier well above base 2.0 (bare 0-node Spark gear = 2.62x with the rolls of this budget)
         assert ev_with_util.stats.crit_multiplier > 2.55
 
@@ -188,7 +188,7 @@ def test_mechanical_prerequisites_ranged_supports_and_boss_cadence(game_data, ec
     assert _skill_boss_uptime_factor(gd.find_gem("Lightning Arrow"), 2.5) == 1.0
     assert 0.30 <= _skill_boss_uptime_factor(gd.find_gem("Lightning Warp"), 2.0) <= 0.35   # 0.5 / (1.0 + 0.5) = 0.333x
     assert _skill_boss_uptime_factor(gd.find_gem("Hexblast"), 2.0) <= 0.16                 # 50% curse expiry + activation delay
-    assert 0.43 <= _skill_boss_uptime_factor(gd.find_gem("Detonate Dead"), 2.0) <= 0.48    # 0.80 / (0.95 + 0.80) = 0.457x
+    assert _skill_boss_uptime_factor(gd.find_gem("Detonate Dead"), 2.0) == 0.0             # PoE2 Unearth creates no corpses
     assert _skill_boss_uptime_factor(gd.find_gem("Hammer of the Gods"), 1.0) <= 0.40       # Glory-gated conditional
 
     # 4. Ranged Bow skill (Rain of Arrows) never equips Close Combat or Spear-only Caltrops, and sets enemyDistance
@@ -468,7 +468,7 @@ def test_v050_live_spirit_meta_containers_empowers_and_partner_supports(tmp_path
     assert any("Tempest Bell" in g["label"] or "Charged Staff" in g["label"] for g in u_qs)
 
     u_spk = _pick_utility_skill_groups(gd, gd.find_gem("Spark"), 20, 20, weapon_type="Wand")
-    assert any("Mana Tempest" in g["label"] for g in u_spk)
+    assert not any("Mana Tempest" in g["label"] for g in u_spk), "Mana Tempest is unverified and must not auto-socket officially"
 
     # 2. Ascendancy Meta-Container auto-linker sockets Lightning Arrow inside Mirage Deadeye ONLY when node is allocated
     ranger = gd.find_class("Ranger")

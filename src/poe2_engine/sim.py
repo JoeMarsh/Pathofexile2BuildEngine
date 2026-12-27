@@ -1982,9 +1982,9 @@ def _skill_boss_uptime_factor(main_gem: GemInfo | None, stats: BuildStats, hits_
     return realized_cycle_dps_multiplier(main_gem, stats.speed, 0.0 if hits_only else lasting_share(stats))
 
 
-def _skill_pack_uptime_factor(gem: GemInfo | None, stats: BuildStats) -> float:
+def _skill_pack_uptime_factor(gem: GemInfo | None, stats: BuildStats, *, hits_only: bool = False) -> float:
     """The same against a pack. A Living Bomb there waits about 1.5 seconds for the hits that set it off."""
-    share = _skill_boss_uptime_factor(gem, stats)
+    share = _skill_boss_uptime_factor(gem, stats, hits_only=hits_only)
     if gem is not None and gem.name == "Living Bomb":
         share /= 1.0 + 1.5 * max(0.25, stats.speed)
     return share * stats.pack_share
@@ -2010,7 +2010,8 @@ def _is_offensive_melee_travel(geometry: Any, tags: set[str] | None = None, acti
 def _credited_backflip_m(geometry: Any) -> float:
     """The aggregate simulator has no per-cast aim or conditional jump witness."""
     if getattr(geometry, "backflip_trigger_m", 0) or getattr(geometry, "backflip_m", 0):
-        return 0.0
+        if not _official_credit.allowed("comet_close_cast_control", "", actor="backflip", source="sim"):
+            return 0.0
     return max(0.0, float(getattr(geometry, "backflip_displacement_m", None) or 0.0))
 
 
@@ -2627,12 +2628,19 @@ class _PreparedBossSetup:
         self.phys_taken = _prepare_mitigation(phys_mh, pool, armour=stats.armour, is_phys=True)
         self.chaos_taken = _prepare_mitigation(chaos_mh, chaos_pool) if float(stats.chaos_max_hit or 0.0) > 1.0 else None
 
-        mg_desc_low = (main_gem.description or "").lower() if main_gem is not None else ""
-        has_electrocute = ("electrocute" in buffs_low) or ("electrocute" in mg_desc_low)
-        has_freeze = not stats.cannot_freeze and (
-            stats.freeze_chance >= 15.0 or ("cold" in mg_tags and not stats.cold_cannot_freeze)
+        freeze_buildup = max(
+            float(getattr(stats, "freeze_buildup_avg", 0.0) or 0.0),
+            float(getattr(stats, "freeze_chance", 0.0) or 0.0),
         )
-        has_heavy_stun = "slam" in mg_tags
+        electrocute_buildup = float(getattr(stats, "electrocute_buildup_avg", 0.0) or 0.0)
+        heavy_stun_buildup = float(getattr(stats, "heavy_stun_buildup_avg", 0.0) or 0.0)
+        has_electrocute = (not getattr(stats, "cannot_electrocute", False)) and electrocute_buildup >= 10.0
+        has_freeze = (
+            not stats.cannot_freeze
+            and (not stats.cold_cannot_freeze or stats.lightning_can_freeze)
+            and freeze_buildup >= 15.0
+        )
+        has_heavy_stun = (not getattr(stats, "cannot_stun", False)) and heavy_stun_buildup >= 15.0
         if has_electrocute:
             self.cc_duration_s = 5.0
             self.cc_rate_per_s = 0.065
@@ -3527,9 +3535,9 @@ def simulate_boss_encounter(
                     boss_hp -= dmg
                     damage_dealt += dmg
 
-                # Advance boss CC buildup
-                if cc_rate_per_s > 0.0 and boss_cc_timer <= 0.0 and boss_hp > 0 and dodge_dps_scale > 0.0:
-                    cc_buildup += cc_step
+                # Advance boss CC buildup scaled by active `working_share` (0 when OOM, Eternal-Life locked, or dodging)
+                if cc_rate_per_s > 0.0 and boss_cc_timer <= 0.0 and boss_hp > 0 and working_share > 0.0:
+                    cc_buildup += cc_step * working_share
                     if cc_buildup >= cc_threshold:
                         cc_buildup = 0.0
                         boss_cc_timer = cc_duration_s
@@ -5055,14 +5063,14 @@ def _simulate_interleaved_waystone_route(
 
 
 def frozen_shares(stats: BuildStats, tags) -> tuple[float, float]:
-    """Share of a normal pack and of a rare monster's fight that a cold build spends Frozen, zero if it does not Freeze."""
-    total = stats.physical_dps + stats.fire_dps + stats.cold_dps + stats.lightning_dps + stats.chaos_dps
-    cold = stats.cold_dps / total if total > 1.0 else (1.0 if "cold" in tags else 0.0)
-    if stats.cannot_freeze or not (
-            stats.freeze_chance >= 15.0 or (cold >= 0.35 and "cold" in tags and not stats.cold_cannot_freeze)):
+    """Share of a normal pack and of a rare monster's fight that a build with real Freeze buildup spends Frozen."""
+    fb = max(
+        float(getattr(stats, "freeze_buildup_avg", 0.0) or 0.0),
+        float(getattr(stats, "freeze_chance", 0.0) or 0.0),
+    )
+    if stats.cannot_freeze or (stats.cold_cannot_freeze and not stats.lightning_can_freeze) or fb < 15.0:
         return 0.0, 0.0
-    chance = float(stats.freeze_chance or 20.0)
-    return min(0.78, 0.56 + min(0.22, chance / 220.0)), min(0.45, 0.28 + min(0.17, chance / 300.0))
+    return min(0.78, 0.56 + min(0.22, fb / 220.0)), min(0.45, 0.28 + min(0.17, fb / 300.0))
 
 
 def _compute_exposure_profile(
@@ -5131,20 +5139,17 @@ def _compute_exposure_profile(
     # 2. Initial pack coverage fraction
     init_cov_frac = min(0.98, max(0.25, coverage / 8.5))
 
-    # 3. Early crowd-control / meatshield neutralization (Freeze, Electrocute, Heavy Stun, Minion/Totem)
-    tot_dps = max(1e-6, stats.physical_dps + stats.fire_dps + stats.cold_dps + stats.lightning_dps + stats.chaos_dps)
-    phys_share = stats.physical_dps / tot_dps if tot_dps > 1.0 else (1.0 if "physical" in tags else 0.0)
-
+    # 3. Early crowd-control / meatshield neutralization (require real buildup, not bare tags/strings!)
     cc_pack_layers: list[float] = []
     cc_rare_layers: list[float] = []
     f_p, f_r = frozen_shares(stats, tags)
     if f_p:
         cc_pack_layers.append(f_p)
         cc_rare_layers.append(f_r)
-    if "electrocute" in buffs_low or "electrocute" in desc_low:
+    if (not getattr(stats, "cannot_electrocute", False)) and float(getattr(stats, "electrocute_buildup_avg", 0.0) or 0.0) >= 10.0:
         cc_pack_layers.append(0.62)
         cc_rare_layers.append(0.36)
-    if "slam" in tags or (phys_share >= 0.55 and ("melee" in tags or "area" in tags)):
+    if (not getattr(stats, "cannot_stun", False)) and float(getattr(stats, "heavy_stun_buildup_avg", 0.0) or 0.0) >= 15.0:
         cc_pack_layers.append(0.40)
         cc_rare_layers.append(0.22)
     _untargetable_minions = frozenset({"ravenous swarm", "mist raven"})
@@ -5547,8 +5552,10 @@ def _prepare_clear_option(opt):
     )) * _rotation_optimizer.timed_release_factor(gem, st, "pack")
     rot = 1.0 if opt.mode in ("partner", "main") else max(0.45, min(1.0, float(opt.combo_rotation_mult or 1.0)))
     sk_up = _skill_pack_uptime_factor(gem, st)
+    sk_up_hits = _skill_pack_uptime_factor(gem, st, hits_only=True)
     if gem is not None and "payoff" in set(gem.tags) and sk_up == 0.72 and not getattr(st, "projectiles_not_fired", False):
         sk_up = 1.0
+        sk_up_hits = 1.0
     meta_m = honest_meta_dps_multiplier(gem, st, for_pack=True)
     if st.skill_flags.get("paid_contact_cycle"):
         dps = max(1.0, st.effective_dps * meta_m)
@@ -5557,7 +5564,8 @@ def _prepare_clear_option(opt):
     curse_f = _pack_curse_factor(st, buffs_low)
     min_s = _first_clear_seconds(gem, st, cov, opt.geometry, opt.action_delay_s, opt.mode)
     exp = _compute_exposure_profile(st, gem, cov, geometry=opt.geometry)
-    use_s = _use_seconds(gem, st, sk_up * rot)
+    # Pass hit-only uptime into `_use_seconds` so lasting Ignite on Flameblast never erases the 0.60s release lock!
+    use_s = _use_seconds(gem, st, sk_up_hits * rot)
     fresh = _fresh_burn(st, sg)
     crits = _crits(gem, st, sg)
     only_runs = _only_runs(st)

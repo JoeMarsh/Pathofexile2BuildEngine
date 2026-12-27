@@ -25,8 +25,10 @@ def apply_variant_mechanics(
         variant["mechanicCombos"] = combos
     variant.pop("mechanicEvidence")
     groups = variant.get("skillGroups", [])[1:]
+    suppressed_marks = set(evidence.get("suppressedMarks") or ())
     for group in groups:
-        if group.get("gems") and group["gems"][0]["n"] in evidence.get("suppressedMarks", ()):
+        g_names = {g["n"] for g in (group.get("gems") or ()) if g.get("n")}
+        if g_names & suppressed_marks:
             group["bossSetup"] = False
     if mechanic not in ("freeze", "shock", "ignite"):
         return
@@ -42,7 +44,7 @@ def apply_variant_mechanics(
                 group.update(role="utility", label=partner, bossSetup=False)
     if mechanic == "freeze" and not evidence.get("freeze"):
         for group in groups:
-            if group.get("gems") and group["gems"][0]["n"] == "Freezing Mark":
+            if any(g.get("n") == "Freezing Mark" for g in (group.get("gems") or ())):
                 group["bossSetup"] = False
 
 
@@ -80,7 +82,7 @@ def explain_mechanics(
             note += f" At {evidence['freezeRate']:.2f}% Freeze buildup/s, the boss calculation excludes Freezing Mark’s extra cold damage."
         if not evidence.get("freeze") and evidence.get("consumesFreeze"):
             note += f" {main_skill} gets no Freeze payoff."
-        if not evidence.get("shock") and any(g[0] == "Freezing Mark" and "Charged Mark" in g[1:] for g in links):
+        if not evidence.get("shock") and any("Freezing Mark" in g and "Charged Mark" in g for g in links):
             note += " Freezing Mark needs a Freeze to trigger Charged Mark, so sustained Shock is excluded."
         combos.append({
             "label": "Cold hits → Ignite",

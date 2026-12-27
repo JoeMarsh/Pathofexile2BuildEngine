@@ -313,12 +313,19 @@ def _run_boss_native_mirror(
     ele_mh = max(1.0, typed_mh if typed_mh > 0 else stats.min_ele_max_hit)
     chaos_mh = float(stats.chaos_max_hit) if float(stats.chaos_max_hit or 0.0) > 1.0 else min(phys_mh, ele_mh)
 
-    mg_desc_low = (main_gem.description or "").lower() if main_gem is not None else ""
-    has_electrocute = ("electrocute" in buffs_low) or ("electrocute" in mg_desc_low)
-    has_freeze = not stats.cannot_freeze and (
-        stats.freeze_chance >= 15.0 or ("cold" in mg_tags and not stats.cold_cannot_freeze)
+    freeze_buildup = max(
+        float(getattr(stats, "freeze_buildup_avg", 0.0) or 0.0),
+        float(getattr(stats, "freeze_chance", 0.0) or 0.0),
     )
-    has_heavy_stun = "slam" in mg_tags
+    electrocute_buildup = float(getattr(stats, "electrocute_buildup_avg", 0.0) or 0.0)
+    heavy_stun_buildup = float(getattr(stats, "heavy_stun_buildup_avg", 0.0) or 0.0)
+    has_electrocute = (not getattr(stats, "cannot_electrocute", False)) and electrocute_buildup >= 10.0
+    has_freeze = (
+        not stats.cannot_freeze
+        and (not stats.cold_cannot_freeze or stats.lightning_can_freeze)
+        and freeze_buildup >= 15.0
+    )
+    has_heavy_stun = (not getattr(stats, "cannot_stun", False)) and heavy_stun_buildup >= 15.0
     if has_electrocute:
         cc_duration_s, cc_rate_per_s = 5.0, 0.065
     elif has_freeze:

@@ -464,8 +464,28 @@ def _trial(worker, gd, ctx, base, groups, edits, mapping):
     gem = gd.gems_by_name[ctx.main]
     supports = [gd.gems_by_name[n] for n in _names(skills[0])[1:]
                 if n in gd.gems_by_name and gd.gems_by_name[n].is_support]
-    mark = next((_names(g)[0] for g in skills[1:] if not ctx.one_button and g.get("enabled", True)
-                 and _names(g) and _names(g)[0] in (SNIPER, "Freezing Mark", "Voltaic Mark")), "")
+    # Locate Sniper's Mark in ANY socket position (standalone, Hand of Chayula, Called Shots, Pounce) first
+    # so hosted Sniper's Mark always receives `sniper_states` weighting!
+    mark = ""
+    if not ctx.one_button:
+        for g in skills[1:]:
+            if not g.get("enabled", True):
+                continue
+            gn = _names(g)
+            if SNIPER in gn:
+                mark = SNIPER
+                break
+        if not mark:
+            for g in skills[1:]:
+                if not g.get("enabled", True):
+                    continue
+                gn = _names(g)
+                for cand_m in ("Freezing Mark", "Voltaic Mark"):
+                    if cand_m in gn:
+                        mark = cand_m
+                        break
+                if mark:
+                    break
     spec = {"skills": skills, "config": dict(MAP if mapping else HONEST_BOSS_CONFIG),
             "one_button": ctx.one_button}
     measured = measure_socket_setup(worker, gd, spec, gem, supports, ctx.one_button, base.main_skill_name,

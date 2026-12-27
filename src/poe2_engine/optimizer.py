@@ -1133,7 +1133,7 @@ def _pick_utility_skill_groups(
         "lightning rod": ("Multishot II", "Concentrated Area", "Lightning Exposure"),
         "tempest bell": ("Overabundance II", "Concentrated Area", "Close Combat II"),
         "orb of storms": ("Overabundance II", "Chain II", "Lightning Exposure"),
-        "frost bomb": ("Prolonged Duration II", "Magnified Area II", "Cold Exposure"),
+        "frost bomb": ("Prolonged Duration II", "Magnified Area II", "Potent Exposure"),
         "whirling slash": ("Magnified Area II", "Rapid Attacks II", "Rage III"),
         "explosive shot": ("Multishot II", "Magnified Area II", "Rapid Attacks II"),
         "detonating arrow": ("Multishot II", "Magnified Area II", "Rapid Attacks II"),
@@ -1141,8 +1141,8 @@ def _pick_utility_skill_groups(
         "unearth": ("Prolonged Duration II",),
         "ball lightning": ("Multishot II", "Magnified Area II"),
         "thunderstorm": ("Magnified Area II", "Prolonged Duration II"),
-        "ice shot": ("Multishot II", "Freeze", "Cold Exposure"),
-        "permafrost bolts": ("Freeze", "Ice Bite II", "Cold Exposure"),
+        "ice shot": ("Multishot II", "Freeze", "Glaciation II"),
+        "permafrost bolts": ("Freeze", "Glaciation II", "Double Barrel II"),
         "oil grenade": ("Magnified Area II", "Prolonged Duration II", "Fire Exposure"),
     }
     resolved_combo = (
@@ -1347,10 +1347,13 @@ def _pick_utility_skill_groups(
             or requires_mana_fuel_spending(main_gem)
             or "totem" in tags
         )
+        from poe2_engine.official_credit import allowed as _oc_util_allowed
+
         if (
             not has_no_mana_casting
             and ("lightning" in eff_tags or "storm" in eff_tags)
             and "mana tempest" not in added_gem_names
+            and _oc_util_allowed("mana_tempest_step_out", "", actor="Mana Tempest", action=main_gem.name, source="optimizer")
         ):
             mt_gems = _attach_supports("Mana Tempest", (), max_sups=0)
             if mt_gems:
@@ -1497,7 +1500,14 @@ def _pick_utility_skill_groups(
                         else ("Skeletal Reaver", ("Armour Break III", "Martial Tempo", "Feeding Frenzy II"))
                     )
                 elif mlow == "skeletal storm mage":
-                    sec_comp = ("Skeletal Frost Mage", ("Ice Bite II", "Cold Exposure", "Rapid Casting II"))
+                    from poe2_engine.official_credit import allowed as _oc_ice_allowed
+
+                    fm_sups = (
+                        ("Ice Bite II", "Rapid Casting II", "Glaciation II")
+                        if _oc_ice_allowed("ice_bite_linked_freeze_buff", "", actor="Ice Bite II", source="optimizer")
+                        else ("Rapid Casting II", "Glaciation II", "Cold Penetration")
+                    )
+                    sec_comp = ("Skeletal Frost Mage", fm_sups)
                 else:
                     sec_comp = ("Skeletal Storm Mage", ("Shock", "Rapid Casting II", "Overcharge"))
                 for comp_name, comp_sups in (
@@ -1516,7 +1526,8 @@ def _pick_utility_skill_groups(
                             })
                             added_gem_names.add(comp_name.lower())
             if "cold" in eff_tags and "frost bomb" not in added_gem_names:
-                fb_gems = _attach_supports("Frost Bomb", ("Cold Exposure", "Potent Exposure", "Short Fuse II"), max_sups=3)
+                # Frost Bomb already applies innate -30%..-50% Exposure via GlobalEffect; do NOT link Cold Exposure support!
+                fb_gems = _attach_supports("Frost Bomb", ("Potent Exposure", "Short Fuse II", "Magnified Area II"), max_sups=3)
                 if fb_gems:
                     groups.append({
                         "label": "Exposure (Frost Bomb)",
@@ -1575,18 +1586,35 @@ def _pick_utility_skill_groups(
             groups.append({"label": "Pain Offering", "enabled": True, "includeInFullDPS": False, "gems": po_gems})
     elif is_spell:
         # Elemental exposure orb matching spell (or Spell Totem payload!) element.
-        # Never auto-attach dead ("Flame Wall", "Fire Exposure"): Flame Wall is fakeHit (avgDmg=0).
-        exp_pair = (
-            ("Frost Bomb", "Cold Exposure") if ("cold" in eff_tags and _is_meta_totem(main_gem)) else
-            ("Eye of Winter", "Cold Exposure") if (is_meta or "cold" in eff_tags) else
-            ("Orb of Storms", "Lightning Exposure") if "lightning" in eff_tags else
-            None
-        )
-        if exp_pair and exp_pair[0].lower() not in added_gem_names:
-            exp_sups = (exp_pair[1],) if exp_pair[0] == "Eye of Winter" else (exp_pair[1], "Magnified Area II")
-            e_gems = _attach_supports(exp_pair[0], exp_sups, max_sups=len(exp_sups))
-            if len(e_gems) >= 2:
-                groups.append({"label": f"Exposure ({exp_pair[0]})", "enabled": True, "includeInFullDPS": False, "gems": e_gems})
+        # - Frost Bomb applies innate Exposure natively (no Cold Exposure support needed!).
+        # - Eye of Winter + Cold Exposure and Orb of Storms + Lightning Exposure depend on unverified
+        #   `exposure_support_ailment`, so do NOT auto-socket them in Official mode (saves a slot and -4.8% overhead).
+        # - Never auto-attach dead ("Flame Wall", "Fire Exposure"): Flame Wall is fakeHit (avgDmg=0).
+        from poe2_engine.official_credit import allowed as _oc_exp_allowed
+
+        if "cold" in eff_tags and _is_meta_totem(main_gem) and "frost bomb" not in added_gem_names:
+            fb_gems = _attach_supports("Frost Bomb", ("Potent Exposure", "Magnified Area II"), max_sups=2)
+            if fb_gems:
+                groups.append({"label": "Exposure (Frost Bomb)", "enabled": True, "includeInFullDPS": False, "gems": fb_gems})
+                added_gem_names.add("frost bomb")
+        else:
+            exp_pair = (
+                ("Eye of Winter", "Cold Exposure") if (is_meta or "cold" in eff_tags) else
+                ("Orb of Storms", "Lightning Exposure") if "lightning" in eff_tags else
+                None
+            )
+            if (
+                exp_pair
+                and exp_pair[0].lower() not in added_gem_names
+                and _oc_exp_allowed(
+                    "exposure_support_ailment", "own_ailment_uptime",
+                    actor=exp_pair[0], action=exp_pair[1], source="optimizer",
+                )
+            ):
+                exp_sups = (exp_pair[1],) if exp_pair[0] == "Eye of Winter" else (exp_pair[1], "Magnified Area II")
+                e_gems = _attach_supports(exp_pair[0], exp_sups, max_sups=len(exp_sups))
+                if len(e_gems) >= 2:
+                    groups.append({"label": f"Exposure ({exp_pair[0]})", "enabled": True, "includeInFullDPS": False, "gems": e_gems})
         # Slow-burst curse toads (FIRST_BURST = 1.5s) and chaining-only spells (no area/projectile tag,
         # e.g. Exsanguinate) need a fast AoE pack-clear skill so map packs don't overwhelm low-recovery casters.
         needs_spell_clear = (
@@ -3314,11 +3342,12 @@ def infer_earned_config(
     cannot_ignite_all = bool(eval_stats and getattr(eval_stats, "cannot_ignite", False))
     main_has_biting_frost = any("biting frost" in sn for sn in support_names)
 
-    from .combat_mechanics import stays_frozen
+    from .combat_mechanics import freeze_uptime, stays_frozen
     contact = "withering presence" in equipped_names and boss_in_presence(main_gem, eval_stats)
     cfg.pop("multiplierWitheredStackCount", None)
     if contact:
         cfg["multiplierWitheredStackCount"] = WITHER_ESTIMATE
+    frozen_recently_earned = False
     if group_witnesses is not None and eval_stats is not None:
         from poe2_engine.verifier import boss_witnesses, compute_freeze_duty_cycle, has_sustained_shock, periodic_wither
 
@@ -3339,6 +3368,12 @@ def infer_earned_config(
             not cannot_freeze_all or freeze_dc.primer_group_index > 1
         )
         boss_stays_frozen = can_freeze_boss and stays_frozen(eval_stats, freeze_dc)
+        frozen_recently_earned = bool(
+            boss_stays_frozen
+            and not freeze_dc.is_consume_payoff
+            and not getattr(eval_stats, "consumes_freeze", False)
+            and freeze_uptime(freeze_dc.primer_buildup_rate_pct_per_sec) >= 0.70
+        )
     else:
         # A skill tag or socketed utility is not evidence of sustained Pinnacle Shock.
         # Only a measured main hit can establish it before the group probe is ready.
@@ -3374,12 +3409,24 @@ def infer_earned_config(
             str(cfg.get("enemyIsBoss", "Pinnacle")).lower() == "none"
             or stays_frozen(eval_stats, SimpleNamespace(
                 can_freeze_pinnacle=True, is_consume_payoff=False, primer_buildup_rate_pct_per_sec=main_fb_rate)))
+        frozen_recently_earned = bool(
+            boss_stays_frozen
+            and not main_has_biting_frost
+            and not getattr(eval_stats, "consumes_freeze", False)
+            and (
+                str(cfg.get("enemyIsBoss", "Pinnacle")).lower() == "none"
+                or freeze_uptime(main_fb_rate) >= 0.70
+            )
+        )
 
     if can_freeze_boss:
         cfg["conditionEnemyChilled"] = True
     if boss_stays_frozen:
         cfg["conditionEnemyFrozen"] = True
-        cfg["conditionFrozenEnemyRecently"] = True
+        if frozen_recently_earned:
+            cfg["conditionFrozenEnemyRecently"] = True
+        else:
+            cfg.pop("conditionFrozenEnemyRecently", None)
     else:
         cfg.pop("conditionEnemyFrozen", None)
         cfg.pop("conditionFrozenEnemyRecently", None)
@@ -3456,20 +3503,33 @@ def infer_earned_config(
         )
         gen_frenzy = (not one_button and has_indep) or has_buckler_parry
     # Profane Ritual requires corpses (Sacrifice + Undead Minions is unverified and earns 0 official Power Charge credit).
+    from .charge_cycle import takes_found_power
     from .combat_mechanics import illusion_charges
+    w1_opt_low = str(
+        (getattr(eval_stats, "equipped_weapon1_type", "") if eval_stats is not None else "")
+        or (getattr(gear, "weapon_type", "") if gear is not None else "")
+    ).strip().lower()
+    has_qstaff_opt = (not w1_opt_low) or ("quarterstaff" in w1_opt_low)
+    allow_power_opt = _credit_allowed(
+        "comet_charged_payoffs", "", actor="PowerCharges", action=main_gem.name, source="optimizer",
+    )
     gen_power = (
-        illusion_charges(equipped_names)
-        or "siphoning strike" in equipped_names
+        (illusion_charges(equipped_names) and allow_power_opt)
+        or (
+            "siphoning strike" in equipped_names
+            and bool(cfg.get("conditionEnemyShocked"))
+            and has_qstaff_opt
+            and allow_power_opt
+        )
         or (
             "profane ritual" in equipped_names
             and "sacrifice" in equipped_names
             and _credit_allowed("corpse_skills_need_corpses", "", actor="Sacrifice", action="Profane Ritual", source="optimizer")
         )
     )
-    # Per-swing / per-volley charge-draining attacks (Falling Thunder, Flicker Strike, Bonestorm, Glacial Lance)
-    # consume all charges on EVERY attack (1.5-2.5/s = 6-12 charges/s) — low-rate procs like Lingering Illusion
-    # (~0.3/s on dodge roll) or Sniper's Mark (~0.4/s cooldown) cannot sustain max-charge PoB2 DPS on bosses!
-    consumes_power_every_use = mname in ("falling thunder", "flicker strike", "bonestorm", "oil barrage")
+    # Per-swing / per-use Power Charge consumers (including Lich Price of Power, Spell Totem, Charge Regulation,
+    # Flame Breath, Pinnacle of Power, Hollow Form, Potential, etc.) cannot claim permanent max-Power-Charge uptime!
+    consumes_power_every_use = takes_found_power(None, main_gem, supports or (), eval_stats, equipped_names)
     consumes_frenzy_every_use = mname != "eviscerate" and bool(
         re.search(r"\bconsumes? (?:a |all |your )?frenzy charges?\b", main_desc_low))
     if has_resonance:
@@ -4390,8 +4450,9 @@ def _build_spec_dict(
                 else:
                     spec_cfg.pop("conditionEnemyFrozen", None)
 
-    # Earned channelling & culmination config during live support screening (e.g. Burgeon II / Flameblast / Culmination II)
-    if "channelling" in set(main_gem.tags) and main_gem.name.lower() != "oil barrage" and (
+    # Earned channelling & culmination config during live support screening (exclude Oil Barrage and Flameblast,
+    # whose real channel duration depends on live speed and is witnessed by `burgeon_seconds` in verifier.py).
+    if "channelling" in set(main_gem.tags) and main_gem.name.lower() not in ("oil barrage", "flameblast") and (
         any("burgeon" in s.name.lower() for s in supports) or main_gem.max_stages > 1
     ):
         spec_cfg.setdefault("multiplierChannelling", 3)
@@ -5206,9 +5267,12 @@ def optimize_support_gems(
                 for ele_sup in ("Rakiata's Flow", "Elemental Armament II", "Elemental Focus", "Rageforged II"):
                     _seed_support(ele_sup)
                 if "cold" in main_tags or off_low == "elemental_hit":
+                    from poe2_engine.official_credit import allowed as _oc_ib_allowed
+
                     _seed_support("Embitter")
                     _seed_support("Verglas")
-                    _seed_support("Ice Bite II")
+                    if _oc_ib_allowed("ice_bite_linked_freeze_buff", "", actor="Ice Bite II", source="optimizer"):
+                        _seed_support("Ice Bite II")
             if is_xbow_skill:
                 for xb_sup in (
                     "Double Barrel III",
@@ -5443,7 +5507,7 @@ def optimize_support_gems(
     _base_witnesses = worker.witness_groups() if best_eval.ok else []
     if _needs_gw and best_eval.ok and not best_eval.group_witnesses and _base_witnesses:
         best_eval = replace(best_eval, group_witnesses=_base_witnesses)
-    upkeep_mana = utility_upkeep(_base_witnesses, one_button)
+    upkeep_mana = utility_upkeep(_base_witnesses, one_button, stats=best_eval.stats if best_eval.ok else None)
     _has_external_freeze_witness = (not one_button) and any(
         gw.index != 1
         and not gw.is_herald
@@ -7204,7 +7268,7 @@ def optimize_partner_supports(
         "Cold Exposure", "Fire Exposure", "Lightning Exposure", "Breachlord's Rift", "Corrosion",
         "Strip Armour", "Eroding Sands", "Uruk's Smelting", "Concentrated Area", "Elemental Armament II",
         "Lightning Attunement", "Cold Attunement", "Fire Attunement", "Deliberation", "Multishot II",
-        "Overabundance II", "Freeze", "Deep Freeze", "Ice Bite II", "Rapid Attacks II", "Rapid Casting II",
+        "Overabundance II", "Freeze", "Deep Freeze", "Rapid Attacks II", "Rapid Casting II",
         "Nimble Reload", "Double Barrel III", "Double Barrel II", "Magnified Area II", "Prolonged Duration II",
         "Charge Profusion II", "Charge Profusion I", "Perpetual Charge", "Heightened Charges",
         "Ancestral Call II", "Ancestral Call I", "Ancestral Advantage",

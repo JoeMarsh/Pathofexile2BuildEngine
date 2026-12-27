@@ -413,7 +413,7 @@ def run_engine_mechanical_audit(
             "Earned Combat Conditions (Ailments, Charges, Combo, Stages — Zero Padding)",
             "PASS" if (
                 not cfg_ma.get("useFrenzyCharges")
-                and cfg_ma.get("usePowerCharges") and cfg_ma.get("multiplierCombo")
+                and not cfg_ma.get("usePowerCharges") and cfg_ma.get("multiplierCombo")
             ) else "PARTIAL",
             f"Martial Artist earned keys: {', '.join(sorted(k for k in cfg_ma if k not in HONEST_BOSS_CONFIG))} | "
             f"Sniper's Mark ({has_snipers_mark}) crit {ev_ma.stats.crit_chance:.0f}% @ {ev_ma.stats.speed:.2f}/s",

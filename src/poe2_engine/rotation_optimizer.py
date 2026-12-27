@@ -181,22 +181,54 @@ def warcry_period(gw: GroupWitness) -> float:
     return gw.cooldown + gw.warcry_cast_time if gw.cooldown > 0 and gw.gem_name.strip().lower().endswith(" cry") else 0.0
 
 
-def utility_upkeep(groups: list[GroupWitness] | None, one_button: bool = False) -> float:
-    """Mana per second for curses, Marks, Offerings, warcries, and active Exposure utilities."""
+_MANA_TEMPEST_NAMES: frozenset[str] = frozenset({
+    "mana tempest",
+    "mana battery",
+    "his dark horizon",
+})
+
+
+def _mana_tempest_cycle_seconds(g: GroupWitness) -> float:
+    """1.0s stay inside the storm + linger (>=2.0s) + cooldown (>=1.0s)."""
+    linger = max(2.0, float(getattr(g, "duration", 0.0) or 2.0))
+    cd = max(1.0, float(getattr(g, "cooldown", 0.0) or 1.0))
+    return 1.0 + linger + cd
+
+
+def utility_upkeep(groups: list[GroupWitness] | None, one_button: bool = False, *, stats: Any = None) -> float:
+    """Mana per second for curses, Marks, Offerings, warcries, active Exposure utilities, and allowed Mana Tempest."""
     from .official_credit import allowed
 
     total = 0.0
     wall = any(g.index == 1 and g.gem_name.strip().lower() == "shield wall" for g in groups or ())
+    main_g = next((g for g in (groups or ()) if g.index == 1), None)
     for g in () if one_button else groups or ():
         lbl_low = g.label.lower()
+        g_low = g.gem_name.strip().lower()
         if warcry_period(g) and g.index != 1 and not wall and not lbl_low.startswith(
                 ("combo (", "clear", "set-2 clear", "travel (")):  # a wall and a combo pay their own cries
             total += g.mana_cost / warcry_period(g)
             continue
-        if (g.index == 1 or g.is_reservation or g.is_meta or g.is_herald or g.trigger_rate or g.mana_cost <= 0
+        if (g.index == 1 or g.is_reservation or g.is_meta or g.is_herald or g.trigger_rate
                 or lbl_low.startswith(("clear", "set-2 clear", "travel ("))):
             continue
-        if g.is_curse or g.is_mark or "offering" in g.gem_name.lower():
+        if g_low in _MANA_TEMPEST_NAMES:
+            if allowed("mana_tempest_step_out", "", actor=g.gem_name, action="mana_tempest_drain", source="rotation_optimizer"):
+                cycle_s = _mana_tempest_cycle_seconds(g)
+                max_mana = float(getattr(stats, "mana", 0.0) or 0.0) if stats is not None else 0.0
+                base_drain = 0.01 * max_mana  # ManaPercentPerMinute = 60 -> 1% max Mana/s while inside
+                if stats is not None and hasattr(stats, "effective_mana_drain_per_sec"):
+                    main_mps = max(0.0, float(stats.effective_mana_drain_per_sec()) - float(getattr(stats, "minion_mana_paid_per_second", 0.0) or 0.0))
+                elif main_g is not None:
+                    main_mps = max(0.0, float(main_g.mana_cost or 0.0) * max(0.25, float(main_g.speed or 1.0)))
+                else:
+                    main_mps = 0.0
+                # +30% of every spell's Mana cost/s added to drain during the 1.0s stay (plus any flat cost)
+                total += (base_drain + 0.30 * main_mps + max(0.0, float(g.mana_cost or 0.0))) / cycle_s
+            continue
+        if g.mana_cost <= 0:
+            continue
+        if g.is_curse or g.is_mark or "offering" in g_low:
             total += g.mana_cost / (max(g.duration, g.cooldown) or 8.0)
             continue
         # Charge Mana/s for Exposure utility casts (including unlabeled XML groups linking an Exposure support)
@@ -205,7 +237,7 @@ def utility_upkeep(groups: list[GroupWitness] | None, one_button: bool = False) 
             str(gm).strip().lower() in ("fire exposure", "lightning exposure", "cold exposure")
             for gm in (g.gems or ())
         )
-        if ((lbl_low.startswith("exposure (") or has_exp_sup) and g.gem_name.strip().lower() != "frost bomb"
+        if ((lbl_low.startswith("exposure (") or has_exp_sup) and g_low != "frost bomb"
                 and allowed("exposure_support_ailment", "own_ailment_uptime", actor=g.gem_name,
                             action="exposure_upkeep", source="rotation_optimizer")):
             period = max(8.0, float(g.duration or 0.0), float(g.cooldown or 0.0))
@@ -922,7 +954,7 @@ def _paid_boss_cycle(
     oil=None,
 ) -> PaidBossRotationMetrics:
     """Compute PoB2-witnessed paid Pinnacle boss DPS and duty-cycle multiplier with zero named skill rules."""
-    stats = replace(stats, upkeep_mana=utility_upkeep(group_witnesses, one_button))
+    stats = replace(stats, upkeep_mana=utility_upkeep(group_witnesses, one_button, stats=stats))
     capacity = charge_totem_capacity(main_gem, stats)
     if capacity is not None and (not capacity or capacity < stats.totem_reservation["count"]):
         return PaidBossRotationMetrics(duty_cycle_mult=0.)
@@ -1047,6 +1079,7 @@ def _paid_boss_cycle(
     # - Warcries: their measured cast time once per cooldown.
     warcry_time = 0.0
     offering_time = 0.0
+    mana_tempest_time = 0.0
     n_manual_curses = 0
     n_manual_marks = 0
     n_meta_wrappers = 0
@@ -1073,6 +1106,17 @@ def _paid_boss_cycle(
         # Triggers are automatic. Paid setup and projectile-copy actions
         # already contribute their own cast time to the rotation.
         if lbl_low.startswith(("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (", "trigger activator", "trigger (")):
+            continue
+        if gw_low in _MANA_TEMPEST_NAMES:
+            from .official_credit import allowed as _oc_mt_allowed
+
+            if _oc_mt_allowed("mana_tempest_step_out", "", actor=gw.gem_name, action="mana_tempest_cast", source="rotation_optimizer"):
+                # Mana Tempest is NOT instant (CastTime=0.60s): bill real cast_t / cycle_s instead of flat 4.8%.
+                cast_t = (1.0 / max(0.25, gw.speed)) if gw.speed > 0 else 0.60
+                cycle_s = _mana_tempest_cycle_seconds(gw)
+                mt_share = min(0.25, cast_t / cycle_s)
+                mana_tempest_time += mt_share
+                util_overhead_by_idx[gw.index] = mt_share
             continue
         if is_offering:
             # Pain Offering has 0.6s cast time per 6.0s duration (10%): SkillType.Minion must NOT skip cast time!
@@ -1115,6 +1159,7 @@ def _paid_boss_cycle(
         + len(other_manual_utils) * 0.048
         + warcry_time
         + offering_time
+        + mana_tempest_time
     )
     util_overhead = min(0.28, raw_util_overhead)
     storm_keeps_falling = False
@@ -1702,16 +1747,21 @@ def _paid_boss_cycle(
                 hit_rate, casts = 2.2, 2.2 / 6  # a ball hits a boss about six times on its way
             elif gwl == "orb of storms":
                 hit_rate, casts = 0.25, 1 / max(4.0, gw.duration or 12.0)  # orb_of_storms_cast_trigger: a bolt every four seconds
-            elif gwl in ("thunderstorm", "eye of winter", "solar orb"):
+            elif gwl == "eye of winter":
                 hit_rate = 1.6
+                casts = min(gw_spd_a, 1.0 / max(2.0, 1.0 / gw_spd_a))
+            elif gwl in ("thunderstorm", "solar orb"):
+                hit_rate = 1.6
+                casts = 1.0 / max(2.0, float(gw.duration or 4.0))
             else:
                 hit_rate = gw_spd_a
+                casts = gw_spd_a
             if lbl_l.startswith("combo ("):
                 partner_time += casts / max(gw_spd_a, gw.action_rate)
                 partner_mana += casts * gw.mana_cost
             r_sh = hit_rate * (max(0.0, float(gw.shock_chance or 0.0)) / 100.0)
             r_ig = 0.75 if gwl == "flame wall" else (hit_rate * (max(0.0, float(gw.ignite_chance or 0.0)) / 100.0))
-            r_fr = (gw_spd_a * max(0.0, float(gw.freeze_buildup_avg or 0.0))) / 100.0
+            r_fr = (hit_rate * max(0.0, float(gw.freeze_buildup_avg or 0.0))) / 100.0
             r_g = r_sh + r_ig + r_fr
             r_ail_by_type = [a + b for a, b in zip(r_ail_by_type, (r_sh, r_ig, r_fr))]
             if r_g > best_ail_rate:

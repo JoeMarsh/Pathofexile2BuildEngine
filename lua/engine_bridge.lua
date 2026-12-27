@@ -638,6 +638,66 @@ end
 local allowDemonMagusSpells = false
 local allowSpectreSpiritDiscount = false
 local spectreSpiritCosts = {}
+local allowManaTempest = false
+local manaTempestOrigBaseMods = {}
+local allowIceBiteBuff = false
+local iceBiteOrigStatMap = {}
+
+local function applyManaTempestRule(on)
+	if not (data and data.skills and modLib and modLib.createMod) then return end
+	for _, sid in ipairs({ "ManaTempestPlayer", "EternalManaTempestPlayer", "DarkTempestPlayer" }) do
+		local sk = data.skills[sid]
+		local ss = sk and sk.statSets and sk.statSets[1]
+		if ss then
+			ss.statMap = ss.statMap or {}
+			if manaTempestOrigBaseMods[sid] == nil then
+				local copy = {}
+				for i, m in ipairs(ss.baseMods or {}) do copy[i] = m end
+				manaTempestOrigBaseMods[sid] = copy
+			end
+			if on then
+				ss.statMap["non_skill_base_all_damage_%_to_gain_as_lightning_with_spells_from_buff"] = {
+					modLib.createMod("DamageGainAsLightning", "BASE", nil, "", ModFlag.Spell, 0,
+						{ type = "GlobalEffect", effectType = "Buff" }, { type = "StatThreshold", stat = "ManaCost", threshold = 1 }),
+					div = 4 / 3,
+				}
+				local restored = {}
+				for i, m in ipairs(manaTempestOrigBaseMods[sid]) do restored[i] = m end
+				ss.baseMods = restored
+			else
+				ss.statMap["non_skill_base_all_damage_%_to_gain_as_lightning_with_spells_from_buff"] = {}
+				local filtered = {}
+				for _, m in ipairs(manaTempestOrigBaseMods[sid]) do
+					if type(m) ~= "table" or m.name ~= "Empowered" then
+						table.insert(filtered, m)
+					end
+				end
+				ss.baseMods = filtered
+			end
+		end
+	end
+end
+
+local function applyIceBiteRule(on)
+	if not (data and data.skills) then return end
+	for _, sid in ipairs({ "SupportIceBitePlayer", "SupportIceBitePlayerTwo" }) do
+		local sk = data.skills[sid]
+		local ss = sk and sk.statSets and sk.statSets[1]
+		if ss and ss.statMap then
+			local key = "support_ice_bite_buff_grant_%_added_cold_attack_damage"
+			if iceBiteOrigStatMap[sid] == nil and ss.statMap[key] ~= nil then
+				iceBiteOrigStatMap[sid] = ss.statMap[key]
+			end
+			if on then
+				if iceBiteOrigStatMap[sid] ~= nil then
+					ss.statMap[key] = iceBiteOrigStatMap[sid]
+				end
+			else
+				ss.statMap[key] = {}
+			end
+		end
+	end
+end
 
 function ENGINE_CURSE_BY_HAND(share)
 	curseShare = tonumber(share) or 1
@@ -646,6 +706,20 @@ end
 
 function ENGINE_DEMON_MAGUS_SPELLS(on)
 	allowDemonMagusSpells = (on == true or on == "true" or on == "1")
+	wipeGlobalCache()
+	return '{"ok":true}'
+end
+
+function ENGINE_MANA_TEMPEST(on)
+	allowManaTempest = (on == true or on == "true" or on == "1")
+	pcall(applyManaTempestRule, allowManaTempest)
+	wipeGlobalCache()
+	return '{"ok":true}'
+end
+
+function ENGINE_ICE_BITE(on)
+	allowIceBiteBuff = (on == true or on == "true" or on == "1")
+	pcall(applyIceBiteRule, allowIceBiteBuff)
 	wipeGlobalCache()
 	return '{"ok":true}'
 end
@@ -1925,15 +1999,11 @@ function ENGINE_INIT()
 			activeSkill.skillData.hitTimeMultiplier = math.max(2, activeSkill.skillData.hitTimeMultiplier or 0)
 		end
 	end)
-	-- The storm empowers Spells while you stand in it and for 2 seconds after. Its drain grows with every Spell, so nobody
-	-- can stay. One second inside, the 2 seconds and the cooldown of a second, which starts late, leave three quarters.
-	pcall(function()
-		data.skills["ManaTempestPlayer"].statSets[1].statMap["non_skill_base_all_damage_%_to_gain_as_lightning_with_spells_from_buff"] = {
-			modLib.createMod("DamageGainAsLightning", "BASE", nil, "", ModFlag.Spell, 0,
-				{ type = "GlobalEffect", effectType = "Buff" }, { type = "StatThreshold", stat = "ManaCost", threshold = 1 }),
-			div = 4 / 3,
-		}
-	end)
+	-- Gate Mana Tempest (ManaTempestPlayer, EternalManaTempestPlayer, DarkTempestPlayer) behind
+	-- `mana_tempest_step_out` (0% official credit while unverified; 75% `div=4/3` when allowed) and
+	-- gate Ice Bite I/II global extra cold behind `ice_bite_linked_freeze_buff`.
+	pcall(applyManaTempestRule, allowManaTempest)
+	pcall(applyIceBiteRule, allowIceBiteBuff)
 	pcall(function()
 		data.skillStatMap["active_skill_aftershock_damage_+%_final"] = {
 			modLib.createMod("AftershockDamage", "MORE", nil, "", 0, 0),
@@ -4387,6 +4457,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			freezeBuildupAvg = safeNum(out.FreezeBuildupAvg),
 			electrocuteBuildupAvg = safeNum(out.ElectrocuteBuildupAvg),
 			pinBuildupAvg = safeNum(out.PinBuildupAvg),
+			heavyStunBuildupAvg = safeNum(out.HeavyStunBuildupAvg),
 			damageTakenOnBlock = safeNum(out.DamageTakenOnBlock),
 			armourAppliesToElePct = armourAppliesToElePct,
 			eternalYouth = eternalYouth or esRechargeAppliesToLife,
@@ -4444,6 +4515,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			cannotShock = hasSkillOrGlobalFlag("CannotShock"),
 			cannotChill = hasSkillOrGlobalFlag("CannotChill"),
 			cannotIgnite = hasSkillOrGlobalFlag("CannotIgnite"),
+			cannotStun = hasSkillOrGlobalFlag("CannotStun") or hasSkillOrGlobalFlag("CannotHeavyStun"),
+			cannotElectrocute = hasSkillOrGlobalFlag("CannotElectrocute"),
 			dealNoPhysical = hasSkillOrGlobalFlag("DealNoPhysical"),
 			dealNoElemental = hasSkillOrGlobalFlag("DealNoElemental"),
 			dealNoChaos = hasSkillOrGlobalFlag("DealNoChaos"),
@@ -5322,7 +5395,7 @@ local function collectGroupWitnesses(targetIndices)
 					end
 				end
 			end
-			local ownDps, avgDmg, fbAvg, fbUse, ebAvg, ebUse, pbAvg, pbUse = 0, 0, 0, 0, 0, 0, 0, 0
+			local ownDps, avgDmg, fbAvg, fbUse, ebAvg, ebUse, pbAvg, pbUse, hsAvg = 0, 0, 0, 0, 0, 0, 0, 0, 0
 			local shockCh, igniteCh, bleedCh, poisonCh, critCh = 0, 0, 0, 0, 0
 			local spd, fireRate, reloadT, boltCnt, mCost, lCost, projCnt, mCostPerSec, lCostPerSec = 0, 0, 0, 0, 0, 0, 1, 0, 0
 			if gOut then
@@ -5344,6 +5417,7 @@ local function collectGroupWitnesses(targetIndices)
 				ebUse = ebAvg * overlap
 				pbAvg = safeNum(gOut.PinBuildupAvg)
 				pbUse = pbAvg * overlap
+				hsAvg = safeNum(gOut.HeavyStunBuildupAvg)
 				shockCh = safeNum(gOut.ShockChance)
 				igniteCh = (gOut.IgniteChancePerHit ~= nil) and safeNum(gOut.IgniteChancePerHit) or safeNum(gOut.IgniteChance)
 				bleedCh = safeNum(gOut.BleedChance)
@@ -5557,6 +5631,7 @@ local function collectGroupWitnesses(targetIndices)
 				electrocuteBuildupPerUse = ebUse,
 				pinBuildupAvg = pbAvg,
 				pinBuildupPerUse = pbUse,
+				heavyStunBuildupAvg = hsAvg,
 				shockChance = shockCh,
 				chillChance = gOut and chillChance(gOut, grp, ge) or 0,
 				igniteChance = igniteCh,

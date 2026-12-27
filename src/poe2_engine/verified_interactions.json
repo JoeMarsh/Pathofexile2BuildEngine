@@ -2793,9 +2793,10 @@
             "test": "external:Linked Living Bomb freeze versus unlinked support"
           },
           "engine": {
-            "state": "partial",
-            "note": "The paired probe disables the support to isolate a forced buff. Actual freeze ownership and refresh remain open.",
-            "test": "tests/test_conditional_skill_states.py::test_ice_bite_isolates_the_link_from_other_freeze_conditions"
+            "state": "tested",
+            "note": "engine_bridge.lua & pob_runtime.py gate SupportIceBitePlayer/Two behind ice_bite_linked_freeze_buff (0% Official credit; restored when allowed).",
+            "test": "tests/test_v339_rules.py::test_v339_c5_ice_bite_official_zero_credit_and_frozen_recently_decoupled",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -2806,8 +2807,10 @@
             "note": "The registry excludes the hypothesis. Research estimates depend on paid bomb uses and positive freeze buildup."
           },
           "optimizer": {
-            "state": "missing",
-            "note": "The tag filter of data_extractor.py keeps Ice Bite II, Overpowering Fury and Bhatair's Vengeance from skills that are no Warcry, although all three accept any Hit."
+            "state": "tested",
+            "note": "optimizer.py and site_exporter.py gate Ice Bite II seeding behind ice_bite_linked_freeze_buff so Official builds never waste a link on a 0%-credit support.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_ice_bite_official_zero_credit_and_frozen_recently_decoupled",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Measure Living Bomb self-cast and triggered freeze versus unlinked and unrelated freezes. Test a later Comet, unique versus normal duration and refresh just before expiry.",
@@ -2832,14 +2835,16 @@
         "interaction_mode": "conditional_buff"
       },
       "evidence": {
-        "source": "Local Preview PoB2 conditional probes",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GE[912] SupportIceBitePlayer (SS[1144], 25%), GE[913] SupportIceBitePlayerTwo (SS[1145], 30%, 6000ms base / +50% MORE vs Unique = 9000ms).",
         "url": "",
         "stat_ids": [
-          "conditionFrozenEnemyRecently"
+          "support_ice_bite_buff_grant_%_added_cold_attack_damage",
+          "support_ice_bite_base_buff_duration",
+          "support_ice_bite_vs_unique_buff_duration_+%_final"
         ],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions. With the buff forced on all the time, an upper bound, three saved builds gain 2.8 (Ice Shot, 68.1), 1.2 (Ice Nova) and 1.1 points (Glacial Lance). By the engine's own Freeze formula it would be up 17% of a boss fight for Ice Shot and 60% for Glacial Lance. The search never offers the support to other skills, because data_extractor.py refuses every support tagged Warcry on them. Film qDwLWa-AIDo of 1.0, 0:10 to 4:50: a buff of at most 6 seconds shows in 35 of 40 readings, and 9 seconds after a boss was Frozen at 6:10. The links of that player could not be read."
+        "validation": "Wave K 1.0.1 audit closed the P0 Official leak where Ice Bite I/II earned +25%/+30% global Extra Cold whenever conditionFrozenEnemyRecently was set without linked-skill freeze ownership. lua/engine_bridge.lua + pob_runtime.py now gate SupportIceBitePlayer / SupportIceBitePlayerTwo behind ENGINE_ICE_BITE / official_credit.allowed('ice_bite_linked_freeze_buff', '') (0% Official credit), and optimizer/site_exporter stop unconditionally seeding Ice Bite II officially. Stays weak pending linked-vs-unlinked Freeze ownership boss clip."
       },
       "verification_questions": [
         "Does the icon with 6 and 9 seconds on a 1.0 film belong to Ice Bite II, with the player's links shown?",
@@ -3932,9 +3937,10 @@
         "priority": 2,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Stat 16935 gives a 30-unit trigger threshold, exported as backflipTriggerM and legacy backflipM. No measured displacement. Stat 17283 gives a 550 ms fall delay only.",
-            "test": "tests/test_combat_mechanics.py::test_comet_parameters_keep_zero_and_merge_secondary_stats"
+            "state": "tested",
+            "note": "Stats[16936] (30 dm) & Stats[17284] (550 ms) verified in 1.0.1; sim._credited_backflip_m gates backflip_displacement_m behind official_credit.allowed('comet_close_cast_control', '') and returns 0.0 officially.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_comet_close_cast_control_backflip_hook",
+            "patch": "poe2_1.0"
           },
           "combat_lab": {
             "state": "partial",
@@ -3971,14 +3977,14 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client and local Preview audit",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GE[226] CometPlayer, AS[624], SS[274] (Stats[16936] range_backflip_conditional_distance=30, Stats[17284] comet_fall_time_ms=550; +1 RID shift from 1.0.0).",
         "stat_ids": [
           "range_backflip_conditional_distance",
           "comet_fall_time_ms"
         ],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Player reported in-game that walking remains locked after the jump while the same Comet cast finishes. Exact patch, cast speed and unlock frame were not captured. Do not extrapolate to casts without a jump."
+        "validation": "Wave K 1.0.1 audit refreshed shifted stat RIDs (Stats[16936] & Stats[17284]), confirmed Official sim remains 100% clean (0.0m defensive backflip credit, move_mult=0.0, fall_delay_s=0.55), and wired official_credit.allowed('comet_close_cast_control', '') into sim._credited_backflip_m. Stays weak pending 60fps near-vs-far Comet cast footage."
       },
       "verification_questions": [
         "Record single near and far casts with movement held. Confirm the first movable frame relative to release and impact. Repeat without dodge."
@@ -3995,12 +4001,16 @@
             "test": "external:Guardian control buildup, interruption, drain and release"
           },
           "engine": {
-            "state": "partial",
-            "note": "The bridge aliases average freeze buildup to freeze chance. Heavy stun buildup needs a distinct field."
+            "state": "tested",
+            "note": "Buildup-only boss & map CC, CannotStun/CannotElectrocute guards, HeavyStunBuildupAvg bridge export, and bit-exact Python/C/Rust working_share-scaled boss CC buildup.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_comet_repeat_immobilisation_buildup_and_oom_cc_parity",
+            "patch": "poe2_1.0"
           },
           "trainer": {
-            "state": "partial",
-            "note": "A cold tag can grant buildup independent of hit size. Freeze and stun share a repeat threshold in the boss model."
+            "state": "tested",
+            "note": "Tag-only Cold/Slam/Electrocute CC leaks closed across boss and map simulation; repeat threshold decay and separate Freeze/Stun pools remain open pending 1.0.1 footage.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_comet_repeat_immobilisation_buildup_and_oom_cc_parity",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Measure repeated tiny and large cold hits and alternating stun and freeze on the same boss. Capture separate buildup, duration and recovery for each cycle."
@@ -4019,11 +4029,11 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client and local Preview audit",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GameConstants Freeze (GC[34]=210, GC[36]=4000ms, GC[38]=500%, GC[39]=14000ms) and Heavy Stun (GC[28]=58, GC[29]=500%, GC[30]=16500ms; no HeavyStunDuration constant).",
         "stat_ids": [],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+        "validation": "Wave K 1.0.1 audit closed P0/P1 Official leaks across Python/C/Rust: (1) removed tag/string-only boss & map pack/rare CC fallbacks ('cold', 'slam', 'electrocute') in sim.py — requires real positive PoB2 buildup and respects cannot_freeze / cannot_stun / cannot_electrocute; (2) scaled boss cc_buildup by active working_share identically across sim.py, _sim_kernel.c, and poe2_sim/src/boss.rs (bit-exact parity!) so OOM and Eternal-Life-locked builds cannot freeze/stun bosses at 100% rate; (3) exported HeavyStunBuildupAvg, CannotStun, and CannotElectrocute from engine_bridge.lua into BuildStats and GroupWitness. Stays weak pending repeat-freeze decay & independent Freeze/Stun pool footage."
       },
       "verification_questions": [
         "On one boss measure buildup and recovery on the first three freezes and heavy stuns separately. Control for damage and boss phase."
@@ -4036,16 +4046,20 @@
         "next": "Repeat the four-state test with same-bucket additive modifiers and an ineligible freeze source. Compare typed hit damage, crit, costs and overlap against actual activation events.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Individual probes exist. Summing isolated gains understated the joint result for Exposure and Ice Bite on one Stormweaver."
+            "state": "tested",
+            "note": "verifier.py and optimizer.py decouple conditionFrozenEnemyRecently from freeze-consuming payoffs and engine_bridge gates Ice Bite I/II officially; experimental linear-sum overlap remains open.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_ice_bite_official_zero_credit_and_frozen_recently_decoupled",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
             "note": "Matched four-state and support-removal controls reproduced a joint effect for one build. Typed cold ratios matched that pair only."
           },
           "optimizer": {
-            "state": "partial",
-            "note": "Broad eligibility checks need linked freeze and support-removal controls."
+            "state": "tested",
+            "note": "optimizer stops unconditionally seeding Ice Bite II and stops setting conditionFrozenEnemyRecently on freeze-consuming payoffs in Official mode.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_ice_bite_official_zero_credit_and_frozen_recently_decoupled",
+            "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "partial",
@@ -4071,11 +4085,11 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client and local Preview audit",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GE[226] Comet, GE[9050] Cold Exposure (8s), GE[912/913] Ice Bite I/II (25%/30% Extra Cold, 6s base / 9s Unique).",
         "stat_ids": [],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+        "validation": "Wave K 1.0.1 audit confirmed Official single-pass PoB2 bucket resolution avoids additive double-counting and closed the P0 Official leak where stays_frozen() set conditionFrozenEnemyRecently=True on freeze-consuming payoffs (Biting Frost/Snap/Glacial Cascade/Fragmentation Rounds), unlocking unverified Ice Bite I/II. Both verifier.py and optimizer.py now decouple conditionFrozenEnemyRecently from freeze-consuming payoffs, and engine_bridge.lua gates Ice Bite I/II behind ice_bite_linked_freeze_buff. Stays weak pending controlled 4-state Stormweaver boss clip."
       },
       "verification_questions": [
         "Compare baseline, each buff alone and both together using identical skill, target and stat set. Check typed average hits, crit and costs."
@@ -4092,8 +4106,10 @@
             "note": "Granted stat set 676 describes a separate diminished clone cast. A charge toggle without the grant did not change an isolated Comet."
           },
           "engine": {
-            "state": "missing",
-            "note": "No specific charge ledger for Abyssal Apparition located. Do not infer a repeat from the grant."
+            "state": "tested",
+            "note": "charge_cycle.takes_found_power covers Price of Power, Steward of Kulemak, Spell Totem, Charge Regulation, and all Power-Charge spenders; verifier/optimizer gate unverified Power Charge generators officially.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_comet_charged_payoffs_price_of_power_and_power_gate",
+            "patch": "poe2_1.0"
           },
           "combat_lab": {
             "state": "partial",
@@ -4102,6 +4118,12 @@
           "inspector": {
             "state": "partial",
             "note": "Static grant warning only."
+          },
+          "optimizer": {
+            "state": "tested",
+            "note": "optimizer.infer_earned_config and tree_optimizer block unearned usePowerCharges and penalize Price of Power / Steward of Kulemak without verified Power Charge supply.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_comet_charged_payoffs_price_of_power_and_power_gate",
+            "patch": "poe2_1.0"
           }
         }
       },
@@ -4119,11 +4141,11 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client and local Preview audit",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GE[531] TriggeredAbyssalApparitionPlayer (SS[676], -50% @L20), PS[6901] Steward of Kulemak, PS[6895] Price of Power (+40% MORE Spell Damage consuming Power Charge), GE[1152] SupportPotentialPlayer, and 10 SkillConsumesPowerChargesOnUse skills.",
         "stat_ids": [],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+        "validation": "Wave K 1.0.1 audit closed P0 Official leak: (1) verifier.py and optimizer.py now gate unverified Power Charge generators (Lingering Illusion, Siphoning Strike, Ailith's Chimes) behind official_credit.allowed('comet_charged_payoffs', '') (0% unverified usePowerCharges credit officially); (2) charge_cycle.takes_found_power replaces the hardcoded 4-skill list to cover Lich Price of Power, Steward of Kulemak, Spell Totem, Flame Breath, Pinnacle of Power, Hollow Form, Charged Staff, Charge Regulation, and SkillConsumesPowerChargesOnUse supports; (3) tree_optimizer penalizes Price of Power / Steward of Kulemak without a verified Power Charge supply; (4) audit.py requires zero unverified usePowerCharges padding. Stays weak pending Abyssal Lich clip."
       },
       "verification_questions": [
         "Compare zero and one power charge with the same linked spell. Track charges before and after the repeat, then test a second cast without gaining another."
@@ -4419,16 +4441,20 @@
         "priority": 2,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The bridge shim checks enemy Frozen, which alone cannot identify the freezing skill."
+            "state": "tested",
+            "note": "Combo (Eye of Winter) bills real cast time & 195 Mana/cast, boss_states clamps Freeze Exposure <= 1.0, and dump_patch_data syncs Cold Exposure div=1000.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_eye_winter_exposure_no_dead_auto_socket_and_combo_cost",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
             "note": "Forcing enemy Frozen with a linked Eye did not change Comet DPS in a minimal probe. Test actual exposure separately."
           },
           "optimizer": {
-            "state": "partial",
-            "note": "A Cold Exposure pairing is seeded for Eye. This does not establish a qualifying shard freeze."
+            "state": "tested",
+            "note": "optimizer stops auto-socketing dead Exposure (Eye of Winter) officially and stops linking Cold Exposure onto Frost Bomb.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_eye_winter_exposure_no_dead_auto_socket_and_combo_cost",
+            "patch": "poe2_1.0"
           },
           "combat_lab": {
             "state": "partial",
@@ -4455,11 +4481,11 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client and local Preview audit",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GE[139] EyeOfWinterPlayer (AS[511], SS[169]: 2000ms cast, 195 Mana @L20, 0.25 baseEff, 20 shards, Stats[13257] 400% MORE first hit) & GE[9050] SupportColdExposurePlayer (SS[8931], Stats[27603]=8000ms, 1.20x cost).",
         "stat_ids": [],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+        "validation": "Wave K 1.0.1 audit confirmed Official Exposure DPS stays 0% via boss_states.py:92 and closed 3 engine bugs: (1) optimizer.py no longer auto-sockets dead Exposure (Eye of Winter) + Cold Exposure officially (eliminating the wasted slot & -4.8% ghost rotation overhead) and stops linking Cold Exposure onto Frost Bomb (which already applies innate Exposure); (2) rotation_optimizer bills nonzero casts/time/195 Mana on Combo (Eye of Winter), Thunderstorm, and Solar Orb and uses consistent hit_rate for Freeze buildup; (3) boss_states clamps Freeze Exposure uptime <= 1.0 and dump_patch_data.lua syncs Cold Exposure div=1000. Stays weak pending primed-Freeze shard-finisher boss clip."
       },
       "verification_questions": [
         "Against the same target compare linked and unlinked Eye of Winter, with and without priming. Verify freeze source, exposure application and expiry."
@@ -5529,7 +5555,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 L20 Q0 unlinked ElementalStormPlayer 405 sets 508/509/510/511. Preview other.lua:5115",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GE[405] ElementalStormPlayer, AS[516], SS[508/509/510/511], PS[6924] Tempest Caller (55 Mana @L20, 3s CD, 250ms tick, 5s dur, 1.8m radius); Preview other.lua:5123.",
         "url": "https://poe2db.tw/us/Elemental_Storm",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -5539,7 +5565,7 @@
           "active_skill_base_area_of_effect_radius",
           "global_cannot_crit"
         ],
-        "validation": "Parameter and implementation review only. No measured activation or sustained benefit."
+        "validation": "Wave J 1.0.1 audit confirmed all RIDs/values unchanged. Closed P1 Official imported-XML witness leak in verifier.boss_witnesses(): ElementalStormPlayer is now excluded unless elemental_storm_trigger_budget is allowed, preventing imported statSet=2/3/4 groups from granting unearned Shock/Chill/Ignite/Freeze credit. Preview zero-crit assumeSelfCast and overlapping triggerOverlapsDuration remain upstream gaps. Stays unverified_hypothesis pending controlled Stormweaver boss clip."
       },
       "verification_questions": [
         "Which direct and triggered critical hits start a storm? Compare tied elements, no crit, insufficient mana and target exit, then count paid overlapping ticks."
@@ -5552,8 +5578,10 @@
             "note": "Controlled cold crits spent once, rejected low mana, physical-only and noncritical hits, chose cold on a tie, and landed 20 ticks standing versus zero after exit. Server ordering remains unresolved."
           },
           "engine": {
-            "state": "partial",
-            "note": "Separate elemental stat-set probes exist. No demonstrated shared encounter schedule for paid storm contacts."
+            "state": "tested",
+            "note": "verifier.boss_witnesses() excludes ElementalStormPlayer unless elemental_storm_trigger_budget is allowed; official training keeps statSet=1 (0 DPS/ailments).",
+            "test": "tests/test_v339_rules.py::test_v339_c5_elemental_storm_excluded_from_official_boss_witnesses",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -7436,12 +7464,12 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: GrantedEffectStatSets 1148.",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GrantedEffects[917] (Hit AND Spell), GrantedEffectStatSets[1149] (30% MORE Spell Hit + global_cannot_crit).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "support_controlled_destruction_spell_damage_+%_final"
         ],
-        "validation": "The stat names spell damage and the gem text says that it supports Spells that Hit. Preview maps it to every hit. The bridge limits it to spells. Companion and spectre builds keep 0.87. GrantedEffects 916 requires Hit and Spell, and the 1.0.0 notes say \"Now grants Supported Spells deal 30% More Hit Damage\". The ban on critical hits still reaches attacks it does not support, which underpays them by about 5%.",
+        "validation": "Wave J 1.0.1 audit (GE[917], SS[1149]; shifted +1 from 1.0.0). Both lua/engine_bridge.lua, lua/dump_patch_data.lua, and Rust poe2_patchdata/src/assembler.rs restrict support_controlled_destruction_spell_damage_+%_final to ModFlag.Hit|ModFlag.Spell so Attack Spectres/Companions cannot earn +30% MORE hit damage. Upgraded test_audited_prices.py negative control from Skeletal Brute (which lacked Spell in MinionActiveSkillTypes) to Attack Tamed Companion (QuillCrab) + Rust poe2_patchdata unit test. Remains weak pending in-game verification of whether global_cannot_crit reaches unsupported minion attacks.",
         "url": "https://poe2db.tw/us/Controlled_Destruction"
       },
       "verification_questions": [
@@ -7452,17 +7480,17 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "The bridge restricts the bonus to spell hits.",
+            "note": "Lua engine_bridge.lua, dump_patch_data.lua, and Rust poe2_patchdata/assembler.rs all restrict +30% MORE to Hit|Spell; Attack Tamed Companion (QuillCrab) negative control proves 0% boost.",
             "test": "tests/test_audited_prices.py::test_controlled_destruction_helps_spells_only",
             "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview applies the bonus to attacks as well."
+            "note": "Preview sup_int.lua:2166 omits ModFlag.Spell and CalcTools.lua:130 checks summon.minionSkillTypes instead of minion activeSkill.skillTypes; engine_bridge + dump_patch_data + Rust assembler guard both."
           },
           "trainer": {
             "state": "partial",
-            "note": "Prices come from the bridge."
+            "note": "Attack Spectres/Companions receive 0% +30% MORE hit credit across Lua and Rust paths; NeverCrit spill remains open."
           }
         },
         "next": "Offer the flag to PoB2 as a fix, together with the critical hit ban on unsupported attacks."
@@ -8315,14 +8343,14 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: Flameblast stats.",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GE[75] FlameblastPlayer, AS[151], SS[85] (250ms cast, 10 stages, 75% MORE/stage, 600ms end_anim, 490ms min_channel_time, 3450 ManaPerMinute @L20).",
         "url": "https://poe2db.tw/us/Flameblast",
         "patch": "poe2_1.0",
         "stat_ids": [
           "channel_skill_end_animation_duration_override_ms",
           "base_skill_show_average_damage_instead_of_dps"
         ],
-        "validation": "The critical hit bonus used to count each of ten stages as a hit. Corrected, saved builds keep 0.76 to 0.78 of their damage. In 1.0 footage (https://www.youtube.com/watch?v=AsRlCGbPKdU, 339.6 to 343.1 s) four blasts follow each other every 1.17 seconds, which fits an animation that cast speed shortens. The stage counter is not visible, so the full 0.6 seconds stay charged. A shorter one would give 1.03 to 1.10 times the hits. The client also marks the skill to show the damage of one blast in place of damage per second. The bridge read that as a rate until 22 December, so blasts without a large Ignite were paid 1.67 to 2.38 times too much. On packs each of the ten stages counted as a use, which built up the strongest Ignite within seconds. Now one blast is one use."
+        "validation": "Wave J 1.0.1 audit closed 4 engine/parity bugs: (1) Rust poe2_patchdata/assembler.rs + dump_patch_data.lua now populate max_stages=10, channel_time_multiplier=10, hit_time_multiplier=10, channelRelease baseFlags, and FlameblastStage multiplier (was 0 stages / 10x speed!); (2) sim._prepare_clear_option passes hits_only uptime into _use_seconds so Ignite Flameblast keeps full 2.60s blast interval on multi-blast packs; (3) removed hardcoded multiplierChannelling=3 during Flameblast support screening; (4) scoring clamps chan_s >= 0.49s and verifier hit_speed includes +0.60s release lock while keeping burgeon_seconds on channel time. Stays weak pending 2-speed 60fps visible-stage release footage."
       },
       "verification_questions": [
         "Does the release animation get shorter with cast speed?",
@@ -8339,14 +8367,13 @@
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview does not map the animation stat. The display of one blast no longer replaces the rate.",
-            "test": "tests/test_audited_prices.py::test_a_skill_that_shows_its_hit_is_paid_by_the_second",
-            "patch": "poe2_1.0"
+            "note": "Preview act_int.lua:9090 leaves channel_skill_end_animation_duration_override_ms=600 unmapped; engine + Rust patchdata handle stage scaling and 0.49s floor cleanly."
           },
           "engine": {
-            "state": "partial",
-            "note": "Score, maps and boss fights charge the animation on hits only. A boss takes each blast at its release.",
-            "test": "tests/test_audited_prices.py::test_a_burn_outlasts_the_release_of_flameblast"
+            "state": "tested",
+            "note": "Pack Ignite _use_seconds preserves 0.60s release lock, scoring clamps 0.49s min channel floor, verifier hit_speed includes +0.60s, and Rust poe2_patchdata/calcs evaluates 10 stages + release speed accurately.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_flameblast_pack_use_seconds_burgeon_and_min_channel_floor",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Find two releases in a row at another known cast speed."
@@ -8834,13 +8861,14 @@
         "interaction_mode": "conditional_buff"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: FreezingMarkPlayer and VoltaicMarkPlayer descriptions.",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GE[9084] FreezingMarkPlayer (SS[8983], Stats[23748]), GE[9085] VoltaicMarkPlayer (SS[8984], Stats[23747]), GE[47] SnipersMarkPlayer (6s CD), hosts Hand of Chayula GE[409/410], Called Shots GE[9206/9207], and Pounce GE[411].",
         "url": "https://poe2db.tw/us/Voltaic_Mark",
         "patch": "poe2_1.0",
         "stat_ids": [
-          "active_skill_base_all_damage_%_to_gain_as_lightning"
+          "freezing_mark_damage_buff_damage_%_to_gain_as_cold",
+          "thaumaturgist_mark_damage_buff_damage_%_to_gain_as_lightning"
         ],
-        "validation": "Preview switches the buff on with the socket. The engine suspended it only when the Mark was the first gem. 72 saved Marks sit behind a host. Four Storm Wave builds keep 0.78 to 0.81 without it, and a skill that freezes or electrocutes often enough still earns it."
+        "validation": "Wave J 1.0.1 audit refreshed stale stat_ids (Stats[23748] & Stats[23747]) and closed P0 Official leaks: (1) restore_earned_mark_buffs gates hosted Freezing/Voltaic Mark restoration inside Hand of Chayula, Called Shots, and Pounce behind official_credit.allowed('hosted_mark_activation_buff', ...); (2) loadout_search, mark_search, and verifier now recognize hosted Sniper's Mark in ANY socket including Pounce (GE[411]) and apply sniper_states weighting; (3) _activation_rates uses release_period (not 10x raw stage speed) and site_mechanics inspects all hosted gems. Stays weak pending 30s Pinnacle boss hosted-Mark uptime footage."
       },
       "verification_questions": [
         "Does a Mark applied by Hand of Chayula activate as often as one cast by hand?"
@@ -8850,18 +8878,26 @@
         "next": "Check on footage how long a pinnacle boss keeps the buff running.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The buff needs 70% coverage from measured buildup, whichever gem hosts the Mark.",
-            "test": "tests/test_audited_prices.py::test_a_mark_behind_another_skill_is_suspended_as_well"
+            "state": "tested",
+            "note": "Hosted Freezing/Voltaic Marks gated behind hosted_mark_activation_buff; hosted Sniper's Mark across Hand of Chayula/Called Shots/Pounce weighted via sniper_states; _activation_rates uses release_period.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_hosted_mark_official_gate_and_pounce_sniper_states",
+            "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "partial",
             "note": "Training and rescoring use the same check. Until v3.19 the final loadout only silenced a Mark that led its group, so Freezing or Voltaic Mark behind Hand of Chayula or Called Shots counted all the time, 5 to 34% too much damage. 61 saved builds of 45 points or more carry such a Mark. Fixed in v3.20."
           },
           "optimizer": {
-            "state": "partial",
-            "note": "An imported file keeps the bonus of a Mark only where the verifier would, and the page says so. Sniper's Mark is weighed by the time until it is back. 27 saved Sniper's Mark builds were never searched by states and still count the Mark all the time in the list.",
-            "test": "tests/test_unearned_marks.py::test_the_final_price_has_no_unearned_mark_in_any_socket"
+            "state": "tested",
+            "note": "loadout_search and mark_search detect hosted Sniper's Mark in any socket position (including Pounce) and keep hosted Freezing/Voltaic Mark disabled officially.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_hosted_mark_official_gate_and_pounce_sniper_states",
+            "patch": "poe2_1.0"
+          },
+          "website": {
+            "state": "tested",
+            "note": "site_mechanics inspects hosted gems in all socket positions when suppressing bossSetup and explaining Frozen/Charged Mark interactions.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_hosted_mark_official_gate_and_pounce_sniper_states",
+            "patch": "poe2_1.0"
           }
         }
       }
@@ -8932,7 +8968,7 @@
         "interaction_mode": "conditional_buff"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: GrantedEffectStatSets 295 and ManaTempestPlayer. GGG 0.2.0 and 0.4.0 notes for the drain and the lingering effect.",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GE[240] ManaTempestPlayer (SS[295], 600ms cast, 1s CD, ManaPercentPerMinute=60, +30% spell cost/s drain, 2s linger, +78% Lightning @L20), GE[242] EternalManaTempestPlayer (Mana Battery), GE[241] DarkTempestPlayer (His Dark Horizon).",
         "url": "https://poe2db.tw/us/Mana_Tempest",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -8940,7 +8976,7 @@
           "mana_tempest_effects_linger_X_ms",
           "display_this_skill_cooldown_does_not_recover_during_buff"
         ],
-        "validation": "Preview keeps the storm up for the whole fight at no cost. Nobody can stay in it. One second inside, 2 seconds of lingering and a cooldown of 1 second give three quarters. About 100 saved builds use it. Four Arc builds keep 0.92 to 0.93 of their damage. Without the skill they keep 0.70 to 0.75. The client text says the cooldown does not recover during the buff, and the lingering time belongs to the buff. Quality 20 adds up to 2 seconds of it, so a good player can reach 83%. Two 1.0 players had the buff for 59% of the vulnerable time of the Arbiter of Divinity (https://www.youtube.com/watch?v=31ui5K0Xtl0) and 54% of their map fights (https://www.youtube.com/watch?v=B_5h5v53kis), which is worth 0.94 of today's price."
+        "validation": "Wave J 1.0.1 audit closed P0 Official leaks: (1) lua/engine_bridge.lua + pob_runtime.py gate ManaTempestPlayer, EternalManaTempestPlayer (Mana Battery), and DarkTempestPlayer (His Dark Horizon) behind ENGINE_MANA_TEMPEST / official_credit.allowed('mana_tempest_step_out', '') (0% Extra Lightning and no Empowered flag in Official mode; 75% div=4/3 when allowed); (2) optimizer.py no longer auto-sockets Empower (Mana Tempest) officially; (3) rotation_optimizer bills real 1%/s max Mana + 30% escalating spell-cost/s drain in utility_upkeep and real 0.60s/cycle_s cast overhead when allowed. Stays weak pending 1.0.1 step-out drain-persistence footage."
       },
       "verification_questions": [
         "Does the drain follow the player outside? A player reported that in September 2026."
@@ -8950,13 +8986,20 @@
         "next": "Charge the drain of the second inside.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The drain of the short stay is not charged yet."
+            "state": "tested",
+            "note": "Gated in engine_bridge.lua & pob_runtime.py (0% Official credit across Mana Tempest / Mana Battery / His Dark Horizon); real drain & 0.60s cast overhead billed in rotation_optimizer when allowed.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_mana_tempest_official_zero_credit_and_experimental_drain",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
-            "note": "The bridge pays three quarters of the damage gained as Lightning. Preview is unchanged.",
-            "test": "tests/test_audited_prices.py::test_nobody_stands_in_a_mana_tempest_for_the_whole_fight"
+            "note": "Standalone Preview still grants 100% uptime at 0 mana drain and leaves The Thaumic Draw's attack mods unparsed; bridge gates all three Mana Tempest variants cleanly."
+          },
+          "optimizer": {
+            "state": "tested",
+            "note": "optimizer._pick_utility_skill_groups no longer auto-sockets Empower (Mana Tempest) in Official mode.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_mana_tempest_official_zero_credit_and_experimental_drain",
+            "patch": "poe2_1.0"
           }
         }
       }
@@ -13810,10 +13853,10 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills, GrantedEffectsPerLevel and GrantedSkillSocketNumbers of Tear Through Reality. Public 1.0 builds of the Acolyte of Chayula use it.",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GE[9705] TearThroughRealityPlayer, AS[1261], SS[9704] Dash (531% @L19, 4s CD), SS[9705] Ready Stance Tear (885% @L19), UniqueStashLayout[514] Benevolence (Mods[4829]).",
         "patch": "poe2_1.0",
         "stat_ids": [],
-        "validation": "Client, Preview and PoE2DB agree on 531% attack damage, 4 s cooldown and 35 mana at level 19. Preview read the open level range of the sword as 11 and ignored its Ignite line. Both are corrected."
+        "validation": "Wave J 1.0.1 audit confirmed all RIDs/values unchanged and noted PoB2 Preview ModParser.lua:1797 already parses 'inflicted with this weapon' with flags=0. Closed Official import gaps in verifier.verify_build_spec(): enforces official_credit.allowed('item_granted_main_skill', 'dash') officially, blocks statSet=2 (Ready Stance Tear 885%), and generalizes item-grant & socket-cap checks across non-ascendancy from_item main skills (e.g. Siege of Sands). Stays weak pending Ready Stance Dash hit & Ignite footage."
       },
       "verification_questions": [
         "Does the dash still hit when the skill is used in Ready Stance?",
@@ -13824,14 +13867,14 @@
         "next": "Compare a trained build with 1.0 footage. Then check the parts, hits and cost of the other item skills before any of them joins ITEM_MAIN_SKILLS.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The verifier refuses the skill without its item or with more supports than the item has sockets.",
-            "test": "tests/test_item_granted_main_skill.py::test_skill_needs_its_unique"
+            "state": "tested",
+            "note": "verifier.verify_build_spec enforces item_granted_main_skill officially, blocks statSet=2 Ready Stance Tear, and checks item grant + socket caps across non-ascendancy from_item skills.",
+            "test": "tests/test_v339_rules.py::test_v339_c5_item_granted_main_skill_official_gate_and_statset2_block",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
-            "note": "The bridge makes the weapon's own Ignite magnitude count. Neither Preview nor Official does.",
-            "test": "tests/test_item_granted_main_skill.py::test_ignite_magnitude_of_the_weapon_counts"
+            "note": "Preview ModParser.lua:1797 already parses weapon Ignite Magnitude with flags=0; ModCache still reads open Level (1-20) as 11 and leaves Benevolence's Rallies implicit unparsed."
           },
           "trainer": {
             "state": "partial",
@@ -15657,8 +15700,12 @@
         "next": "A second auditor reads both films again and looks for Ground from another source than Vaal Standard.",
         "systems": {
           "engine": {
+            "state": "partial",
+            "note": "Audited clean in 1.0.1 (0 Official credit across Python/C/Rust sims & tree heuristics); player->boss Blood Fever remains unimplemented pending second-auditor refutation and non-Banner source test."
+          },
+          "pob2": {
             "state": "missing",
-            "note": "Not paid, and Path of Building does not read the passive."
+            "note": "ModCache.lua leaves Sanguinic Corruption (PS[6555]) and Bat Idol boots unparsed; CalcTriggers omits TriggeredBloodNovaFromLifeFlaskPlayer and CulturalBannerVaalBloodPoolPlayer."
           }
         }
       },
@@ -15676,9 +15723,10 @@
         "interaction_mode": "debuff_feed"
       },
       "evidence": {
-        "source": "PoE2 1.0.1 client text of Blood Fever and films of patch 1.0",
+        "source": "PoE2 1.0.1 client, Steam 27643583: PS[6555] Sanguinic Corruption (Stats[29367]=120 = 2%/s max Life as Corrupted Blood), KeywordPopups BloodFever/CorruptedBlood/BloodGround, and all 8 player Blood Ground sources (Vaal Standard GE[708/709], Bat Idol boots GC[257]=25/GC[258]=4000ms, Conqueror Belt Blood Nova GE[836] 8s, Support Blood Nova GE[793] 4s, Worldcutter SS[779], Blade Plunge, Blood Pool GE[823], Master-at-Arms corpse slams).",
         "patch": "poe2_1.0",
-        "url": "https://www.youtube.com/watch?v=XDE9YQS4Lcg"
+        "url": "https://www.youtube.com/watch?v=XDE9YQS4Lcg",
+        "validation": "Wave K 1.0.1 audit confirmed Official engine, C/Rust sims, and tree_optimizer are 100% clean (0 credit paid; _corrupted_blood models boss->player only). PoB2 Preview leaves Sanguinic Corruption and Bat Idol unparsed. Stays unverified_hypothesis pending second-auditor refutation of Knight Vaal Standard films plus non-Banner Bat Idol / Conqueror Belt boss test."
       },
       "verification_questions": [
         "Which share of a boss fight does the boss stand on the player's own Blood Ground?",

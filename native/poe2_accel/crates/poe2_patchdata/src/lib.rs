@@ -64,14 +64,27 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_load_real_bin_and_benchmark_zero_lua_assembly() {
-        let bin_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    fn find_patchdata_bin() -> Option<std::path::PathBuf> {
+        let local = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../../..")
             .join("data/cache/poe2_patch_data.bin");
-        if !bin_path.is_file() {
-            return;
+        if local.is_file() {
+            return Some(local);
         }
+        if let Ok(data_dir) = std::env::var("POE2_DATA_DIR") {
+            let p = Path::new(&data_dir).join("cache/poe2_patch_data.bin");
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn test_load_real_bin_and_benchmark_zero_lua_assembly() {
+        let Some(bin_path) = find_patchdata_bin() else {
+            return;
+        };
         let bytes = std::fs::read(&bin_path).expect("read poe2_patch_data.bin");
         let t_load = Instant::now();
         let pd = PatchData::from_bytes(&bytes).expect("parse poe2_patch_data.bin");
@@ -227,5 +240,133 @@ mod tests {
         let multi_out = pd.assemble_and_calc(&multi_req, &mut env, &mut scratch).expect("calc multi");
         assert!(!multi_out.needs_oracle, "3-group minion FullDPS should clear oracle: reasons={}", multi_out.oracle_reasons);
         assert!(multi_out.full_dps > multi_out.combined_dps, "full_dps={} > main={}", multi_out.full_dps, multi_out.combined_dps);
+    }
+
+    #[test]
+    fn test_flameblast_stages_and_controlled_destruction_spells_only() {
+        let Some(bin_path) = find_patchdata_bin() else {
+            return;
+        };
+        let bytes = std::fs::read(&bin_path).expect("read poe2_patch_data.bin");
+        let pd = PatchData::from_bytes(&bytes).expect("parse poe2_patch_data.bin");
+        let mut env = pd.new_calc_env();
+        let mut scratch = AssemblyScratch::with_capacity(pd.stat_names.len());
+
+        // 1. Flameblast MUST populate max_stages=10, channel_time_multiplier=10, hit_time_multiplier=10,
+        //    and scale damage by 10 stages (+750% MORE) with 10x slower release rate (not 0 stages / 10x speed!).
+        let (fb_idx, _) = pd.find_gem("Flameblast").expect("find Flameblast");
+        let fb_req = BuildAssemblyRequest {
+            class_id: 7, // Sorceress
+            character_level: 95,
+            main_gem_idx: fb_idx,
+            main_gem_level: 20,
+            main_gem_quality: 0,
+            ..BuildAssemblyRequest::default()
+        };
+        let fb_out = pd.assemble_and_calc(&fb_req, &mut env, &mut scratch).expect("calc Flameblast");
+        assert_eq!(env.skill.max_stages, 10.0, "Flameblast max_stages must be 10");
+        assert_eq!(env.skill.channel_time_multiplier, 10.0, "Flameblast channel_time_multiplier must be 10");
+        assert_eq!(env.skill.hit_time_multiplier, 10.0, "Flameblast hit_time_multiplier must be 10");
+        // Base cast time = 0.25s -> 4.0 stages/s -> 10 stages = 2.50s -> hit_speed = 0.40/s (NOT 4.0/s!)
+        assert!(fb_out.speed > 3.5 && fb_out.speed < 4.5, "stage speed={}", fb_out.speed);
+        assert!(fb_out.hit_speed > 0.35 && fb_out.hit_speed < 0.45, "release hit_speed={}", fb_out.hit_speed);
+        // Compare 10 stages vs forced 1 stage: 10 stages (+750% MORE = 8.5x) vs 1 stage (+75% MORE = 1.75x) -> ~4.85x avg hit!
+        let fb_stage_mid = pd.find_mult_id("FlameblastStage").expect("FlameblastStage mult");
+        let mut fb_1_req = fb_req.clone();
+        fb_1_req.active_multipliers.push((fb_stage_mid, 1.0));
+        let fb_1_out = pd.assemble_and_calc(&fb_1_req, &mut env, &mut scratch).expect("calc Flameblast 1-stage");
+        assert!(
+            fb_out.average_damage > fb_1_out.average_damage * 4.5,
+            "10-stage avg={} must greatly exceed 1-stage avg={}",
+            fb_out.average_damage,
+            fb_1_out.average_damage
+        );
+
+        // 2. Controlled Destruction MUST boost Spell (Comet) but MUST NOT boost Attack Tamed Companion!
+        let (cd_idx, _) = pd.find_gem("Controlled Destruction").expect("find Controlled Destruction");
+        let (comet_idx, _) = pd.find_gem("Comet").expect("find Comet");
+        let comet_base = pd
+            .assemble_and_calc(
+                &BuildAssemblyRequest {
+                    class_id: 7,
+                    character_level: 95,
+                    main_gem_idx: comet_idx,
+                    main_gem_level: 20,
+                    main_gem_quality: 0,
+                    ..BuildAssemblyRequest::default()
+                },
+                &mut env,
+                &mut scratch,
+            )
+            .expect("calc Comet base");
+        let comet_cd = pd
+            .assemble_and_calc(
+                &BuildAssemblyRequest {
+                    class_id: 7,
+                    character_level: 95,
+                    main_gem_idx: comet_idx,
+                    main_gem_level: 20,
+                    main_gem_quality: 0,
+                    support_gem_idxs: alloc::vec![cd_idx],
+                    ..BuildAssemblyRequest::default()
+                },
+                &mut env,
+                &mut scratch,
+            )
+            .expect("calc Comet + CD");
+        assert!(
+            comet_cd.average_damage > comet_base.average_damage * 1.10,
+            "Controlled Destruction must boost Spell Comet: base={} cd={}",
+            comet_base.average_damage,
+            comet_cd.average_damage
+        );
+
+        let (tc_idx, _) = pd.find_gem("Tamed Companion").expect("find Tamed Companion");
+        let (atk_beast_idx, _) = pd
+            .minions
+            .iter()
+            .enumerate()
+            .find(|(_, m)| m.is_attack() && !m.is_spell() && m.uses_monster_dmg_table() && !m.is_unique_boss() && m.damage_mult > 0.0)
+            .map(|(i, m)| (i as u32, m))
+            .expect("find attack beast");
+        let atk_base = pd
+            .assemble_and_calc(
+                &BuildAssemblyRequest {
+                    class_id: 2,
+                    character_level: 95,
+                    main_gem_idx: tc_idx,
+                    main_gem_level: 20,
+                    main_gem_quality: 0,
+                    main_minion_idx: atk_beast_idx,
+                    main_active_count: 1,
+                    ..BuildAssemblyRequest::default()
+                },
+                &mut env,
+                &mut scratch,
+            )
+            .expect("calc attack beast base");
+        let atk_cd = pd
+            .assemble_and_calc(
+                &BuildAssemblyRequest {
+                    class_id: 2,
+                    character_level: 95,
+                    main_gem_idx: tc_idx,
+                    main_gem_level: 20,
+                    main_gem_quality: 0,
+                    support_gem_idxs: alloc::vec![cd_idx],
+                    main_minion_idx: atk_beast_idx,
+                    main_active_count: 1,
+                    ..BuildAssemblyRequest::default()
+                },
+                &mut env,
+                &mut scratch,
+            )
+            .expect("calc attack beast + CD");
+        assert!(
+            atk_cd.total_dps <= atk_base.total_dps * 1.001,
+            "Controlled Destruction MUST NOT grant +30% MORE hit damage to an Attack Companion: base={} cd={}",
+            atk_base.total_dps,
+            atk_cd.total_dps
+        );
     }
 }

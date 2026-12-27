@@ -106,7 +106,7 @@ def exposure_lasts(witnesses, every=None, *, has_native_exposure: bool = False) 
         if chance:
             up = _probabilistic_uptime(getattr(w, chance), hit_rate, EXPOSURE_SECONDS)
         else:  # a boss is Frozen for 4 seconds at a time, half as long as the Exposure
-            up = 2 * freeze_uptime(w.freeze_buildup_per_use * hit_rate)
+            up = min(1.0, 2 * freeze_uptime(w.freeze_buildup_per_use * hit_rate))
         if up >= .70:
             return True
     return False

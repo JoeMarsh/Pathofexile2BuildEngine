@@ -102,25 +102,40 @@ def test_pyromantic_pact_1_0_live_preview_and_pipeline(gd, tmp_path: Path):
     assert has_pyromantic_pact(gd, all_nodes) is False
     assert has_pyromantic_pact_1_0(gd, all_nodes) is True
 
-    # 2. _pick_utility_skill_groups & _build_spec_dict preserve Mana Tempest, Archmage, and Mana Remnants
+    # 2. _pick_utility_skill_groups & _build_spec_dict preserve Archmage, Mana Remnants, and (when explicitly allowed) Mana Tempest
+    from poe2_engine import official_credit
     gear = synthesize_gear_plan(gd, spark, tier_name=tier.rare_tier, char_level=95, ascendancy_name=asc.name)
-    u_groups = _pick_utility_skill_groups(
-        gd,
-        spark,
-        gem_level=20,
-        gem_quality=20,
-        spirit_gems=[archmage, mana_remnants],
-        max_spirit=240,
-        weapon_type=gear.weapon_type,
-        offense_profile="hit_crit",
-        ascendancy_name=asc.name,
-        allocated_keystones={"mind over matter", "pyromantic pact"},
-        gear=gear,
-        has_infernal_flame=False,
+    # Official mode does not auto-socket unverified Mana Tempest:
+    u_official = _pick_utility_skill_groups(
+        gd, spark, gem_level=20, gem_quality=20, spirit_gems=[archmage, mana_remnants],
+        max_spirit=240, weapon_type=gear.weapon_type, offense_profile="hit_crit",
+        ascendancy_name=asc.name, allocated_keystones={"mind over matter", "pyromantic pact"},
+        gear=gear, has_infernal_flame=False,
     )
+    assert not any((g.get("gems") or [{}])[0].get("name") == "Mana Tempest" for g in u_official)
+    # When mana_tempest_step_out is explicitly allowed, 1.0 Pyromantic Pact preserves Mana Tempest:
+    _orig_allowed = official_credit.allowed
+    official_credit.allowed = lambda r, p="", **kw: True if r == "mana_tempest_step_out" else _orig_allowed(r, p, **kw)
+    try:
+        u_groups = _pick_utility_skill_groups(
+            gd,
+            spark,
+            gem_level=20,
+            gem_quality=20,
+            spirit_gems=[archmage, mana_remnants],
+            max_spirit=240,
+            weapon_type=gear.weapon_type,
+            offense_profile="hit_crit",
+            ascendancy_name=asc.name,
+            allocated_keystones={"mind over matter", "pyromantic pact"},
+            gear=gear,
+            has_infernal_flame=False,
+        )
+    finally:
+        official_credit.allowed = _orig_allowed
     assert any(
         (g.get("gems") or [{}])[0].get("name") == "Mana Tempest" for g in u_groups
-    ), "1.0 Pyromantic Pact must NOT suppress Mana Tempest"
+    ), "1.0 Pyromantic Pact must NOT suppress Mana Tempest when allowed"
 
     spec = _build_spec_dict(
         cls,
@@ -187,7 +202,7 @@ def test_pyromantic_pact_1_0_live_preview_and_pipeline(gd, tmp_path: Path):
     }
     assert "Archmage" in rec_gem_names
     assert "Mana Remnants" in rec_gem_names
-    assert "Mana Tempest" in rec_gem_names
+    assert "Mana Tempest" not in rec_gem_names, "Official reconstruction must not auto-socket unverified Mana Tempest"
 
 
 def test_legacy_infernal_flame_negative_control(gd, tmp_path: Path):

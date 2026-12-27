@@ -153,6 +153,7 @@ class BuildStats:
     freeze_buildup_avg: float = 0.0
     electrocute_buildup_avg: float = 0.0
     pin_buildup_avg: float = 0.0
+    heavy_stun_buildup_avg: float = 0.0
     damage_taken_on_block: float = 0.0
     armour_applies_to_ele_pct: float = 0.0
     eternal_youth: bool = False
@@ -315,6 +316,8 @@ class BuildStats:
     cannot_freeze: bool = False
     cannot_shock: bool = False
     cannot_ignite: bool = False
+    cannot_stun: bool = False
+    cannot_electrocute: bool = False
     deal_no_physical: bool = False
     deal_no_elemental: bool = False
     deal_no_chaos: bool = False
@@ -568,6 +571,7 @@ class BuildStats:
             freeze_buildup_avg=float(d.get("freezeBuildupAvg", d.get("freezeChance", 0.0))),
             electrocute_buildup_avg=float(d.get("electrocuteBuildupAvg", 0.0)),
             pin_buildup_avg=float(d.get("pinBuildupAvg", 0.0)),
+            heavy_stun_buildup_avg=float(d.get("heavyStunBuildupAvg", 0.0)),
             damage_taken_on_block=max(0.0, min(100.0, float(d.get("damageTakenOnBlock", 0.0) or 0.0))),
             armour_applies_to_ele_pct=max(0.0, float(d.get("armourAppliesToElePct", 0.0) or 0.0)),
             eternal_youth=bool(d.get("eternalYouth", d.get("esRechargeAppliesToLife", False))),
@@ -720,6 +724,8 @@ class BuildStats:
             cannot_freeze=bool(d.get("cannotFreeze", False)),
             cannot_shock=bool(d.get("cannotShock", False)),
             cannot_ignite=bool(d.get("cannotIgnite", False)),
+            cannot_stun=bool(d.get("cannotStun", False)),
+            cannot_electrocute=bool(d.get("cannotElectrocute", False)),
             deal_no_physical=bool(d.get("dealNoPhysical", False)),
             deal_no_elemental=bool(d.get("dealNoElemental", False)),
             deal_no_chaos=bool(d.get("dealNoChaos", False)),
@@ -752,6 +758,7 @@ class GroupWitness:
     electrocute_buildup_per_use: float = 0.0
     pin_buildup_avg: float = 0.0
     pin_buildup_per_use: float = 0.0
+    heavy_stun_buildup_avg: float = 0.0
     chill_chance: float = 0.0  # of a Chill of 30% or more, smaller ones are ignored
     shock_chance: float = 0.0
     ignite_chance: float = 0.0
@@ -1045,6 +1052,7 @@ class GroupWitness:
             electrocute_buildup_per_use=max(0.0, float(d.get("electrocuteBuildupPerUse", 0.0) or 0.0)),
             pin_buildup_avg=max(0.0, float(d.get("pinBuildupAvg", 0.0) or 0.0)),
             pin_buildup_per_use=max(0.0, float(d.get("pinBuildupPerUse", 0.0) or 0.0)),
+            heavy_stun_buildup_avg=max(0.0, float(d.get("heavyStunBuildupAvg", 0.0) or 0.0)),
             shock_chance=max(0.0, float(d.get("shockChance", 0.0) or 0.0)),
             chill_chance=max(0.0, float(d.get("chillChance", 0.0) or 0.0)),
             ignite_chance=max(0.0, float(d.get("igniteChance", 0.0) or 0.0)),
@@ -1360,6 +1368,8 @@ class PoBWorker:
         self._curse_share = 1.0
         self._demon_magus_open = False
         self._spectre_spirit_discount_open = False
+        self._mana_tempest_open = False
+        self._ice_bite_open = False
         self._has_export_xml_fast: bool | None = None
         self._boot()
 
@@ -1481,6 +1491,24 @@ class PoBWorker:
             self._spectre_spirit_discount_open = open_flag
             self._call_json("ENGINE_SPECTRE_SPIRIT_DISCOUNT", "1" if open_flag else "0")
 
+    def _set_mana_tempest(self) -> None:
+        """Gate Mana Tempest / Mana Battery / His Dark Horizon extra Lightning & Empowered buff behind its registry rule."""
+        from .official_credit import allowed
+
+        open_flag = bool(allowed("mana_tempest_step_out", "", actor="Mana Tempest", source="pob_runtime"))
+        if open_flag != self._mana_tempest_open:
+            self._mana_tempest_open = open_flag
+            self._call_json("ENGINE_MANA_TEMPEST", "1" if open_flag else "0")
+
+    def _set_ice_bite(self) -> None:
+        """Gate Ice Bite I/II global extra Cold buff behind `ice_bite_linked_freeze_buff`."""
+        from .official_credit import allowed
+
+        open_flag = bool(allowed("ice_bite_linked_freeze_buff", "", actor="Ice Bite", source="pob_runtime"))
+        if open_flag != self._ice_bite_open:
+            self._ice_bite_open = open_flag
+            self._call_json("ENGINE_ICE_BITE", "1" if open_flag else "0")
+
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
         if arg and any(name in arg for name in STRIKES_PER_USE):
             self._open_strikes()
@@ -1496,6 +1524,18 @@ class PoBWorker:
             or (arg and any(tok in arg for tok in ("Summon Spectre", "Bind Spectre", "Spectre:", "skillMinion")))
         ):
             self._set_spectre_spirit_discount()
+        if fn_name != "ENGINE_MANA_TEMPEST" and (
+            self._mana_tempest_open
+            or (arg and any(tok in arg for tok in (
+                "Mana Tempest", "ManaTempest", "Mana Battery", "EternalManaTempest", "His Dark Horizon", "DarkTempest",
+            )))
+        ):
+            self._set_mana_tempest()
+        if fn_name != "ENGINE_ICE_BITE" and (
+            self._ice_bite_open
+            or (arg and any(tok in arg for tok in ("Ice Bite", "IceBite")))
+        ):
+            self._set_ice_bite()
         if self._use_wasm:
             if _WASM_BRIDGE is None:
                 raise PoBRuntimeError("WASM Lua bridge is not registered")

@@ -2238,3 +2238,500 @@ def test_arbiter_beam_fire_demitigated_raw_damage():
     ]
     assert any(h["fire"] == 15352 for h in beam_hits)
 
+
+# ===========================================================================
+# Commit 5 (Audit Waves J & K — 12+1 Rules) Regression Tests
+# ===========================================================================
+
+
+# ---------------------------------------------------------------------------
+# 42. Mana Tempest (`mana_tempest_step_out`): Official 0% credit & real drain/cast overhead when allowed
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c5_mana_tempest_official_zero_credit_and_experimental_drain(gd, pob_worker, monkeypatch):
+    from poe2_engine import official_credit
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle, utility_upkeep
+
+    spark = gd.find_gem("Spark")
+    # 1. Official mode: never auto-socket Empower (Mana Tempest)
+    u_off = optimizer._pick_utility_skill_groups(gd, spark, 20, 20, weapon_type="Wand")
+    assert not any("Mana Tempest" in g["label"] for g in u_off)
+
+    # 2. Official mode: PoBWorker grants 0% extra Lightning from Mana Tempest AND Mana Battery
+    def _eval_arc(*extra_groups):
+        spec = {
+            "classId": 1, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "config": {},
+            "mainSocketGroup": 1,
+            "skills": [
+                {"gems": [{"name": "Arc", "level": 20, "quality": 0}], "includeInFullDPS": True},
+                *extra_groups,
+            ],
+        }
+        return pob_worker.evaluate_spec(spec)
+
+    base_ev = _eval_arc()
+    mt_off = _eval_arc({"gems": [{"name": "Mana Tempest", "level": 20, "quality": 0}]})
+    mb_off = _eval_arc({"gems": [{"name": "Mana Battery", "level": 20, "quality": 0}]})
+    assert base_ev.ok and mt_off.ok and mb_off.ok
+    assert mt_off.stats.average_damage == pytest.approx(base_ev.stats.average_damage, rel=1e-4)
+    assert mb_off.stats.average_damage == pytest.approx(base_ev.stats.average_damage, rel=1e-4)
+
+    # 3. Official mode: utility_upkeep bills 0.0 for silenced Mana Tempest
+    st = _stats(mana=2000.0, mana_cost=100.0, speed=3.0, mana_regen=500.0, effective_dps=200_000.0)
+    gw_main = GroupWitness(index=1, label="Main Skill", gem_name="Spark", mana_cost=100.0, speed=3.0, own_dps=200_000.0)
+    gw_mt = GroupWitness(index=2, label="Empower (Mana Tempest)", gem_name="Mana Tempest", speed=1.0 / 0.60, duration=2.0, cooldown=1.0)
+    assert utility_upkeep([gw_main, gw_mt], stats=st) == 0.0
+
+    # 4. Experimental (`mana_tempest_step_out` allowed): 75% (div=4/3) applies identically to Mana Tempest & Mana Battery,
+    #    real 1%/s + 30% escalating drain is billed, and real 0.60/4.0 = 15% cast overhead is billed (not 4.8%)!
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, p="", *a, **k: True if r == "mana_tempest_step_out" else orig_allowed(r, p, *a, **k),
+    )
+    u_exp = optimizer._pick_utility_skill_groups(gd, spark, 20, 20, weapon_type="Wand")
+    assert any("Mana Tempest" in g["label"] for g in u_exp)
+
+    mt_exp = _eval_arc({"gems": [{"name": "Mana Tempest", "level": 20, "quality": 0}]})
+    mb_exp = _eval_arc({"gems": [{"name": "Mana Battery", "level": 20, "quality": 0}]})
+    assert mt_exp.stats.average_damage > base_ev.stats.average_damage * 1.45
+    assert mb_exp.stats.average_damage == pytest.approx(mt_exp.stats.average_damage, rel=0.02)
+
+    # Drain = (0.01 * 2000 + 0.30 * 300) / 4.0 = (20 + 90) / 4.0 = 27.5 Mana/s!
+    upkeep_exp = utility_upkeep([gw_main, gw_mt], stats=st)
+    assert upkeep_exp == pytest.approx(27.5, rel=1e-4)
+    paid_exp = evaluate_paid_boss_cycle(spark, [], st, [gw_main, gw_mt], game_data=gd)
+    assert paid_exp.utility_overhead_frac == pytest.approx(0.15, abs=0.005)
+
+
+# ---------------------------------------------------------------------------
+# 43. Hosted Mark activation buff (`hosted_mark_activation_buff`): gate hosted Freezing/Voltaic, Pounce, release speed
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c5_hosted_mark_official_gate_and_pounce_sniper_states(gd, monkeypatch):
+    from poe2_engine import official_credit
+    from poe2_engine.mark_search import _find_sniper_mark_gem
+    from poe2_engine.site_mechanics import apply_variant_mechanics
+
+    # 1. has_manual_recent_mark rejects Pounce, Hand of Chayula, and Called Shots
+    for host in ("Pounce", "Hand of Chayula", "Called Shots"):
+        u = [{"enabled": True, "gems": [{"name": host, "enabled": True}, {"name": "Freezing Mark", "enabled": True}]}]
+        assert verifier.has_manual_recent_mark(u, game_data=gd) is False
+
+    # 2. _find_sniper_mark_gem finds Sniper's Mark inside Pounce as well as Hand of Chayula & Called Shots
+    for host in ("Pounce", "Hand of Chayula", "Called Shots"):
+        grp, gm = _find_sniper_mark_gem([
+            {"enabled": True, "gems": [{"name": "Ice Strike", "enabled": True}]},
+            {"enabled": True, "gems": [{"name": host, "enabled": True}, {"name": "Sniper's Mark", "enabled": True}]},
+        ])
+        assert grp is not None and gm is not None and gm["name"] == "Sniper's Mark"
+
+    # 3. Official mode: restore_earned_mark_buffs MUST NOT re-enable hosted Freezing/Voltaic Mark inside meta/Pounce hosts,
+    #    while manual standalone Freezing Mark with >=70% buildup/10s IS restored!
+    fb_dc = verifier.FreezeDutyCycle(can_freeze_pinnacle=True, is_consume_payoff=False, primer_buildup_rate_pct_per_sec=12.0)
+    neutral_hosted = EvaluationResult(
+        True, 95, "Ranger", "Deadeye", "Ice Shot", 0, 0,
+        stats=_stats(speed=3.0, electrocute_buildup_avg=10.0),
+        group_witnesses=[
+            GroupWitness(index=1, label="Main", gem_name="Ice Shot", speed=3.0, electrocute_buildup_per_use=10.0),
+            GroupWitness(index=2, label="Called Shots", gem_name="Called Shots", is_meta=True, gems=["Called Shots", "Freezing Mark"]),
+            GroupWitness(index=3, label="Pounce", gem_name="Pounce", is_meta=False, gems=["Pounce", "Voltaic Mark"]),
+        ],
+    )
+    m_fz = {"name": "Freezing Mark", "enableGlobal1": False}
+    m_vm = {"name": "Voltaic Mark", "enableGlobal1": False}
+    verifier.restore_earned_mark_buffs([m_fz, m_vm], fb_dc, neutral_hosted, one_button=False)
+    assert m_fz["enableGlobal1"] is False and m_vm["enableGlobal1"] is False
+
+    # Manual standalone Freezing Mark IS restored when earned
+    neutral_manual = EvaluationResult(
+        True, 95, "Ranger", "Deadeye", "Ice Shot", 0, 0,
+        stats=_stats(speed=3.0),
+        group_witnesses=[
+            GroupWitness(index=1, label="Main", gem_name="Ice Shot", speed=3.0),
+            GroupWitness(index=2, label="Mark", gem_name="Freezing Mark", is_mark=True, gems=["Freezing Mark"]),
+        ],
+    )
+    m_manual = {"name": "Freezing Mark", "enableGlobal1": False}
+    verifier.restore_earned_mark_buffs([m_manual], fb_dc, neutral_manual, one_button=False)
+    assert m_manual["enableGlobal1"] is True
+
+    # Experimental (`hosted_mark_activation_buff` allowed): hosted Marks DO restore when earned
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, p="", *a, **k: True if r == "hosted_mark_activation_buff" else orig_allowed(r, p, *a, **k),
+    )
+    verifier.restore_earned_mark_buffs([m_fz, m_vm], fb_dc, neutral_hosted, one_button=False)
+    assert m_fz["enableGlobal1"] is True and m_vm["enableGlobal1"] is True
+
+    # 4. _activation_rates uses release_period (NOT 10x raw stage speed) for Flameblast
+    fb_gem = gd.find_gem("Flameblast")
+    gw_fb = GroupWitness(index=1, label="Main", gem_name="Flameblast", speed=4.0, max_stages=10, electrocute_buildup_per_use=10.0)
+    rates = verifier._activation_rates(
+        _stats(speed=4.0, electrocute_buildup_avg=10.0), [gw_fb],
+        verifier.FreezeDutyCycle(can_freeze_pinnacle=False, is_consume_payoff=False, primer_buildup_rate_pct_per_sec=0.0),
+        main_gem=fb_gem,
+    )
+    # 10 stages / 4.0 + 0.60s release = 3.10s -> 10.0 / 3.10 = 3.226%/s (NOT 40.0%/s!)
+    assert rates["voltaic mark"] == pytest.approx(10.0 / 3.10, rel=1e-2)
+
+    # 5. site_mechanics inspects hosted gems (gems[1]), not just gems[0]
+    variant = {
+        "mechanicEvidence": {"suppressedMarks": ["Freezing Mark"], "freeze": False},
+        "skillGroups": [
+            {"gems": [{"n": "Ice Shot"}]},
+            {"gems": [{"n": "Called Shots"}, {"n": "Freezing Mark"}], "bossSetup": True},
+        ],
+    }
+    apply_variant_mechanics(variant, [], "Ice Shot", "", "freeze")
+    assert variant["skillGroups"][1]["bossSetup"] is False
+
+
+# ---------------------------------------------------------------------------
+# 44. Flameblast (`flameblast_release_time`): Ignite pack _use_seconds, no Burgeon screening=3, 0.49s floor
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c5_flameblast_pack_use_seconds_burgeon_and_min_channel_floor(gd):
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.scoring import realized_cycle_dps_multiplier
+
+    fb_gem = gd.find_gem("Flameblast")
+    # 1. Ignite Flameblast pack `_use_seconds` must preserve full 0.60s release lock (2.60s, NOT 2.07s!)
+    st_ign = _stats(effective_dps=100_000.0, total_dot_dps=85_000.0, ignite_dps=85_000.0, speed=5.0)
+    opt = sim.PackClearOption(mode="main", gem=fb_gem, stats=st_ign)
+    prepared = sim._prepare_clear_option(opt)
+    use_s = prepared[5]
+    assert use_s == pytest.approx(2.60, abs=0.02), f"Ignite Flameblast pack use_s must keep 0.60s lock, got {use_s}"
+
+    # 2. scoring.realized_cycle_dps_multiplier clamps chan_s >= 0.49s at extreme cast speed
+    #    At spd=40/s: 10/40 = 0.25s, clamped to 0.49s -> rate = 0.49 / (0.49 + 0.60) = 0.4495 (NOT 0.25/0.85 = 0.294!)
+    mult_fast = realized_cycle_dps_multiplier(fb_gem, 40.0, 0.0)
+    assert mult_fast == pytest.approx(0.49 / 1.09, abs=1e-4)
+
+    # 3. _build_spec_dict must NOT blindly inject multiplierChannelling=3 on Flameblast during support screening
+    witch = gd.find_class("Witch")
+    lich = gd.find_ascendancy(witch, "Lich")
+    gear = synthesize_gear_plan(gd, fb_gem, tier_name="endgame", char_level=95, ascendancy_name="Lich")
+    burgeon = gd.gems_by_name.get("Burgeon II") or gd.gems_by_name.get("Burgeon I")
+    sups = [burgeon] if burgeon else []
+    spec = optimizer._build_spec_dict(witch, lich, 95, fb_gem, sups, [], gear, [], {}, 20, 20, dict(HONEST_BOSS_CONFIG), game_data=gd)
+    assert "multiplierChannelling" not in spec["config"]
+
+
+# ---------------------------------------------------------------------------
+# 45. Elemental Storm (`elemental_storm_trigger_budget`): excluded from Official boss_witnesses
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c5_elemental_storm_excluded_from_official_boss_witnesses(gd, monkeypatch):
+    from poe2_engine import official_credit
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+
+    spark = gd.find_gem("Spark")
+    gw_main = GroupWitness(index=1, label="Main", gem_name="Spark", speed=2.0, shock_chance=0.0, chill_chance=0.0)
+    gw_storm = GroupWitness(
+        index=2, label="Ascendancy (Elemental Storm)", gem_name="Elemental Storm",
+        granted_effect_id="ElementalStormPlayer", stat_set=3, speed=4.0,
+        shock_chance=100.0, chill_chance=100.0, ignite_chance=100.0, freeze_buildup_per_use=50.0,
+    )
+    # Official mode: Elemental Storm is stripped from boss_witnesses -> zero unearned Shock/Chill/Ignite/Freeze!
+    bw_off = verifier.boss_witnesses([gw_main, gw_storm], one_button=False)
+    assert all(w.gem_name != "Elemental Storm" for w in bw_off)
+    cfg_off, _ = verifier.witness_earned_config(
+        dict(HONEST_BOSS_CONFIG), spark, [], [], _stats(speed=2.0, shock_chance=0.0, ignite_chance=0.0),
+        group_witnesses=[gw_main, gw_storm], game_data=gd,
+    )
+    assert not cfg_off.get("conditionEnemyShocked")
+    assert not cfg_off.get("conditionEnemyChilled")
+    assert not cfg_off.get("conditionEnemyIgnited")
+
+    # Experimental (`elemental_storm_trigger_budget` allowed): kept in boss_witnesses
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, p="", *a, **k: True if r == "elemental_storm_trigger_budget" else orig_allowed(r, p, *a, **k),
+    )
+    bw_exp = verifier.boss_witnesses([gw_main, gw_storm], one_button=False)
+    assert any(w.gem_name == "Elemental Storm" for w in bw_exp)
+
+
+# ---------------------------------------------------------------------------
+# 46. Item-granted main skill (`item_granted_main_skill`): Official gate, statSet=2 block, & general from_item check
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c5_item_granted_main_skill_official_gate_and_statset2_block(gd, pob_worker):
+    import copy as _copy
+    from poe2_engine.config import BUDGET_TIERS, HONEST_BOSS_CONFIG
+    from poe2_engine.economy import EconomySnapshot
+    from poe2_engine.gear import synthesize_gear_plan
+    from poe2_engine.research_search import experiment
+    from poe2_engine.trainer import _apply_saved_uniques, _resolve_blueprint_uniques
+
+    ttr = gd.find_gem("Tear Through Reality")
+    cls = gd.find_class("Monk")
+    asc = gd.find_ascendancy(cls, "Acolyte of Chayula")
+    econ = EconomySnapshot(league="Test", fetched_at=0.0, unique_prices_divine={"Benevolence": 3.0})
+    rare_g = synthesize_gear_plan(gd, ttr, tier_name="endgame", char_level=95, economy=econ,
+                                  ascendancy_name="Acolyte of Chayula", weapon_type_override="One Hand Sword")
+    uniques, _, _ = _resolve_blueprint_uniques(gd, econ, ["Benevolence"])
+    benev_gear = _apply_saved_uniques(gd, rare_g, uniques, main_skill="Tear Through Reality", tier_name="endgame")
+
+    # Build spec with Benevolence equipped
+    with experiment({"item_granted_main_skill"}):
+        spec = optimizer._build_spec_dict(cls, asc, 95, ttr, [], [], benev_gear, [], {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+
+    # 1. Official mode (rule closed): imported Tear Through Reality MUST be hard-rejected!
+    rep_off = verifier.verify_build_spec(pob_worker, gd, spec, ttr, tier=BUDGET_TIERS["endgame"])
+    assert not rep_off.valid
+    assert "unverified_item_granted_main_skill:Tear Through Reality" in rep_off.hard_violations
+
+    # 2. Even with rule open, statSet=2 (Ready Stance Tear 885%) MUST be hard-rejected!
+    spec_ss2 = _copy.deepcopy(spec)
+    spec_ss2["skills"][0]["gems"][0]["statSet"] = 2
+    with experiment({"item_granted_main_skill"}):
+        rep_ss2 = verifier.verify_build_spec(pob_worker, gd, spec_ss2, ttr, tier=BUDGET_TIERS["endgame"])
+    assert not rep_ss2.valid
+    assert "unverified_stat_set:Tear Through Reality:2" in rep_ss2.hard_violations
+
+    # 3. Non-whitelisted `from_item` skill (Siege of Sands) without its granting item is rejected!
+    siege = gd.gems_by_name.get("Siege of Sands")
+    if siege is not None and siege.from_item:
+        spec_siege = optimizer._build_spec_dict(cls, asc, 95, siege, [], [], rare_g, [], {}, 20, 20, HONEST_BOSS_CONFIG, game_data=gd)
+        spec_siege["skills"][0]["enabled"] = True
+        rep_siege = verifier.verify_build_spec(pob_worker, gd, spec_siege, siege, tier=BUDGET_TIERS["endgame"])
+        assert f"main_skill_without_its_item:{siege.name}" in rep_siege.hard_violations
+
+
+# ---------------------------------------------------------------------------
+# 47. Comet charged payoffs (`comet_charged_payoffs`): takes_found_power, Price of Power, & ungated usePowerCharges
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c5_comet_charged_payoffs_price_of_power_and_power_gate(gd, monkeypatch):
+    from poe2_engine import official_credit
+    from poe2_engine.charge_cycle import takes_found_power
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+
+    comet = gd.find_gem("Comet")
+    st_plain = _stats(speed=1.5, skill_flags={"spell": True})
+    st_pop = _stats(speed=1.5, skill_flags={"spell": True}, allocated_asc_notables=["Price of Power"])
+    st_sk = _stats(speed=1.5, skill_flags={"spell": True}, allocated_asc_notables=["Steward of Kulemak"])
+
+    # 1. takes_found_power detects Price of Power, Steward of Kulemak, Spell Totem, Flame Breath, Charge Regulation, Potential
+    assert takes_found_power(gd, comet, [], st_plain, ()) is False
+    assert takes_found_power(gd, comet, [], st_pop, ()) is True
+    assert takes_found_power(gd, comet, [], st_sk, ()) is True
+    assert takes_found_power(gd, comet, [], st_plain, ("charge regulation",)) is True
+    assert takes_found_power(gd, comet, ["Potential"], st_plain, ()) is True
+    for nm in ("Spell Totem", "Flame Breath", "Pinnacle of Power", "Hollow Form", "Falling Thunder", "Oil Barrage"):
+        g = gd.gems_by_name.get(nm)
+        if g is not None:
+            assert takes_found_power(gd, g, [], _stats(), ()) is True, nm
+
+    # 2. Official mode: verifier & optimizer MUST NOT grant usePowerCharges from Lingering Illusion / Siphoning Strike / Ailith's Chimes
+    util_li = [{"label": "Lingering Illusion", "enabled": True, "gems": [{"name": "Lingering Illusion"}]}]
+    util_ss = [{"label": "Siphoning", "enabled": True, "gems": [{"name": "Siphoning Strike"}]}]
+    cfg_v_li, _ = verifier.witness_earned_config(dict(HONEST_BOSS_CONFIG), comet, [], util_li, st_pop, game_data=gd)
+    cfg_o_li = optimizer.infer_earned_config(dict(HONEST_BOSS_CONFIG), comet, [], util_li, eval_stats=st_pop)
+    cfg_v_ss, _ = verifier.witness_earned_config(dict(HONEST_BOSS_CONFIG), comet, [], util_ss, _stats(shock_chance=100.0, speed=3.0), game_data=gd)
+    assert not cfg_v_li.get("usePowerCharges")
+    assert not cfg_o_li.get("usePowerCharges")
+    assert not cfg_v_ss.get("usePowerCharges")
+
+    # 3. Even when `comet_charged_payoffs` IS allowed experimentally, Lich `Price of Power` MUST STILL NOT get permanent usePowerCharges!
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, p="", *a, **k: True if r == "comet_charged_payoffs" else orig_allowed(r, p, *a, **k),
+    )
+    cfg_v_pop_exp, _ = verifier.witness_earned_config(dict(HONEST_BOSS_CONFIG), comet, [], util_li, st_pop, game_data=gd)
+    cfg_v_plain_exp, _ = verifier.witness_earned_config(dict(HONEST_BOSS_CONFIG), comet, [], util_li, st_plain, game_data=gd)
+    assert not cfg_v_pop_exp.get("usePowerCharges"), "Price of Power consumes a Power Charge on every cast"
+    assert cfg_v_plain_exp.get("usePowerCharges") is True, "Positive control: non-consuming build earns Power Charges when allowed"
+
+
+# ---------------------------------------------------------------------------
+# 48. Repeat immobilisation (`comet_repeat_immobilisation`): buildup-only CC, working_share OOM scaling, & HeavyStun export
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c5_comet_repeat_immobilisation_buildup_and_oom_cc_parity(gd, pob_worker, monkeypatch):
+    from poe2_engine import sim_native
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+
+    comet = gd.find_gem("Comet")
+    sunder = gd.find_gem("Sunder")
+
+    # 1. Tag-only Cold (0 freeze buildup), Slam (0 heavy stun buildup), & CannotStun/CannotElectrocute earn ZERO CC!
+    st_zero_cold = _stats(cold_dps=100_000.0, effective_dps=100_000.0, freeze_buildup_avg=0.0, freeze_chance=0.0)
+    st_zero_slam = _stats(physical_dps=100_000.0, effective_dps=100_000.0, heavy_stun_buildup_avg=0.0)
+    st_no_stun = _stats(physical_dps=100_000.0, effective_dps=100_000.0, heavy_stun_buildup_avg=50.0, cannot_stun=True)
+    st_no_elec = _stats(lightning_dps=100_000.0, effective_dps=100_000.0, electrocute_buildup_avg=50.0, cannot_electrocute=True)
+    st_real_stun = _stats(physical_dps=100_000.0, effective_dps=100_000.0, heavy_stun_buildup_avg=40.0)
+    st_real_fz = _stats(cold_dps=100_000.0, effective_dps=100_000.0, freeze_buildup_avg=35.0, freeze_chance=35.0)
+
+    assert sim.frozen_shares(st_zero_cold, {"cold", "spell"}) == (0.0, 0.0)
+    assert sim._compute_exposure_profile(st_zero_cold, comet, 4.0)["cc_pack_frac"] == 0.0
+    assert sim._compute_exposure_profile(st_zero_slam, sunder, 4.0)["cc_pack_frac"] == 0.0
+    assert sim._compute_exposure_profile(st_no_stun, sunder, 4.0)["cc_pack_frac"] == 0.0
+    assert sim._compute_exposure_profile(st_no_elec, comet, 4.0)["cc_pack_frac"] == 0.0
+    assert sim._compute_exposure_profile(st_real_stun, sunder, 4.0)["cc_pack_frac"] == pytest.approx(0.40)
+    assert sim._compute_exposure_profile(st_real_fz, comet, 4.0)["cc_pack_frac"] > 0.50
+
+    def _prep_boss(st_obj, gem_obj):
+        return sim._PreparedBossSetup(st_obj, gem_obj, 1.0, "softcore", False, "competent", None, None, None)
+
+    prep_zero_cold = _prep_boss(st_zero_cold, comet)
+    prep_zero_slam = _prep_boss(st_zero_slam, sunder)
+    prep_no_stun = _prep_boss(st_no_stun, sunder)
+    prep_real_stun = _prep_boss(st_real_stun, sunder)
+    assert prep_zero_cold.cc_rate_per_s == 0.0
+    assert prep_zero_slam.cc_rate_per_s == 0.0
+    assert prep_no_stun.cc_rate_per_s == 0.0
+    assert prep_real_stun.cc_rate_per_s == pytest.approx(0.060)
+
+    # 2. Bit-exact Python == C parity with working_share-scaled boss CC (including OOM / low-mana throttle!)
+    st_oom_fz = _stats(
+        life=3500.0, energy_shield=1500.0, mana=200.0, mana_unreserved=200.0, mana_regen=10.0,
+        mana_cost=180.0, speed=2.0, effective_dps=300_000.0, cold_dps=300_000.0,
+        freeze_buildup_avg=40.0, freeze_chance=40.0,
+    )
+    orig_avail = sim_native.is_available
+    monkeypatch.setattr(sim_native, "is_available", lambda: False)
+    py_res = sim.simulate_boss_encounter(st_oom_fz, "map_boss_t15", runs=30, seed=7701, main_gem=comet)
+    monkeypatch.setattr(sim_native, "is_available", orig_avail)
+    assert sim_native.is_available()
+    c_res = sim.simulate_boss_encounter(st_oom_fz, "map_boss_t15", runs=30, seed=7701, main_gem=comet)
+    assert py_res == c_res
+
+    # 3. Live PoBWorker exports heavyStunBuildupAvg > 0 on a physical Slam with a 2H Mace
+    mace = "Rarity: NORMAL\nTwo Hand Mace\nSmithing Hammer\nQuality: 20\nPhysical Damage: 250-450\n"
+    ev_slam = pob_worker.evaluate_spec({
+        "classId": 4, "ascendancyId": 0, "level": 90, "nodes": [],
+        "items": [{"slot": "Weapon 1", "raw": mace}], "config": dict(HONEST_BOSS_CONFIG),
+        "mainSocketGroup": 1, "includeGroupWitness": True,
+        "skills": [{"gems": [{"name": "Sunder", "level": 20, "quality": 0}], "includeInFullDPS": True}],
+    })
+    assert ev_slam.ok and ev_slam.stats.heavy_stun_buildup_avg > 0.0
+    assert ev_slam.group_witnesses and ev_slam.group_witnesses[0].heavy_stun_buildup_avg > 0.0
+
+
+# ---------------------------------------------------------------------------
+# 49. Simultaneous buffs & Ice Bite (`comet_simultaneous_buffs` & `ice_bite_linked_freeze_buff`)
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c5_ice_bite_official_zero_credit_and_frozen_recently_decoupled(gd, pob_worker, monkeypatch):
+    from poe2_engine import official_credit
+    from poe2_engine.config import HONEST_BOSS_CONFIG
+
+    comet = gd.find_gem("Comet")
+    bf_sup = gd.find_gem("Biting Frost II")
+    # 1. Freeze-consuming payoff (Comet + Biting Frost at 10%/s primer -> ~18% uptime):
+    #    conditionEnemyFrozen=True for the payoff, but conditionFrozenEnemyRecently MUST BE FALSE!
+    gw_main = GroupWitness(index=1, label="Main", gem_name="Comet", speed=1.0, freeze_buildup_per_use=0.0)
+    gw_primer = GroupWitness(index=2, label="Primer", gem_name="Frost Bomb", speed=1.0, freeze_buildup_per_use=10.0)
+    st_bf = _stats(speed=1.0, freeze_buildup_avg=0.0, consumes_freeze=True)
+    cfg_v, _ = verifier.witness_earned_config(
+        dict(HONEST_BOSS_CONFIG), comet, [], [], st_bf, group_witnesses=[gw_main, gw_primer],
+        supports=[bf_sup], game_data=gd,
+    )
+    cfg_o = optimizer.infer_earned_config(
+        dict(HONEST_BOSS_CONFIG), comet, [], [], eval_stats=st_bf, group_witnesses=[gw_main, gw_primer],
+        supports=[bf_sup],
+    )
+    assert cfg_v.get("conditionEnemyFrozen") is True
+    assert not cfg_v.get("conditionFrozenEnemyRecently")
+    assert cfg_o.get("conditionEnemyFrozen") is True
+    assert not cfg_o.get("conditionFrozenEnemyRecently")
+
+    # 2. Live PoBWorker: Ice Bite II grants 0% extra Cold in Official mode even if conditionFrozenEnemyRecently=True,
+    #    and grants > +15% extra Cold when `ice_bite_linked_freeze_buff` is explicitly allowed!
+    def _eval_comet(with_ib: bool):
+        skills = [{"gems": [{"name": "Comet", "level": 20, "quality": 0}], "includeInFullDPS": True}]
+        if with_ib:
+            skills.append({"gems": [{"name": "Frostbolt", "level": 20, "quality": 0}, {"name": "Ice Bite II", "level": 1, "quality": 0}], "includeInFullDPS": False})
+        return pob_worker.evaluate_spec({
+            "classId": 1, "ascendancyId": 0, "level": 90, "nodes": [], "items": [],
+            "config": {"conditionFrozenEnemyRecently": True},
+            "mainSocketGroup": 1, "skills": skills,
+        })
+
+    base_c = _eval_comet(False)
+    ib_off = _eval_comet(True)
+    assert base_c.ok and ib_off.ok
+    assert ib_off.stats.average_damage == pytest.approx(base_c.stats.average_damage, rel=1e-4)
+
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, p="", *a, **k: True if r == "ice_bite_linked_freeze_buff" else orig_allowed(r, p, *a, **k),
+    )
+    ib_exp = _eval_comet(True)
+    assert ib_exp.stats.average_damage > base_c.stats.average_damage * 1.15
+
+
+# ---------------------------------------------------------------------------
+# 50. Eye of Winter Exposure (`eye_winter_exposure`): no dead auto-socket, no Frost Bomb Cold Exposure, paid Combo
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c5_eye_winter_exposure_no_dead_auto_socket_and_combo_cost(gd):
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+
+    comet = gd.find_gem("Comet")
+    # 1. Official mode: _pick_utility_skill_groups MUST NOT auto-socket dead Exposure (Eye of Winter) onto Comet!
+    u_comet = optimizer._pick_utility_skill_groups(gd, comet, 20, 20, weapon_type="Wand")
+    assert not any("Exposure (Eye of Winter)" in g["label"] for g in u_comet)
+
+    # 2. Frost Bomb must NEVER be linked with Cold Exposure support (it has innate Exposure)
+    fm = gd.find_gem("Skeletal Frost Mage")
+    u_fm = optimizer._pick_utility_skill_groups(gd, fm, 20, 20, max_spirit=240, weapon_type="Sceptre")
+    for grp in u_fm:
+        gnames = [g.get("name", "") for g in (grp.get("gems") or ())]
+        if gnames and gnames[0] == "Frost Bomb":
+            assert "Cold Exposure" not in gnames
+
+    # 3. Combo (Eye of Winter) in evaluate_paid_boss_cycle bills real cast time & 195 Mana/cast (not 0.0!)
+    snap = gd.find_gem("Snap")
+    st_snap = _stats(speed=2.0, mana=250.0, mana_unreserved=250.0, mana_regen=40.0, mana_cost=40.0, effective_dps=100_000.0)
+    gw_snap = GroupWitness(index=1, label="Main", gem_name="Snap", speed=2.0, mana_cost=40.0)
+    gw_eow_cheap = GroupWitness(
+        index=2, label="Combo (Eye of Winter)", gem_name="Eye of Winter",
+        speed=0.5, action_rate=0.5, mana_cost=10.0, freeze_buildup_avg=50.0,
+    )
+    gw_eow_real = GroupWitness(
+        index=2, label="Combo (Eye of Winter)", gem_name="Eye of Winter",
+        speed=0.5, action_rate=0.5, mana_cost=195.0, freeze_buildup_avg=50.0,
+    )
+    p_cheap = evaluate_paid_boss_cycle(snap, [], st_snap, [gw_snap, gw_eow_cheap], game_data=gd)
+    p_real = evaluate_paid_boss_cycle(snap, [], st_snap, [gw_snap, gw_eow_real], game_data=gd)
+    assert p_real.mana_throttle_mult < p_cheap.mana_throttle_mult, "195-Mana Eye of Winter must bill real partner_mana"
+    assert p_real.realized_paid_dps < p_cheap.realized_paid_dps
+
+
+# ---------------------------------------------------------------------------
+# 51. Comet close-cast control (`comet_close_cast_control`): _credited_backflip_m official_credit hook
+# ---------------------------------------------------------------------------
+
+
+def test_v339_c5_comet_close_cast_control_backflip_hook(monkeypatch):
+    from types import SimpleNamespace
+    from poe2_engine import official_credit
+
+    geo = SimpleNamespace(backflip_trigger_m=3.0, backflip_m=3.0, backflip_displacement_m=2.0)
+    assert sim._credited_backflip_m(geo) == 0.0
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, p="", *a, **k: True if r == "comet_close_cast_control" else orig_allowed(r, p, *a, **k),
+    )
+    assert sim._credited_backflip_m(geo) == pytest.approx(2.0)
+
+

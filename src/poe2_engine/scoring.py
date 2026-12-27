@@ -138,7 +138,8 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float, la
     # 4d. Channel-release stage skills (Flameblast 0.6s end anim after ChannelTime, Snipe timed bow release, Worldcutter):
     #     engine_bridge.lua already divides TotalDPS by PoB2 ChannelTime; here account for the 0.60s release animation lock.
     if mlow == "flameblast":
-        chan_s = 10.0 / spd
+        stages = max(1, int(getattr(main_gem, "max_stages", 10) or 10))
+        chan_s = max(0.49, stages / spd)  # PoE2 1.0.1 base_minimum_channel_time_ms = 490
         rate = min(1.0, chan_s / (chan_s + 0.60))
         return rate + (1.0 - rate) * lasting  # the Ignite outlasts the release
     if mlow in ("snipe", "worldcutter") or ("channelling" in tags and "stages" in tags and "sustained" not in tags):

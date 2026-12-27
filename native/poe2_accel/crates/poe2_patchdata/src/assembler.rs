@@ -1242,7 +1242,7 @@ impl PatchData {
         }
 
         // 4 & 5. Resolve Main Active Skill (+ MinionConfig & innate minion_db!) via shared helper
-        let (mut main_skill_cfg, applied_supports) = self.assemble_skill_group_into(
+        let (mut main_skill_cfg, applied_supports, main_stage_mult_id) = self.assemble_skill_group_into(
             req.main_gem_idx,
             req.main_gem_level,
             req.main_gem_quality,
@@ -1299,7 +1299,7 @@ impl PatchData {
                 g_m_tags.clear();
                 g_m_vlst.clear();
                 g_m_ramp.clear();
-                let (grp_skill, _) = self.assemble_skill_group_into(
+                let (grp_skill, _, _) = self.assemble_skill_group_into(
                     grp_req.gem_idx,
                     grp_req.gem_level,
                     grp_req.gem_quality,
@@ -1495,9 +1495,23 @@ impl PatchData {
         set_mult(&mut env.ctx.player_multipliers, ci.mult_curr_life_pct, 100.0);
         set_mult(&mut env.ctx.player_multipliers, ci.mult_curr_mana_pct, 100.0);
         set_mult(&mut env.ctx.player_multipliers, ci.mult_curr_es_pct, 100.0);
+        if let Some(mid) = main_stage_mult_id {
+            if env.skill.max_stages > 0.0 {
+                set_mult(&mut env.ctx.player_multipliers, Some(mid), env.skill.max_stages);
+            }
+        }
         for &(mid, val) in &req.active_multipliers {
             if (mid as usize) < env.ctx.player_multipliers.len() {
                 env.ctx.player_multipliers[mid as usize] = val;
+                if main_stage_mult_id == Some(mid) && env.skill.flags.channel_release && val > 0.0 {
+                    let clamped = if env.skill.max_stages > 0.0 {
+                        f64_min(val, env.skill.max_stages)
+                    } else {
+                        val
+                    };
+                    env.skill.channel_time_multiplier = clamped;
+                    env.skill.hit_time_multiplier = clamped;
+                }
             }
         }
 
@@ -1593,7 +1607,7 @@ impl PatchData {
         m_tags: &mut Vec<ModTag>,
         m_vlst: &mut Vec<u32>,
         m_ramp: &mut Vec<(f64, f64)>,
-    ) -> Result<(ActiveSkillConfig, u32), PatchDataError> {
+    ) -> Result<(ActiveSkillConfig, u32, Option<u32>), PatchDataError> {
         let gem = self
             .gems
             .get(gem_idx as usize)
@@ -1651,10 +1665,12 @@ impl PatchData {
 
         // Emit linked support gem mods into `s_mods`
         let mut applied_supports = 0u32;
+        let dmg_stat_id = self.well_known_stats.damage;
         for &sup_idx in support_gem_idxs {
             if let Some(sup) = self.gems.get(sup_idx as usize) {
                 if sup.level_count > 0 {
                     if let Some(sgl) = self.gem_levels.get(sup.level_start as usize) {
+                        let start_idx = s_mods.len();
                         self.emit_mods(
                             self.mod_slice(sgl.mod_start, sgl.mod_len),
                             s_mods,
@@ -1664,11 +1680,50 @@ impl PatchData {
                             None,
                             1.0,
                         );
+                        // Parity guard with `engine_bridge.lua`: Controlled Destruction's MORE hit damage
+                        // applies ONLY to Spells, never to Attack skills of Spectres/Companions.
+                        if self.str_by_id(sup.granted_id_str_id) == "SupportControlledDestructionPlayer" {
+                            for m in &mut s_mods[start_idx..] {
+                                if m.stat_id == dmg_stat_id
+                                    && m.kind() == ModType::More
+                                    && (m.flags & ModFlag::Hit) != 0
+                                    && (m.flags & ModFlag::Spell) == 0
+                                {
+                                    m.flags |= ModFlag::Spell;
+                                }
+                            }
+                        }
                         applied_supports += 1;
                     }
                 }
             }
         }
+
+        // Resolve stage metadata (`Multiplier:*MaxStages` -> `max_stages`, `channel_time_multiplier`,
+        // `hit_time_multiplier`, and stage multiplier ID) for staged channel-release skills such as Flameblast.
+        let mut max_stages = 0.0f64;
+        let mut stage_mult_id: Option<u32> = None;
+        if !self.stage_max_stats.is_empty() {
+            for &(st_id, mult_opt) in &self.stage_max_stats {
+                let mut sum = 0.0f64;
+                for m in s_mods.iter() {
+                    if m.stat_id == st_id && m.kind() == ModType::Base {
+                        sum += m.value;
+                    }
+                }
+                if sum > max_stages {
+                    max_stages = sum;
+                    stage_mult_id = mult_opt;
+                }
+            }
+        }
+        let is_channel_release = (glvl.extra_flags & GLVL_FLAG_CHANNEL_RELEASE) != 0
+            || (((gem.flags & GEM_FLAG_CHANNEL) != 0) && (glvl.min_channel_time > 0.0 || max_stages > 0.0));
+        let stage_time_mult = if is_channel_release && max_stages > 0.0 {
+            max_stages
+        } else {
+            0.0
+        };
 
         let is_attack = (gem.flags & GEM_FLAG_ATTACK) != 0;
         let is_spell = (gem.flags & GEM_FLAG_SPELL) != 0;
@@ -1989,7 +2044,7 @@ impl PatchData {
                 shield_attack: is_shield_attack,
                 weapon1_attack: is_attack && (weapon1.present || !is_shield_attack),
                 weapon2_attack: is_attack && (is_dual_wielding || is_shield_attack),
-                channel_release: (glvl.extra_flags & GLVL_FLAG_CHANNEL_RELEASE) != 0,
+                channel_release: is_channel_release,
                 combines_hits_when_dw: (glvl.extra_flags & GLVL_FLAG_COMBINES_HITS_DW) != 0,
                 double_hits_when_dw: (glvl.extra_flags & GLVL_FLAG_DOUBLE_HITS_DW) != 0,
                 attack_speed_cannot_be_modified: (glvl.extra_flags & GLVL_FLAG_FIXED_ATK_SPEED) != 0,
@@ -2033,9 +2088,9 @@ impl PatchData {
             quantity_multiplier: 1.0,
             cull_multiplier: 1.0,
             reservation_dps_multiplier: 1.0,
-            max_stages: 0.0,
-            channel_time_multiplier: 0.0,
-            hit_time_multiplier: 0.0,
+            max_stages,
+            channel_time_multiplier: stage_time_mult,
+            hit_time_multiplier: stage_time_mult,
             min_channel_time: glvl.min_channel_time as f64,
             hit_time_override: glvl.hit_time_override as f64,
             time_override: 0.0,
@@ -2063,7 +2118,7 @@ impl PatchData {
             trigger_max_energy: 0.0,
             minion: minion_cfg,
         };
-        Ok((cfg, applied_supports))
+        Ok((cfg, applied_supports, stage_mult_id))
     }
 
     /// Assemble a standalone `poe2_moddb::BuildSnapshot` (`ModDbSnapshot`) ready to feed

@@ -1984,8 +1984,8 @@ SIM_EXPORT int32_t boss_trial_loop_c(
                     damage_dealt += dmg;
                 }
 
-                if (p->cc_rate_per_s > 0.0 && boss_cc_timer <= 0.0 && boss_hp > 0.0 && dodge_dps_scale > 0.0) {
-                    cc_buildup += p->cc_rate_per_s * dt;
+                if (p->cc_rate_per_s > 0.0 && boss_cc_timer <= 0.0 && boss_hp > 0.0 && working_share > 0.0) {
+                    cc_buildup += (p->cc_rate_per_s * dt) * working_share;
                     if (cc_buildup >= cc_threshold) {
                         cc_buildup = 0.0;
                         boss_cc_timer = p->cc_duration_s;

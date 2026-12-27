@@ -179,11 +179,25 @@ def compute_freeze_duty_cycle(
     unfrozen_fallback_dps: float | None = None,
 ) -> FreezeDutyCycle:
     """Compute PoB2-witnessed Pinnacle Freeze capability & paid setup-switch-reload-mana duty cycle."""
+    from .official_credit import allowed as _oc_es_allowed
+
+    filtered_gws = group_witnesses
+    if group_witnesses and any(
+        str(getattr(gw, "granted_effect_id", "") or "") == "ElementalStormPlayer"
+        or str(gw.gem_name or "").strip().lower() == "elemental storm"
+        for gw in group_witnesses
+    ):
+        if not _oc_es_allowed("elemental_storm_trigger_budget", "", actor="Elemental Storm", source="verifier"):
+            filtered_gws = [
+                gw for gw in group_witnesses
+                if str(getattr(gw, "granted_effect_id", "") or "") != "ElementalStormPlayer"
+                and str(gw.gem_name or "").strip().lower() != "elemental storm"
+            ]
     paid = evaluate_paid_boss_cycle(
         main_gem=main_gem,
         main_supports=main_supports,
         stats=stats,
-        group_witnesses=group_witnesses,
+        group_witnesses=filtered_gws,
         game_data=game_data,
         one_button=one_button,
         unfrozen_fallback_dps=unfrozen_fallback_dps,
@@ -269,7 +283,7 @@ def has_manual_recent_mark(
     """
     if one_button:
         return False
-    _TRIG_HOSTS = ("called shots", "hand of chayula", "cast on ", "cast when ", "weaver's trap")
+    _TRIG_HOSTS = ("called shots", "hand of chayula", "pounce", "cast on ", "cast when ", "weaver's trap")
     if group_witnesses:
         for gw in group_witnesses:
             if not gw.is_mark or gw.is_meta or gw.is_reservation or (gw.trigger_rate or 0.0) > 0.0:
@@ -354,12 +368,31 @@ def _loud_warcries(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
             and str(g["gems"][0].get("name", "")).endswith(" Cry")]
 
 
-def _activation_rates(stats: BuildStats, witnesses: list[GroupWitness], freeze: FreezeDutyCycle) -> dict[str, float]:
+def _activation_rates(
+    stats: BuildStats,
+    witnesses: list[GroupWitness],
+    freeze: FreezeDutyCycle,
+    main_gem: GemInfo | None = None,
+) -> dict[str, float]:
+    from .rotation_optimizer import release_period
+
+    def _effective_rate(gw: GroupWitness | None, raw_speed: float, gem_obj: GemInfo | None = None) -> float:
+        rel = release_period(gem_obj, gw, raw_speed) if gw is not None else 0.0
+        gname = str((gem_obj.name if gem_obj is not None else (gw.gem_name if gw is not None else "")) or "").strip().lower()
+        if rel > 0.0:
+            cycle = rel + (0.60 if gname == "flameblast" else 0.0)
+            return 1.0 / cycle
+        return raw_speed
+
+    main_gw = next((gw for gw in witnesses if gw.index == 1), None)
+    main_spd = _effective_rate(main_gw, stats.speed, main_gem)
     freeze_rate = freeze.primer_buildup_rate_pct_per_sec if freeze.can_freeze_pinnacle else 0.0
-    electro_rate = max([stats.electrocute_buildup_avg * stats.speed] + [
-        gw.electrocute_buildup_per_use * gw.speed for gw in witnesses
+    electro_rate = max([stats.electrocute_buildup_avg * main_spd] + [
+        gw.electrocute_buildup_per_use * _effective_rate(gw, gw.speed) for gw in witnesses
     ])
-    pin_rate = max([stats.pin_buildup_avg * stats.speed] + [gw.pin_buildup_per_use * gw.speed for gw in witnesses])
+    pin_rate = max([stats.pin_buildup_avg * main_spd] + [
+        gw.pin_buildup_per_use * _effective_rate(gw, gw.speed) for gw in witnesses
+    ])
     return {
         "freezing mark": freeze_rate,
         "voltaic mark": electro_rate,
@@ -368,19 +401,41 @@ def _activation_rates(stats: BuildStats, witnesses: list[GroupWitness], freeze: 
 
 
 def restore_earned_mark_buffs(
-    suspended: list[dict[str, Any]], freeze: FreezeDutyCycle, neutral: EvaluationResult, one_button: bool,
+    suspended: list[dict[str, Any]],
+    freeze: FreezeDutyCycle,
+    neutral: EvaluationResult,
+    one_button: bool,
+    main_gem: GemInfo | None = None,
 ) -> None:
-    """Require independent buildup for at least 70% coverage of the ten-second buff."""
+    """Require independent buildup for at least 70% coverage of the ten-second buff.
+
+    Hosted Marks (inside Hand of Chayula, Called Shots, Pounce, etc.) are additionally gated behind
+    `hosted_mark_activation_buff` so Official mode grants zero unverified hosted Mark buff credit.
+    """
     if not suspended or one_button:
         return
+    from .official_credit import allowed as _oc_allowed
+
     hits = boss_witnesses(neutral.group_witnesses, one_button)
-    rates = _activation_rates(neutral.stats, hits, freeze)
+    rates = _activation_rates(neutral.stats, hits, freeze, main_gem=main_gem)
     for mark in suspended:
-        rate = rates.get(mark["name"].lower())
+        mname = mark["name"]
+        rate = rates.get(mname.lower())
         if rate is None:
             continue  # Sniper's Mark is one-shot consumed, never a permanent 10s activation buff
-        applied = any((w.is_mark and w.gem_name == mark["name"]) or (w.is_meta and mark["name"] in w.gems) for w in hits)
-        if rate * 10 >= 70 and applied:
+        manual_applied = any(w.is_mark and w.gem_name == mname for w in hits)
+        hosted_hosts = [
+            w for w in hits
+            if not (w.is_mark and w.gem_name == mname) and mname in (w.gems or ())
+        ]
+        hosted_applied = bool(
+            hosted_hosts
+            and _oc_allowed(
+                "hosted_mark_activation_buff", "",
+                actor=hosted_hosts[0].gem_name, action=mname, source="verifier",
+            )
+        )
+        if rate * 10 >= 70 and (manual_applied or hosted_applied):
             mark["enableGlobal1"] = True
 
 
@@ -470,18 +525,34 @@ def periodic_wither(witnesses: list[GroupWitness], seconds: float = 60.0) -> flo
 
 
 def boss_witnesses(witnesses: list[GroupWitness], one_button: bool) -> list[GroupWitness]:
-    return [
-        gw for gw in witnesses
-        if not (gw.label or "").strip().lower().startswith(("clear", "set-2 clear"))
-        and not gw.is_herald
-        and (not gw.is_reservation or gw.is_minion or gw.is_meta)
-        and (
-            not one_button
-            or gw.index == 1
-            or (gw.is_minion and gw.skewered <= 0 and "offering" not in str(gw.gem_name or "").strip().lower())
+    from .official_credit import allowed as _oc_allowed
+
+    allow_ele_storm: bool | None = None
+    out: list[GroupWitness] = []
+    for gw in witnesses:
+        if (gw.label or "").strip().lower().startswith(("clear", "set-2 clear")):
+            continue
+        if gw.is_herald:
+            continue
+        if gw.is_reservation and not (gw.is_minion or gw.is_meta):
+            continue
+        gw_ge = str(getattr(gw, "granted_effect_id", "") or "")
+        gw_name_low = str(gw.gem_name or "").strip().lower()
+        if gw_ge == "ElementalStormPlayer" or gw_name_low == "elemental storm":
+            if allow_ele_storm is None:
+                allow_ele_storm = _oc_allowed(
+                    "elemental_storm_trigger_budget", "", actor="Elemental Storm", source="verifier",
+                )
+            if not allow_ele_storm:
+                continue
+        if one_button and not (
+            gw.index == 1
+            or (gw.is_minion and gw.skewered <= 0 and "offering" not in gw_name_low)
             or gw.is_meta
-        )
-    ]
+        ):
+            continue
+        out.append(gw)
+    return out
 
 
 def has_sustained_shock(stats: BuildStats, active_witnesses: list[GroupWitness]) -> bool:
@@ -608,12 +679,19 @@ def witness_earned_config(
     freeze_dc = compute_freeze_duty_cycle(
         main_gem, supports or sup_names, stats, witnesses, one_button=one_button, game_data=game_data
     )
-    from .combat_mechanics import paid_affinity, stays_frozen
+    from .combat_mechanics import freeze_uptime, paid_affinity, stays_frozen
     if freeze_dc.can_freeze_pinnacle:
         cfg["conditionEnemyChilled"] = True
         if stays_frozen(stats, freeze_dc):
             cfg["conditionEnemyFrozen"] = True
-            cfg["conditionFrozenEnemyRecently"] = True
+            # Decouple `conditionFrozenEnemyRecently` from freeze-consuming payoffs (Biting Frost / Snap / etc.):
+            # a build consuming a Freeze once per 15-30s has NOT frozen an enemy in the last 4s continuously!
+            if (
+                not freeze_dc.is_consume_payoff
+                and not getattr(stats, "consumes_freeze", False)
+                and freeze_uptime(freeze_dc.primer_buildup_rate_pct_per_sec) >= 0.70
+            ):
+                cfg["conditionFrozenEnemyRecently"] = True
     else:
         # Chill needs no full buildup, only hits strong enough for 30%. Frost Bomb and Ice Nova Chill with their hits too.
         # Arctic Armour can retaliate against a melee attacker. A reservation
@@ -705,8 +783,10 @@ def witness_earned_config(
     from .rotation_optimizer import burgeon_seconds, release_period
     main_group = next((gw for gw in active_witnesses if gw.index == 1), None)
     # A charged channel hits once per release. PoB's speed counts its stages.
+    # Keep `burgeon_seconds` on channel duration, while `hit_speed` includes Flameblast's 0.60s release lock.
     release = release_period(main_gem, main_group, stats.speed)
-    hit_speed = 1 / release if release else max(0.25, stats.speed)
+    release_cycle = (release + 0.60) if (release > 0 and mlow == "flameblast") else release
+    hit_speed = 1 / release_cycle if release_cycle else max(0.25, stats.speed)
     channelled = burgeon_seconds(sup_names, release)
     if channelled is not None:
         cfg["multiplierChannelling"] = channelled
@@ -736,7 +816,10 @@ def witness_earned_config(
     crit_up_4s = _probabilistic_uptime(stats.crit_chance, hit_speed, 4.0)
     # snipers_mark_activation_reward cannot prove sustained charge supply.
     gen_frenzy = can_proc_cf
-    from .charge_cycle import independent_source, may_spend_frenzy, needs_frenzy, required_frenzy_charges, takes_found_frenzy
+    from .charge_cycle import (
+        independent_source, may_spend_frenzy, needs_frenzy,
+        required_frenzy_charges, takes_found_frenzy, takes_found_power,
+    )
     if may_spend_frenzy(game_data, main_gem):
         source = None if one_button or stats.resonance_keystone else independent_source(witnesses)
         if source and stats.frenzy_capacity > 0:
@@ -775,17 +858,27 @@ def witness_earned_config(
         )
     )
     from .combat_mechanics import illusion_charges
+    w1_low = str(getattr(stats, "equipped_weapon1_type", "") or "").strip().lower()
+    has_qstaff_for_siphon = (not w1_low) or ("quarterstaff" in w1_low)
+    allow_power_supply = _credit_allowed(
+        "comet_charged_payoffs", "", actor="PowerCharges", action=main_gem.name, source="verifier",
+    )
     gen_power = (
-        illusion_charges(equipped_names)
-        or ("siphoning strike" in equipped_names and bool(cfg.get("conditionEnemyShocked")))
+        (illusion_charges(equipped_names) and allow_power_supply)
+        or (
+            "siphoning strike" in equipped_names
+            and bool(cfg.get("conditionEnemyShocked"))
+            and has_qstaff_for_siphon
+            and allow_power_supply
+        )
         or (
             "profane ritual" in equipped_names
             and "sacrifice" in equipped_names
             and _credit_allowed("corpse_skills_need_corpses", "", actor="Sacrifice", action="Profane Ritual", source="verifier")
         )
-        or has_combo_power_chimes
+        or (has_combo_power_chimes and allow_power_supply)
     )
-    consumes_power_every_use = mlow in ("falling thunder", "flicker strike", "bonestorm", "oil barrage")
+    consumes_power_every_use = takes_found_power(game_data, main_gem, supports or (), stats, equipped_names)
     consumes_frenzy_every_use = takes_found_frenzy(game_data, main_gem, supports or ())
     if stats.resonance_keystone:
         if gen_frenzy and not consumes_power_every_use:
@@ -1285,13 +1378,50 @@ def verify_build_spec(
     if "hollow palm technique" in ks_low and st.has_equipped_weapon:
         _add_violation("hollow_palm_while_armed", "evict_dead_keystone:Hollow Palm Technique")
 
-    if is_item_main_skill(main_gem):
+    _asc_grants_main = False
+    if main_gem.from_item and not is_item_main_skill(main_gem):
+        from .data_extractor import allocated_stats as _alloc_stats_check
+        _m_low_g = main_gem.name.strip().lower()
+        for _nid in (work_spec.get("nodes") or ()):
+            _nm = game_data.nodes.get(int(_nid))
+            if not _nm or not _nm.get("ascendancyName"):
+                continue
+            for _ln in _alloc_stats_check(_nm, _nid, work_spec.get("attributeChoices")):
+                _mg = re.search(r"Grants Skill:\s*(.+)$", str(_ln).strip(), re.I)
+                if _mg and _mg.group(1).strip().lower() == _m_low_g:
+                    _asc_grants_main = True
+                    break
+            if _asc_grants_main:
+                break
+    _DEFAULT_WEAPON_ATTACKS = frozenset({
+        "bow shot", "crossbow shot", "mace strike", "quarterstaff strike",
+        "spear stab", "sword slash", "dagger slash", "claw slash",
+        "axe slash", "flail strike", "staff strike",
+    })
+    if is_item_main_skill(main_gem) or (
+        main_gem.from_item
+        and not _asc_grants_main
+        and main_gem.name.strip().lower() not in _DEFAULT_WEAPON_ATTACKS
+    ):
+        from .official_credit import allowed as _oc_item_allowed
+
         grant = item_skill_grant(work_spec.get("items"), main_gem, work_spec.get("activeWeaponSet", 1))
-        if not grant or main_grp.get("grantSlot") != grant[0]:
+        if not grant or (main_grp.get("grantSlot") and main_grp.get("grantSlot") != grant[0]):
             _add_violation(f"main_skill_without_its_item:{main_gem.name}", "equip_granting_unique")
         elif len(main_sup_gems) > granted_support_sockets(grant[1]):
             _add_violation(f"granted_skill_sockets:{len(main_sup_gems)}>{granted_support_sockets(grant[1])}",
                            "remove_support")
+        if is_item_main_skill(main_gem) and not _oc_item_allowed(
+            "item_granted_main_skill", "dash", actor=main_gem.name, source="verifier",
+        ):
+            _add_violation(f"unverified_item_granted_main_skill:{main_gem.name}", "require_verified_main_skill")
+        if main_gem.name == "Tear Through Reality":
+            orig_skills = spec.get("skills") or []
+            orig_lead_ss = ((orig_skills[0].get("gems") or [{}])[0].get("statSet")) if orig_skills else None
+            lead_ss = (main_grp.get("gems") or [{}])[0].get("statSet")
+            main_gw_ss = next((g.stat_set for g in (ev.group_witnesses or ()) if g.index == 1), 0)
+            if orig_lead_ss == 2 or lead_ss == 2 or main_gw_ss == 2:
+                _add_violation("unverified_stat_set:Tear Through Reality:2", "select_dash_stat_set")
 
     w1_classes = _normalize_weapon_classes(st.equipped_weapon1_type)
     # Validate enabled reservations on the witnessed weapon set. A disabled

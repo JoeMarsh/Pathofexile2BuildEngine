@@ -292,7 +292,26 @@ def test_controlled_destruction_helps_spells_only(worker):
                          for support in ((), ("Controlled Destruction",)))
         return linked / plain
     assert ratio("Comet") > 1.05
-    assert ratio("Skeletal Brute", autoBestMinionSkill=True) == pytest.approx(1, abs=.001), "an attack"
+    # Attack Tamed Companion (QuillCrab) has BOTH Attack & Spell in MinionActiveSkillTypes so Controlled Destruction
+    # actually attaches — proving engine_bridge restricts +30% MORE hit damage to Spells only (ratio <= 1.0, never ~1.24x!).
+    spec_base = {
+        "classId": 1, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "config": {}, "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Tamed Companion", "level": 20, "quality": 0,
+                              "skillMinion": "Metadata/Monsters/QuillCrab/QuillCrab"}],
+                    "includeInFullDPS": True, "autoBestMinionSkill": True}],
+    }
+    spec_cd = {
+        **spec_base,
+        "skills": [{"gems": [{"name": "Tamed Companion", "level": 20, "quality": 0,
+                              "skillMinion": "Metadata/Monsters/QuillCrab/QuillCrab"},
+                             {"name": "Controlled Destruction", "level": 1, "quality": 0}],
+                    "includeInFullDPS": True, "autoBestMinionSkill": True}],
+    }
+    ev_base = worker.evaluate_spec(spec_base)
+    ev_cd = worker.evaluate_spec(spec_cd)
+    assert ev_base.ok and ev_cd.ok and ev_base.stats.effective_dps > 0.0
+    assert "Controlled Destruction" in (ev_cd.applied_supports or ())
+    assert ev_cd.stats.effective_dps <= ev_base.stats.effective_dps * 1.001, "attack companion must not get +30% MORE"
 
 
 def test_ruzhan_keeps_three_brands(worker):
@@ -579,9 +598,21 @@ def test_a_clip_bonus_counts_only_bolts_that_were_fired(worker):
     assert t * (1 + 1.5 * t / (t + 5)) == pytest.approx(2 * 2.5), "same monster life at the lower damage"
 
 
-def test_nobody_stands_in_a_mana_tempest_for_the_whole_fight(worker):
-    """The storm drains more with every Spell. Its effect lingers 2 s, its cooldown of 1 s starts afterwards."""
+def test_nobody_stands_in_a_mana_tempest_for_the_whole_fight(worker, monkeypatch):
+    """Official mode grants 0% unverified Mana Tempest credit; when explicitly allowed, 75% (div=4/3) applies to Spells only."""
+    from poe2_engine import official_credit
+
     alone = price(worker, group("Arc")).stats.average_damage
+    # Official mode (unverified_hypothesis): Mana Tempest MUST earn zero extra Lightning damage!
+    official_storm = price(worker, group("Arc"), {"gems": [{"name": "Mana Tempest", "level": 20, "quality": 0}]}).stats
+    assert official_storm.average_damage == pytest.approx(alone, rel=1e-4), "Official mode must not grant unverified Mana Tempest DPS"
+
+    # Experimental/allowed mode: 75% (1s stay + 2s linger over 4s cycle) applies to Spells only.
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda rule_id, part="", **kw: True if rule_id == "mana_tempest_step_out" else orig_allowed(rule_id, part, **kw),
+    )
     storm = price(worker, group("Arc"), {"gems": [{"name": "Mana Tempest", "level": 20, "quality": 0}]}).stats
     low = price(worker, group("Arc"), {"gems": [{"name": "Mana Tempest", "level": 1, "quality": 0}]}).stats
     assert low.average_damage / alone == pytest.approx(1 + .40 * .75, abs=.02), "level 1 gives 40% as Lightning"

@@ -2381,10 +2381,14 @@ def _build_leveling_roadmap(
                     sec_gem, max_level=100, limit=80, offense_profile=sec_off, allow_lineage=True
                 )}
 
+                from poe2_engine.official_credit import allowed as _oc_se_allowed
+                _allow_ib_se = _oc_se_allowed("ice_bite_linked_freeze_buff", "", actor="Ice Bite II", source="site_exporter")
                 seed_prefs: list[str] = list(preferred or [])
                 if is_herald_or_dmg_spirit:
                     if sec_low == "herald of ice":
-                        seed_prefs.extend(["Ice Bite II", "Elemental Armament II", "Cold Attunement", "Magnified Area II", "Culling Strike II"])
+                        if _allow_ib_se:
+                            seed_prefs.append("Ice Bite II")
+                        seed_prefs.extend(["Elemental Armament II", "Cold Attunement", "Magnified Area II", "Culling Strike II"])
                     elif sec_low == "herald of thunder":
                         seed_prefs.extend(["Elemental Armament II", "Lightning Attunement", "Magnified Area II", "Culling Strike II"])
                     elif sec_low == "herald of ash":
@@ -2395,7 +2399,9 @@ def _build_leveling_roadmap(
                         seed_prefs.extend([sn for sn, sp_c in SPIRIT_SUPPORT_MAP.get(sec_low, []) if sp_c == 0])
                 elif is_ele_primer:
                     if sec_low in _SECONDARY_FREEZE_ENABLERS:
-                        seed_prefs.extend(["Cold Exposure", "Glaciation II", "Ice Bite II", "Cold Attunement", "Elemental Armament II", "Double Barrel II", "Magnified Area II"])
+                        seed_prefs.extend(["Glaciation II", "Cold Attunement", "Elemental Armament II", "Double Barrel II", "Magnified Area II"])
+                        if _allow_ib_se:
+                            seed_prefs.insert(0, "Ice Bite II")
                     elif sec_low in _SECONDARY_SHOCK_ENABLERS:
                         seed_prefs.extend(["Lightning Exposure", "Conduction II", "Lightning Attunement", "Elemental Armament II", "Magnified Area II"])
                     elif sec_low in _SECONDARY_IGNITE_ENABLERS:

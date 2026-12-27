@@ -207,7 +207,7 @@ def _legal(ev, mark, herald):
     return (
         st.spirit_unreserved >= -1e-4 and not st.disabled_item_slots
         and st.str_val >= st.req_str and st.dex_val >= st.req_dex and st.int_val >= st.req_int
-        and (not mark or any((w.is_mark and w.gem_name == mark) or (w.is_meta and mark in (w.gems or ())) for w in ev.group_witnesses))
+        and (not mark or any((w.is_mark and w.gem_name == mark) or (mark in (w.gems or ())) for w in ev.group_witnesses))
         and (not herald or any(w.is_herald and w.gem_name == herald for w in ev.group_witnesses))
     )
 

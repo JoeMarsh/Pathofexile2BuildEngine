@@ -1352,15 +1352,27 @@ def optimize_ascendancy_nodes_live(
                 elif is_minion and ("eldritch empowerment" in nlow or "price of power" in nlow):
                     bonus -= 6.0
 
-            # Data-driven Power Charge consumer de-confliction (e.g. Lich / Abyssal Lich "Price of Power"):
-            # never stack a per-cast Power Charge consumer onto a main skill that already consumes Power Charges!
+            # Data-driven Power Charge consumer de-confliction (e.g. Lich / Abyssal Lich "Price of Power",
+            # "Steward of Kulemak"): penalize when main skill is minion, already consumes Power Charges,
+            # OR the build lacks a verified Power Charge supply (`comet_charged_payoffs` closed in Official mode).
             stats_txt_low = " ".join(str(s) for s in (meta.get("stats") or ())).lower()
-            if "consume a power charge" in stats_txt_low or "consumes a power charge" in stats_txt_low or "price of power" in nlow:
+            if (
+                "consume a power charge" in stats_txt_low
+                or "consumes a power charge" in stats_txt_low
+                or "price of power" in nlow
+                or "steward of kulemak" in nlow
+            ):
+                from .official_credit import allowed as _oc_pc_allowed
+
                 main_desc_low = (main_gem.description or "").lower()
+                has_verified_pc_supply = _oc_pc_allowed(
+                    "comet_charged_payoffs", "", actor=nlow, action=main_name_low, source="tree_optimizer",
+                )
                 if (
                     is_minion
                     or ("consume" in main_desc_low and "power charge" in main_desc_low)
-                    or main_name_low in ("falling thunder", "flicker strike")
+                    or main_name_low in ("falling thunder", "flicker strike", "bonestorm", "oil barrage", "spell totem")
+                    or not has_verified_pc_supply
                 ):
                     bonus -= 22.0
 
@@ -1722,14 +1734,26 @@ def optimize_ascendancy_nodes_live(
                         adj_v += 2.5
                     elif is_minion and ("eldritch empowerment" in nlow or "price of power" in nlow):
                         adj_v -= 6.0
-                # Data-driven Power Charge consumer de-confliction (Lich & Abyssal Lich "Price of Power", etc.)
+                # Data-driven Power Charge consumer de-confliction (Lich & Abyssal Lich "Price of Power",
+                # "Steward of Kulemak"): penalize without a verified Power Charge supply as well.
                 stats_txt_cmp = " ".join(str(s) for s in (meta.get("stats") or ())).lower()
-                if "consume a power charge" in stats_txt_cmp or "consumes a power charge" in stats_txt_cmp or "price of power" in nlow:
+                if (
+                    "consume a power charge" in stats_txt_cmp
+                    or "consumes a power charge" in stats_txt_cmp
+                    or "price of power" in nlow
+                    or "steward of kulemak" in nlow
+                ):
+                    from .official_credit import allowed as _oc_pc_cmp_allowed
+
                     main_desc_cmp = (main_gem.description or "").lower()
+                    has_verified_pc_cmp = _oc_pc_cmp_allowed(
+                        "comet_charged_payoffs", "", actor=nlow, action=main_low_cmp, source="tree_optimizer",
+                    )
                     if (
                         is_minion
                         or ("consume" in main_desc_cmp and "power charge" in main_desc_cmp)
-                        or main_low_cmp in ("falling thunder", "flicker strike")
+                        or main_low_cmp in ("falling thunder", "flicker strike", "bonestorm", "oil barrage", "spell totem")
+                        or not has_verified_pc_cmp
                     ):
                         adj_v -= 22.0
                 elif asc_low_cmp == "warbringer":

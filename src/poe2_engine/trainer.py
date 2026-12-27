@@ -2939,7 +2939,7 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
     if not ver_rep.rage_price.get("payment"):  # that replay already pays them
         from .rotation_optimizer import energy_shield_share, utility_upkeep
         boss_for_sim = replace(boss_for_sim, stats=replace(
-            boss_for_sim.stats, upkeep_mana=utility_upkeep(boss_for_sim.group_witnesses, one_button)
+            boss_for_sim.stats, upkeep_mana=utility_upkeep(boss_for_sim.group_witnesses, one_button, stats=boss_for_sim.stats)
             + (ver_rep.freeze_duty_cycle.partner_mana if ver_rep.valid else 0.0),
             es_share=energy_shield_share(
                 boss_for_sim.stats, 1.0 if pool_pays else ver_rep.freeze_duty_cycle.mana_throttle_mult)))
@@ -6055,7 +6055,7 @@ def _run_loadout(
             _m_drain = _ms.effective_mana_drain_per_sec(min(0.45, _m_spd) if _m_ref else _m_spd)
             from .rotation_optimizer import SUSTAINED_BOSS_HORIZON_SECONDS, mana_income, utility_upkeep
             _m_rec = mana_income(replace(_ms, upkeep_mana=utility_upkeep(
-                tree_sol.evaluation.group_witnesses, one_button)), SUSTAINED_BOSS_HORIZON_SECONDS)
+                tree_sol.evaluation.group_witnesses, one_button, stats=_ms)), SUSTAINED_BOSS_HORIZON_SECONDS)
             _hf_wrapped = _has_hollow_form_allocated(game_data, tree_sol.all_nodes)
             _eff_active_sups = supports[:4] if _hf_wrapped else supports
             _has_mana_sup = any(s.name.lower() in _MANA_SUSTAIN_SUPPORTS for s in _eff_active_sups)

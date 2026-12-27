@@ -46,6 +46,69 @@ def takes_found_frenzy(gd, gem, supports=()):
         gd.gem_has_skill_type(g, "SkillConsumesFrenzyChargesOnUse") for g in (gem, *supports)))
 
 
+_POWER_CONSUMING_ACTIVE_SKILLS: frozenset[str] = frozenset({
+    "falling thunder",
+    "flicker strike",
+    "bonestorm",
+    "oil barrage",
+    "spell totem",
+    "flame breath",
+    "pinnacle of power",
+    "hollow form",
+    "charged staff",
+    "raise zombie",
+})
+
+_POWER_CONSUMING_SUPPORTS: frozenset[str] = frozenset({
+    "potential",
+    "creeping chill",
+    "abiding hex",
+})
+
+
+def takes_found_power(gd, gem, supports=(), stats=None, equipped_names=()) -> bool:
+    """True when the build consumes Power Charges on use/upkeep (skill, support, Price of Power, Charge Regulation).
+
+    Matches `takes_found_frenzy`: prevents low-rate or unverified charge generators from claiming permanent
+    max-Power-Charge PoB2 bonuses (e.g. Lich `Price of Power` +40% MORE Spell Damage or `Spell Totem`).
+    """
+    if gem is None:
+        return False
+    mlow = str(getattr(gem, "name", "") or "").strip().lower()
+    if mlow in _POWER_CONSUMING_ACTIVE_SKILLS:
+        return True
+    sup_objs = [
+        (gd.gems_by_name.get(s) if (gd is not None and isinstance(s, str)) else s)
+        for s in (supports or ())
+    ]
+    for s in (supports or ()):
+        sname = str(getattr(s, "name", s) or "").strip().lower()
+        if sname in _POWER_CONSUMING_SUPPORTS:
+            return True
+    if gd is not None and any(
+        g is not None and gd.gem_has_skill_type(g, "SkillConsumesPowerChargesOnUse")
+        for g in (gem, *sup_objs)
+    ):
+        return True
+    tags = {str(t).lower() for t in (getattr(gem, "tags", None) or ())}
+    sf = (getattr(stats, "skill_flags", None) or {}) if stats is not None else {}
+    is_player_spell = (
+        ("spell" in tags or bool(sf.get("spell")))
+        and "minion" not in tags
+        and not bool(sf.get("minion"))
+        and "totem" not in tags
+        and not bool(sf.get("totem"))
+    )
+    if is_player_spell and stats is not None:
+        asc_low = {str(n).strip().lower() for n in (getattr(stats, "allocated_asc_notables", None) or ())}
+        if "price of power" in asc_low or "steward of kulemak" in asc_low:
+            return True
+    eq_low = {str(n).strip().lower() for n in (equipped_names or ())}
+    if "charge regulation" in eq_low:
+        return True
+    return False
+
+
 def takes_one_charge(gem):
     """Works without Frenzy Charges and takes a single one for a stronger use. Rain of Arrows and the other spears do so
     as well, but the calculator does not show their charged use as one part that replaces the plain one."""

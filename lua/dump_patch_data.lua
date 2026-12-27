@@ -391,6 +391,38 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 		end
 		main.disableDevAutoSave = true
 		newBuild()
+		-- Keep patchdata parity with engine_bridge.lua skill statMap overrides:
+		-- 1) Controlled Destruction applies MORE hit damage to Spells only (not Attack Spectres/Companions).
+		pcall(function()
+			if data and data.skills and data.skills["SupportControlledDestructionPlayer"] and modLib and modLib.createMod then
+				local ss = data.skills["SupportControlledDestructionPlayer"].statSets and data.skills["SupportControlledDestructionPlayer"].statSets[1]
+				if ss and ss.statMap then
+					ss.statMap["support_controlled_destruction_spell_damage_+%_final"] = {
+						modLib.createMod("Damage", "MORE", nil, "", bit.bor(ModFlag.Hit, ModFlag.Spell), 0),
+					}
+				end
+			end
+		end)
+		-- 2) Clear base_skill_show_average_damage_instead_of_dps display flag so DPS calculations match engine_bridge.
+		pcall(function()
+			if data and data.skillStatMap then
+				data.skillStatMap["base_skill_show_average_damage_instead_of_dps"] = {}
+			end
+		end)
+		-- 3) Cold Exposure support duration is in ms (`div = 1000` -> 8 s, not 8000 s).
+		pcall(function()
+			if data and data.skills and data.skills["SupportColdExposurePlayer"] and modLib and modLib.createMod then
+				local ss = data.skills["SupportColdExposurePlayer"].statSets and data.skills["SupportColdExposurePlayer"].statSets[1]
+				if ss then
+					ss.statMap = ss.statMap or {}
+					ss.statMap["support_apply_exposure_for_X_ms_on_freeze"] = {
+						modLib.createMod("ExposureDuration", "BASE", nil, "", 0, { type = "ActorCondition", actor = "enemy", var = "Frozen" }),
+						modLib.createMod("InflictExposure", "FLAG", true, "", 0, { type = "ActorCondition", actor = "enemy", var = "Frozen" }),
+						div = 1000,
+					}
+				end
+			end
+		end)
 		_booted = true
 	end
 
@@ -458,6 +490,7 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 		"ActiveLivingLightningLimit", "ActiveInfernalHoundLimit",
 		"ActiveUnearthBoneConstructLimit", "UniqueBeastLimit",
 		"ShieldArmour", "ShieldEvasion", "ShieldEnergyShield",
+		"Multiplier:FlameblastMaxStages",
 	}
 	for _, st in ipairs(PREINTERN_STATS) do internStat(st) end
 
@@ -502,7 +535,7 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 		"CurrentLifePercentage", "CurrentManaPercentage", "CurrentEnergyShield",
 		"Rage", "PowerCharge", "FrenzyCharge", "EnduranceCharge",
 		"RemovablePowerCharges", "RemovableFrenzyCharges", "RemovableEnduranceCharges",
-		"SupportCount",
+		"SupportCount", "FlameblastStage",
 	}) do internMult(mn) end
 
 	local sflgMap, sflgList = {}, {}
@@ -1482,7 +1515,7 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 			if sData.doubleHitsWhenDualWielding then eFlags = bit.bor(eFlags, 4) end
 			if sData.combinesHitsWhenDualWielding then eFlags = bit.bor(eFlags, 8) end
 			if sData.castTimeOverridesAttackTime then eFlags = bit.bor(eFlags, 16) end
-			if sData.channelRelease then eFlags = bit.bor(eFlags, 32) end
+			if sData.channelRelease or (type(baseFlags) == "table" and baseFlags.channelRelease) then eFlags = bit.bor(eFlags, 32) end
 
 			for di = 1, 5 do putF32(glvlBuf, bMin[di]) end
 			for di = 1, 5 do putF32(glvlBuf, bMax[di]) end

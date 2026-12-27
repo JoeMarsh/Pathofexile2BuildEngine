@@ -118,6 +118,8 @@ pub struct PatchData {
     pub extra_stats: ExtraStats,
     pub local_stats: LocalItemStatIds,
     pub ctx_ids: CommonContextIds,
+    /// `(max_stages_stat_id, optional_stage_mult_id)` resolved from `Multiplier:<Stem>MaxStages` -> `<Stem>Stage`.
+    pub stage_max_stats: Vec<(u16, Option<u32>)>,
 
     // Sorted lowercase lookup indices `(lowercase_key, index)` for zero-std O(log N) lookups
     stat_index: Vec<(String, u16)>,
@@ -1017,6 +1019,19 @@ impl PatchData {
         minion_key_index.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         minion_name_index.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
+        // Resolve `Multiplier:<Stem>MaxStages` stats -> `<Stem>Stage` multiplier IDs (e.g. FlameblastStage).
+        let mut stage_max_stats: Vec<(u16, Option<u32>)> = Vec::new();
+        for (sid, sname) in stat_names.iter().enumerate() {
+            if let Some(rest) = sname.strip_prefix("Multiplier:") {
+                if let Some(stem) = rest.strip_suffix("MaxStages") {
+                    let mut stage_key = String::from(stem);
+                    stage_key.push_str("Stage");
+                    let mult_id = lookup_ci_u32(&mult_index, &stage_key);
+                    stage_max_stats.push((sid as u16, mult_id));
+                }
+            }
+        }
+
         Ok(Self {
             version,
             tree_hash,
@@ -1053,6 +1068,7 @@ impl PatchData {
             extra_stats,
             local_stats,
             ctx_ids,
+            stage_max_stats,
             stat_index,
             cond_index,
             mult_index,
