@@ -173,7 +173,11 @@ def _make_builds(gd: Any) -> dict[str, dict[str, Any]]:
     focus_base = _pick_base(gd, "Focus")
     mace1h_base = _pick_base(gd, "One Hand Mace")
     mace2h_base = _pick_base(gd, "Two Hand Mace")
-    shield_base = _pick_base(gd, "Shield")
+    shield_base = next(
+        (b["name"] if isinstance(b, dict) else b.name)
+        for b in (gd.bases_by_type.get("Shield") or ())
+        if "tower shield" in (b["name"] if isinstance(b, dict) else b.name).lower()
+    )
     sceptre_base = _pick_base(gd, "Sceptre")
 
     # 1. Spark + CoEA + Comet (multi-group FullDPS + Energy trigger)

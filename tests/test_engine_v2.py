@@ -1099,9 +1099,15 @@ def test_v202_gas_cloud_detonators_and_spectre_act_spawn_gates(game_data) -> Non
     assert "detonator" not in {t.lower() for t in fw.tags}
 
     sniper = gd.find_gem("Skeletal Sniper")
-    detonators = {weapon: [g["gems"][0]["name"] for g in _pick_utility_skill_groups(
+    from poe2_engine.research_search import experiment
+    detonators_official = {weapon: [g["gems"][0]["name"] for g in _pick_utility_skill_groups(
         gd, sniper, gem_level=20, gem_quality=20, ascendancy_name="Lich", weapon_type=weapon,
     ) if str(g.get("label", "")).startswith("Detonator (")] for weapon in ("Sceptre", "Talisman")}
+    assert detonators_official == {"Sceptre": [], "Talisman": []}, "gas_cloud_detonation is unverified officially"
+    with experiment({"gas_cloud_detonation"}):
+        detonators = {weapon: [g["gems"][0]["name"] for g in _pick_utility_skill_groups(
+            gd, sniper, gem_level=20, gem_quality=20, ascendancy_name="Lich", weapon_type=weapon,
+        ) if str(g.get("label", "")).startswith("Detonator (")] for weapon in ("Sceptre", "Talisman")}
     assert detonators == {"Sceptre": [], "Talisman": ["Rolling Magma"]}, "a Detonator must work with the weapon"
 
     sg = get_synergy_graph(gd)
@@ -2126,12 +2132,17 @@ def test_general_post_unique_supports_charge_primer_and_strike_splash(game_data,
         ev_tribal = w.evaluate_spec(tribal_anoint_spec)
         assert ev_tribal.ok and ev_tribal.stats.strikes_deal_splash
 
+        from poe2_engine.research_search import experiment
         cov_base = _skill_coverage_factor(evis, 1.0, ev_no_splash.stats)
-        cov_ruin = _skill_coverage_factor(evis, 1.0, ev_ruin.stats)
-        # Splash of 1.5 m adds 1.9 monsters to a single hit and less to a skill that is wide by itself.
-        assert abs(cov_ruin - cov_base - 1.25 * 1.5 * (8 - cov_base) / 7) < 1e-9
-        # Non-strike skill does not get strike-only splash credit
-        assert _skill_coverage_factor(sw, 1.0, ev_ruin.stats) == _skill_coverage_factor(sw, 1.0, ev_no_splash.stats)
+        cov_ruin_official = _skill_coverage_factor(evis, 1.0, ev_ruin.stats)
+        # Strike Splash pack-burst coverage is gated behind `herald_ailment_triggers` officially.
+        assert cov_ruin_official == cov_base
+        with experiment({"herald_ailment_triggers"}):
+            cov_ruin = _skill_coverage_factor(evis, 1.0, ev_ruin.stats)
+            # Splash of 1.5 m adds 1.9 monsters to a single hit and less to a skill that is wide by itself.
+            assert abs(cov_ruin - cov_base - 1.25 * 1.5 * (8 - cov_base) / 7) < 1e-9
+            # Non-strike skill does not get strike-only splash credit
+            assert _skill_coverage_factor(sw, 1.0, ev_ruin.stats) == _skill_coverage_factor(sw, 1.0, ev_no_splash.stats)
 
         # 2. Charge-producer partner support preservation (Engage keeps Charge Profusion II, rejects Heavy Swing)
         gear_evis = synthesize_gear_plan(

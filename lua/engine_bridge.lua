@@ -712,6 +712,8 @@ local allowManaTempest = false
 local manaTempestOrigBaseMods = {}
 local allowIceBiteBuff = false
 local iceBiteOrigStatMap = {}
+local allowOverwhelmingPresence = false
+local overwhelmingPresenceOrigStatMap = {}
 local allowKurgalsLeash = false
 local allowGasCloudDetonation = false
 local allowConditionalTriggeredParts = false
@@ -867,6 +869,25 @@ local function applyIceBiteRule(on)
 	end
 end
 
+local function applyOverwhelmingPresenceRule(on)
+	if not (data and data.skillStatMap) then return end
+	for _, key in ipairs({
+		"skill_overwhelming_pressure_aura_enemy_ailment_threshold_+%_final",
+		"skill_overwhelming_pressure_aura_enemy_stun_threshold_+%_final",
+	}) do
+		if overwhelmingPresenceOrigStatMap[key] == nil and data.skillStatMap[key] ~= nil then
+			overwhelmingPresenceOrigStatMap[key] = data.skillStatMap[key]
+		end
+		if on then
+			if overwhelmingPresenceOrigStatMap[key] ~= nil then
+				data.skillStatMap[key] = overwhelmingPresenceOrigStatMap[key]
+			end
+		else
+			data.skillStatMap[key] = {}
+		end
+	end
+end
+
 function ENGINE_CURSE_BY_HAND(share)
 	curseShare = tonumber(share) or 1
 	return '{"ok":true}'
@@ -888,6 +909,13 @@ end
 function ENGINE_ICE_BITE(on)
 	allowIceBiteBuff = (on == true or on == "true" or on == "1")
 	pcall(applyIceBiteRule, allowIceBiteBuff)
+	wipeGlobalCache()
+	return '{"ok":true}'
+end
+
+function ENGINE_OVERWHELMING_PRESENCE(on)
+	allowOverwhelmingPresence = (on == true or on == "true" or on == "1")
+	pcall(applyOverwhelmingPresenceRule, allowOverwhelmingPresence)
 	wipeGlobalCache()
 	return '{"ok":true}'
 end
@@ -2523,6 +2551,7 @@ function ENGINE_INIT()
 	-- gate Ice Bite I/II global extra cold behind `ice_bite_linked_freeze_buff`.
 	pcall(applyManaTempestRule, allowManaTempest)
 	pcall(applyIceBiteRule, allowIceBiteBuff)
+	pcall(applyOverwhelmingPresenceRule, allowOverwhelmingPresence)
 	pcall(function()
 		data.skillStatMap["active_skill_aftershock_damage_+%_final"] = {
 			modLib.createMod("AftershockDamage", "MORE", nil, "", 0, 0),
@@ -3890,7 +3919,7 @@ local function modHasEnemyInPresenceTag(mod)
 	if type(mod) ~= "table" then return false end
 	for j = 1, #mod do
 		local tag = mod[j]
-		if type(tag) == "table" and tag.var == "EnemyInPresence" and not tag.neg then
+		if type(tag) == "table" and (tag.var == "EnemyInPresence" or tag.effectCond == "EnemyInPresence") and not tag.neg then
 			return true
 		end
 	end
@@ -4975,6 +5004,59 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		end
 	end
 	table.sort(disabledItemSlots)
+	local augmentLimitWarnings = {}
+	do
+		local seenWarn = {}
+		local existing = mainEnv and mainEnv.itemWarnings and mainEnv.itemWarnings.augmentLimitWarning
+		if type(existing) == "table" then
+			for _, w in ipairs(existing) do
+				if not seenWarn[w] then
+					seenWarn[w] = true
+					table.insert(augmentLimitWarnings, w)
+				end
+			end
+		end
+		if type(activeItemList) == "table" and data and data.itemMods and data.itemMods.Runes then
+			local augmentCounts = {}
+			for _, item in pairs(activeItemList) do
+				if type(item) == "table" and type(item.runes) == "table" then
+					local sc = tonumber(item.itemSocketCount) or #item.runes
+					for i = 1, sc do
+						local rName = item.runes[i]
+						if rName and rName ~= "None" then
+							augmentCounts[rName] = (augmentCounts[rName] or 0) + 1
+						end
+					end
+				end
+			end
+			local augmentLimits = {}
+			for rName, cnt in pairs(augmentCounts) do
+				local dbAug = data.itemMods.Runes[rName] or {}
+				local _, dbMod = next(dbAug)
+				if dbMod and dbMod.limit then
+					local key = dbMod.limitId or rName
+					local lim = augmentLimits[key]
+					if not lim then
+						lim = { count = 0, max = dbMod.limit, names = {} }
+						augmentLimits[key] = lim
+					end
+					lim.count = lim.count + cnt
+					table.insert(lim.names, rName)
+				end
+			end
+			for _, lim in pairs(augmentLimits) do
+				if lim.count > lim.max then
+					table.sort(lim.names)
+					local label = table.concat(lim.names, ", ")
+					if not seenWarn[label] then
+						seenWarn[label] = true
+						table.insert(augmentLimitWarnings, label)
+					end
+				end
+			end
+		end
+		table.sort(augmentLimitWarnings)
+	end
 	local w1Item = activeItemList["Weapon 1"]
 	local w2Item = activeItemList["Weapon 2"]
 	local hasEquippedWeapon = (w1Item ~= nil) or (w2Item ~= nil and w2Item.base and w2Item.base.weapon ~= nil)
@@ -5217,7 +5299,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			allocatedAscNotables = allocatedAscNotables,
 			allocatedKeystones = allocatedKeystones,
 			disabledItemSlots = disabledItemSlots,
-			augmentLimitWarnings = (mainEnv and mainEnv.itemWarnings and mainEnv.itemWarnings.augmentLimitWarning) or {},
+			augmentLimitWarnings = augmentLimitWarnings,
 			hasEquippedWeapon = hasEquippedWeapon,
 			equippedWeapon1Type = tostring(equippedWeapon1Type or ""),
 			equippedWeapon2Type = tostring(equippedWeapon2Type or ""),

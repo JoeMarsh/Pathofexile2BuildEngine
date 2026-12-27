@@ -329,13 +329,26 @@ def test_ssf_skips_all_paid_uniques_and_lineage_supports(env):
 
 
 def test_budget_cap_respects_max_divines(env):
+    from poe2_engine.economy import EconomySnapshot
+
     gd, eco, archs, _ = env
     tier_ls = BUDGET_TIERS["league_start"]
-    pkgs = generate_stage1_packages(gd, archs, eco, "league_start", experimental_search=False)
+    # Pin chase-unique prices deterministically so live economy fluctuations do not flake the cap test.
+    capped_eco = replace(
+        eco,
+        unique_prices_divine={
+            **eco.unique_prices_divine,
+            "Original Sin": 80.0,
+            "original sin": 80.0,
+            "Greentusk": 20.0,
+            "greentusk": 20.0,
+        },
+    )
+    pkgs = generate_stage1_packages(gd, archs, capped_eco, "league_start", experimental_search=False)
     assert pkgs
 
     for p in pkgs:
-        ok, cost = sp._package_cost_divines(p, gd, eco)
+        ok, cost = sp._package_cost_divines(p, gd, capped_eco)
         assert ok
         assert cost <= tier_ls.max_divines + 1e-9, (
             f"league_start package {p.label} exceeded budget ({cost:.2f}d > {tier_ls.max_divines:.2f}d)"

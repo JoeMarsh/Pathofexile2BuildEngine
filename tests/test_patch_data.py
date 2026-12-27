@@ -425,7 +425,8 @@ def test_differential_parity_and_zero_drift_certification_vs_live_pob2(
     finally:
         worker.close()
 
-    med_spd_diff = sorted(spd_rel_diffs)[len(spd_rel_diffs) // 2]
+    import statistics
+    med_spd_diff = statistics.median(spd_rel_diffs)
     eva_corr = _spearman_rank_corr(rust_eva, pob_eva)
     arm_corr = _spearman_rank_corr(rust_arm, pob_arm)
     dps_corr = _spearman_rank_corr(rust_dps, pob_dps)

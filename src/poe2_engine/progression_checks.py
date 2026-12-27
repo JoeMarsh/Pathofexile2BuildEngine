@@ -47,7 +47,7 @@ def _anchor(paid_dps, reference):
     return paid_dps / reference if reference > 0 else 0.
 
 
-def _probe(worker, gd, spec):
+def _probe(worker, gd, spec, *, timed_ideal=False):
     """Compute one sustained contact rate, charging each action once."""
     ev = worker.evaluate_spec(spec)
     active = spec["skills"][0]
@@ -55,6 +55,8 @@ def _probe(worker, gd, spec):
     if not _legal(ev) or ev.main_skill_name != gem.name or ev.stats.disabled_item_slots:
         raise ValueError(ev.error or f"Invalid campaign probe for {gem.name}")
     st = ev.stats
+    if timed_ideal:
+        st = replace(st, untimed_ratio=1.0, untimed_ignite_ratio=None)
     paid = evaluate_paid_boss_cycle(gem, _support_list(gd, active), st, ev.group_witnesses, gd,
                                     one_button=spec.get("one_button", False))
     if paid.shatter_group_index and not (st.blood_magic or st.has_infernal_flame):
@@ -163,7 +165,7 @@ def evaluate_checkpoint(worker, gd, spec, stage, *, act, paid_dps=None):
         if timed:
             alternate = deepcopy(sample)
             alternate["skills"][0]["gems"][0]["statSet"] = timed["index"]
-            data["timedDps"] = round(_probe(worker, gd, alternate)[2]["dps"] * factor, 2)
+            data["timedDps"] = round(_probe(worker, gd, alternate, timed_ideal=True)[2]["dps"] * factor, 2)
         profiles[name] = data
     rates = {name: x["dps"] for name, x in profiles.items()}
     p100, p70, p60 = [replay_act_encounter(fight, dps_by_form=rates, busy_uptime=u) for u in (1., .7, .6)]

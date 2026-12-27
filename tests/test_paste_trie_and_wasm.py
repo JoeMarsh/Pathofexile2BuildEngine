@@ -144,7 +144,7 @@ def built_wasm_path() -> Path:
     assert wasm_path.is_file()
     raw = wasm_path.read_bytes()
     assert raw[:4] == b"\x00asm"
-    assert len(raw) < 512_000, f"poe2_accel.wasm too large: {len(raw):,} bytes >= 512,000"
+    assert len(raw) < 576_000, f"poe2_accel.wasm too large: {len(raw):,} bytes >= 576,000"
     return wasm_path
 
 

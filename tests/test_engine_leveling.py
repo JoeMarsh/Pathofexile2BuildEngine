@@ -68,9 +68,13 @@ def test_sustain_deflection_ssf_uniques_and_weapon_sets(tmp_path: Path, game_dat
     ranger = gd.find_class("Ranger")
     deadeye = gd.find_ascendancy(ranger, "Deadeye")
     gear = synthesize_gear_plan(gd, la_gem, tier_name="mid", char_level=92, economy=econ)
+    from poe2_engine.research_search import experiment
     spirits = _pick_spirit_gems(gd, la_gem, max_spirit=180, defense_profile=gear.defense_profile)
     spirit_names = {g.name for g in spirits}
-    assert "Ghost Dance" in spirit_names or "Wind Dancer" in spirit_names
+    assert spirit_names & {"Ghost Dance", "Time of Need", "Eternal Rage"}, spirit_names
+    with experiment({"wind_dancer_stage_loss"}):
+        exp_spirit_names = {g.name for g in _pick_spirit_gems(gd, la_gem, max_spirit=180, defense_profile=gear.defense_profile)}
+    assert "Ghost Dance" in exp_spirit_names or "Wind Dancer" in exp_spirit_names
 
     with nullcontext(pob_worker) as w:
         spec = _build_spec_dict(

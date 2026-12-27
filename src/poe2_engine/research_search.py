@@ -86,6 +86,8 @@ def pack_pattern(geometry, scale=1.0):
 # mapped to the lowercase active_buffs entries that guard them in sim.py and scoring.py.
 _BOSS_SIM_BUFF_ASSUMPTIONS: dict[str, tuple[str, ...]] = {
     "ghost_dance_shroud_recovery": ("ghost dance",),
+    "wind_dancer_stage_loss": ("wind dancer",),
+    "convalescence_recharge_end": ("convalescence",),
     "blink_roll_availability": ("blink",),
     "mirage_archer_uptime_credit": ("mirage archer", "projected mirage"),
     "mirage_deadeye_uptime_credit": ("mirage deadeye",),

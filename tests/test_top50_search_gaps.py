@@ -204,8 +204,17 @@ def test_official_spirit_selection_filters_unpaid_zero_credit_gems(gd):
         assert not (picked & forbidden_official), f"{asc_n}::{sk_n} wasted official Spirit on {picked & forbidden_official}"
         assert picked, f"{asc_n}::{sk_n} should still pick verified Spirit gems"
         if sk_n == "Gas Arrow":
-            assert "Wind Dancer" in picked
+            assert "Wind Dancer" not in picked
             assert "Charge Regulation" not in picked
+            picked_exp = {
+                g.name
+                for g in _pick_spirit_gems(
+                    gd, gem, max_spirit=190, defense_profile=dp,
+                    weapon_type=gear.weapon_type, offense_profile=op, gear=gear,
+                    experimental_search=True,
+                )
+            }
+            assert "Wind Dancer" in picked_exp
         if sk_n == "Essence Drain":
             assert "Ghost Dance" in picked or "Convalescence" in picked
         # Zero unverified credit: ranged skills never earn Withered stacks from Withering Presence

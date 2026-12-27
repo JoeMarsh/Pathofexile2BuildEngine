@@ -101,13 +101,17 @@ def test_spirit_gem_strict_compatibility_and_crossbow_scaling() -> None:
 
     gd = load_game_data(CACHE_DIR, auto_extract=True)
 
-    # Spells must NEVER receive Mirage Archer, Attack Heralds, or non-Fire Raging Spirits
-    # 160 Spirit fits #1 offensive (Archmage=100) + guaranteed core defense (Convalescence=30) + #2 offensive (Raging Spirits=30)
+    # Spells must NEVER receive Mirage Archer, Attack Heralds, or non-Fire Raging Spirits.
+    # Convalescence is gated behind unverified `convalescence_recharge_end` officially, allowed in experiment.
+    from poe2_engine.research_search import experiment
     ef_sp = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Ember Fusillade"), 160, "es_hybrid", "balanced", "Wand")]
     assert "Mirage Archer" not in ef_sp
     assert "Herald of Ash" not in ef_sp
-    assert "Convalescence" in ef_sp
+    assert "Convalescence" not in ef_sp
     assert "Raging Spirits" in ef_sp  # Fire spell -> legal!
+    with experiment({"convalescence_recharge_end"}):
+        ef_sp_exp = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Ember Fusillade"), 160, "es_hybrid", "balanced", "Wand")]
+    assert "Convalescence" in ef_sp_exp
 
     bc_sp = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Bone Cage"), 160, "es_hybrid", "balanced", "Wand")]
     assert "Herald of Blood" not in bc_sp
@@ -115,10 +119,15 @@ def test_spirit_gem_strict_compatibility_and_crossbow_scaling() -> None:
     assert "Mirage Archer" not in bc_sp
 
     # 2H Crossbow must NEVER receive Magma Barrier (Shield-only!) or empty Mirage Archer
+    # Herald of Ice is gated behind unverified `herald_ailment_triggers` officially, allowed in experiment.
+    from poe2_engine.research_search import experiment
     pb_arm = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Permafrost Bolts"), 150, "life_armour", "balanced", "Crossbow")]
     assert "Magma Barrier" not in pb_arm
     assert "Mirage Archer" not in pb_arm
-    assert "Herald of Ice" in pb_arm
+    assert "Herald of Ice" not in pb_arm
+    with experiment({"herald_ailment_triggers"}):
+        pb_arm_exp = [g.name for g in _pick_spirit_gems(gd, gd.find_gem("Permafrost Bolts"), 150, "life_armour", "balanced", "Crossbow")]
+    assert "Herald of Ice" in pb_arm_exp
 
     # Crossbow default defense profile should be life_evasion, and Galvanic Shards / Permafrost Bolts scaled accurately
     gp_pb = synthesize_gear_plan(gd, gd.find_gem("Permafrost Bolts"), "endgame", 95, ascendancy_name="Witchhunter")
@@ -550,8 +559,7 @@ def test_poe2_05_sim_evade_block_chaos_es_mom_and_ghost_dance() -> None:
         assert sim._opening_shrouds(True) == 3
         assert applied == {"ghost_dance_shroud_recovery"}
     assert sim._opening_shrouds(True) == 0
-    assert "ghost_shroud_timer >= 10.1" in sim_src
-    assert "min(3, ghost_shrouds + 1)" in sim_src
+    assert sim._ghost_dance_params(True, BuildStats.from_dict({}), 1.0)[:2] == (10.1, 3)
     assert "stats.evasion * 0.02" in sim_src
     assert "ghost_regen_timer = 4.0" in sim_src
 

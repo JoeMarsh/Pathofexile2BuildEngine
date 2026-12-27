@@ -274,11 +274,12 @@ def test_audit_site_exports_scanner_detects_and_clears_violations(tmp_path: Path
     def _pack(xml: str) -> str:
         return base64.urlsafe_b64encode(zlib.compress(xml.encode("utf-8"))).decode("ascii")
 
-    # Clean build -> 0 violations
-    clean_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    # Clean build -> 0 violations (allocate Gathering Winds so Deadeye Tailwind is earned)
+    gw_nid = next(nid for nid, nd in gd.nodes.items() if str(nd.get("name", "")).strip() == "Gathering Winds")
+    clean_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <PathOfBuilding2>
   <Build ascendClassName="Deadeye"/>
-  <Tree><Spec nodes=""/></Tree>
+  <Tree><Spec nodes="{gw_nid}"/></Tree>
   <Items>
     <Item id="1">Rarity: RARE\nTest Bow\nFanatic Bow</Item>
     <ItemSet><Slot name="Weapon 1" itemId="1"/></ItemSet>
@@ -287,7 +288,7 @@ def test_audit_site_exports_scanner_detects_and_clears_violations(tmp_path: Path
     <Skill label="Main Skill" enabled="true"><Gem nameSpec="Twister" enabled="true"/></Skill>
     <Skill label="Empower (Barrage)" enabled="true"><Gem nameSpec="Barrage" enabled="true"/></Skill>
   </SkillSet></Skills>
-  <Config><ConfigSet><Input name="multiplierTailwind" number="6"/></ConfigSet></Config>
+  <Config><ConfigSet><Input name="multiplierTailwind" number="3"/></ConfigSet></Config>
 </PathOfBuilding2>"""
     (tmp_path / "endgame_balanced_std_deadeye_twister.json").write_text(
         json.dumps({"id": "endgame_balanced_std_deadeye_twister", "pobCode": _pack(clean_xml)}),
@@ -313,7 +314,7 @@ def test_audit_site_exports_scanner_detects_and_clears_violations(tmp_path: Path
     <Skill label="Empower (Emergency Reload)" enabled="true"><Gem nameSpec="Emergency Reload" enabled="true"/></Skill>
     <Skill label="Curse (Elemental Weakness)" enabled="true"><Gem nameSpec="Elemental Weakness" enabled="true"/></Skill>
   </SkillSet></Skills>
-  <Config><ConfigSet><Input name="multiplierTailwind" number="6"/></ConfigSet></Config>
+  <Config><ConfigSet><Input name="multiplierTailwind" number="3"/></ConfigSet></Config>
 </PathOfBuilding2>"""
     (tmp_path / "endgame_balanced_1b_warbringer_fortifying_cry.json").write_text(
         json.dumps({"id": "endgame_balanced_1b_warbringer_fortifying_cry", "pobCode": _pack(bad_xml)}),

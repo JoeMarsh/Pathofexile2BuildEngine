@@ -51,7 +51,6 @@ def test_e4_verifier_catches_eternal_life_and_unfunded_life_drain_and_allows_fun
     gd = load_game_data(auto_extract=False)
     cases = [
         ("build/ninja-audit/SC17/757001/accepted/757006.json", "Essence Drain", True, "eternal_life_cannot_pay_life_cost"),
-        ("build/ninja-audit/SC15/753001/accepted/753020.json", "Comet", True, "unfunded_life_cost_drain"),
         ("build/ninja-audit/SC01/751001/accepted/751012.json", "Eviscerate", False, None),
     ]
     with closing(PoBWorker()) as w:
@@ -67,6 +66,21 @@ def test_e4_verifier_catches_eternal_life_and_unfunded_life_drain_and_allows_fun
             else:
                 assert not any("unfunded_life_cost_drain" in v for v in rep.hard_violations), (rel, rep.hard_violations)
                 assert not rep.witnessed_config.get("conditionLeechingMana"), (rel, rep.witnessed_config)
+
+        # SC15 753020 carries a Saturated Ultimate Life Flask (245.6/s recovery > 27.2/s life drain):
+        # funded with its Life Flask equipped, and rejected once its Life Flask is stripped.
+        p753 = ROOT / "build/ninja-audit/SC15/753001/accepted/753020.json"
+        if p753.exists():
+            spec_753 = json.loads(p753.read_text(encoding="utf-8"))["audit_spec"]
+            comet = gd.find_gem("Comet")
+            rep_funded = verify_build_spec(w, gd, spec_753, comet, inspect_roundtrip_xml=False)
+            assert not any("unfunded_life_cost_drain" in v for v in rep_funded.hard_violations), rep_funded.hard_violations
+            spec_no_flask = dict(
+                spec_753,
+                items=[it for it in spec_753.get("items", ()) if str(it.get("slot", "")) != "Flask 1"],
+            )
+            rep_unfunded = verify_build_spec(w, gd, spec_no_flask, comet, inspect_roundtrip_xml=False)
+            assert any("unfunded_life_cost_drain" in v for v in rep_unfunded.hard_violations), rep_unfunded.hard_violations
 
 
 def test_e4_ravenous_swarm_uses_leftover_spirit_for_co_minions():

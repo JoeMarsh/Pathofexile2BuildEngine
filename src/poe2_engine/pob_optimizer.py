@@ -1465,8 +1465,13 @@ class _ImportedLoadout:
             lead["gems"][0]["enableGlobal1"] = True  # `PricedEncounter.published` holds its debuff back from the boss
 
         def stays(group):
+            if not group.get("enabled", True):
+                return False
+            src = group.get("source")
+            if src == "Default Attack":
+                return False
             head = self.gd.gems_by_name.get(group["gems"][0]["name"])
-            return (group["source"] or group["label"].startswith("Trigger Activator")
+            return (bool(src) or group["label"].startswith("Trigger Activator")
                     or (head is not None and head.spirit_cost > 0))
         return dict(self.spec, skills=[lead, *(g for g in groups if g is not lead and stays(g))], config=dict(config))
 

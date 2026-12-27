@@ -63,9 +63,12 @@ def test_paid_triggers_survive(gd, trigger):
 def test_sunder_standalone_and_combo_remain_distinct(gd):
     opts = choices(gd, [wall, slam])
     assert {(o.mode, o.shatter_group_index) for o in opts} == {("partner", 0), ("combo", 2)}
-    for name in ("Sunder", "Frost Wall"):
-        gem = gd.find_gem(name)
-        assert gem and PackClearOption("main", gem, stats).eligible_for_clear()
+    sunder = gd.find_gem("Sunder")
+    assert sunder and PackClearOption("main", sunder, stats).eligible_for_clear()
+    frost_wall = gd.find_gem("Frost Wall")
+    # Frost Wall requires a crystal-breaking shatter partner to earn clear credit.
+    assert frost_wall and not PackClearOption("main", frost_wall, stats).eligible_for_clear()
+    assert PackClearOption("combo", frost_wall, stats, shatter_group_index=2).eligible_for_clear()
 
 
 def test_witness_config_rejects_forced_or_socket_only_flags(gd):

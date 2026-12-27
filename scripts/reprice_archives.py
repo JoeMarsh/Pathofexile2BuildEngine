@@ -35,7 +35,7 @@ def read_inputs(paths):
             else:
                 archive = json.load(src)
                 records = ({"table": table, "key": key, "entry": entry}
-                           for table in ("archetypes", "cells")
+                           for table in ("archetypes", "cells", "partner_elites")
                            for key, entry in archive.get(table, {}).items())
             for record in records:
                 entry = record["entry"]

@@ -313,13 +313,13 @@ def test_fix2_exposure_experimental_rejects_fakehit_caps_utility_rates_and_charg
                       speed=2.14, average_damage=0.0, ignite_chance=100.0, mana_cost=400.0, duration=6.0)
     assert not boss_states.exposure_lasts([fw]), "fakeHit Flame Wall (avgDmg=0) must not grant Fire Exposure"
 
-    # 2. Orb of Storms capped at 6 hits/cast over 12s (0.5 hits/s -> 4 hits per 8s window):
-    #    23.1% shock gives 1 - 0.769^4 = 65.0% (< 70%) -> False (no infinite 2.92/s spam!)
+    # 2. Orb of Storms capped at verified cautious_rate=2.0 hits/cast over 12s (1.333 hits per 8s window):
+    #    23.1% shock gives 1 - 0.769^1.333 = 29.5% (< 70%) -> False (no infinite 2.92/s spam!)
     oos_low = GroupWitness(2, "Exposure (Orb of Storms)", "Orb of Storms", gems=["Orb of Storms", "Lightning Exposure"],
                            speed=2.92, average_damage=500.0, shock_chance=23.1, mana_cost=360.0, duration=12.0)
     assert not boss_states.exposure_lasts([oos_low])
-    #    50% shock over 4 hits gives 1 - 0.5^4 = 93.75% (>= 70%) -> True!
-    oos_high = replace(oos_low, shock_chance=50.0)
+    #    65% shock over 1.333 hits gives 1 - 0.35^1.333 = 75.3% (>= 70%) -> True!
+    oos_high = replace(oos_low, shock_chance=65.0)
     assert boss_states.exposure_lasts([oos_high])
 
     # 3. Combo partner capped at combo refresh rate (1 / max(4, cd) = 0.25/s -> 2 hits per 8s), NOT 20.32/s spam!

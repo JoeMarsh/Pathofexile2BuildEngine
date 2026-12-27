@@ -3872,6 +3872,173 @@ def _attach_evidence(build, payload, evidence, playstyle):
         variant["evidence"] = scoped
         if ps in build["variantsSummary"]:
             build["variantsSummary"][ps]["evidence"] = scoped
+    for role, pmap in (payload.get("partnerVariants") or {}).items():
+        if not isinstance(pmap, dict):
+            continue
+        scoped_p = evidence
+        if evidence["status"] == "experimental" and role != playstyle:
+            scoped_p = {"status": "experimental", "rules": [],
+                        "scope": "Derived from an experimental build. No paired test for this playstyle."}
+        for pv in pmap.values():
+            if isinstance(pv, dict):
+                pv["evidence"] = scoped_p
+
+
+def _collect_alt_partner_entries(
+    unique_builds: dict[str, tuple[ArchiveEntry, str, str, bool]],
+    alt_entries_by_bid: dict[str, dict[str, ArchiveEntry]],
+    bal_std_arch: MAPElitesArchive | None,
+    sc_std_arch: MAPElitesArchive | None,
+    hc_std_arch: MAPElitesArchive | None,
+    *,
+    max_gap: float = 6.0,
+    max_per_role: int = 2,
+    min_fitness: float = 35.0,
+) -> dict[str, list[tuple[str, str, ArchiveEntry]]]:
+    """Select verified competitive alternate combo-partner elites per (bid, role).
+
+    Returns ``bid -> [(role, partner_name, ArchiveEntry), ...]`` for standard (non-1B)
+    builds where a distinct combo partner in ``partner_elites`` or ``cells`` scores within
+    ``max_gap`` fitness points of that role's primary winner. Hardcore requires HC stress pass.
+    """
+    pools_by_role: dict[str, dict[str, list[ArchiveEntry]]] = {"softcore": {}, "hardcore": {}}
+    role_archives: dict[str, tuple[MAPElitesArchive | None, ...]] = {
+        "softcore": (sc_std_arch, bal_std_arch),
+        "hardcore": (hc_std_arch,),
+    }
+    for role, archs in role_archives.items():
+        bucket = pools_by_role[role]
+        for arch in archs:
+            if arch is None:
+                continue
+            for src_map in (getattr(arch, "partner_elites", None) or {}, arch.cells):
+                for c in src_map.values():
+                    if getattr(c, "verified", None) is not True or getattr(c, "verification_violations", None):
+                        continue
+                    if getattr(c, "one_button", False) or float(getattr(c, "effective_dps", 0.0) or 0.0) <= 1.0:
+                        continue
+                    cp = str(getattr(c, "combo_partner", "") or "").strip()
+                    if not cp:
+                        continue
+                    if role == "hardcore" and not bool(getattr(c, "hc_stress_passed", False)):
+                        continue
+                    bucket.setdefault(c.archetype_key, []).append(c)
+
+    out: dict[str, list[tuple[str, str, ArchiveEntry]]] = {}
+    for bid, (e_base, _stier, _sps, s1b) in unique_builds.items():
+        if s1b or getattr(e_base, "one_button", False):
+            continue
+        akey = e_base.archetype_key
+        alts_here = alt_entries_by_bid.get(bid) or {}
+        selected: list[tuple[str, str, ArchiveEntry]] = []
+        for role in ("softcore", "hardcore"):
+            cands = pools_by_role[role].get(akey)
+            if not cands:
+                continue
+            e_prim = alts_here.get(role) or e_base
+            prim_cp = str(getattr(e_prim, "combo_partner", "") or "").strip().lower()
+            prim_fit = float(getattr(e_prim, "fitness", 0.0) or 0.0)
+            best_by_cp: dict[str, ArchiveEntry] = {}
+            for c in cands:
+                cp_low = str(c.combo_partner or "").strip().lower()
+                if not cp_low or cp_low == prim_cp:
+                    continue
+                prev = best_by_cp.get(cp_low)
+                if prev is None or float(c.fitness) > float(prev.fitness) + 1e-4:
+                    best_by_cp[cp_low] = c
+            floor = max(min_fitness, prim_fit - max_gap)
+            winners = [c for c in best_by_cp.values() if float(c.fitness) >= floor]
+            winners.sort(key=lambda x: (-float(x.fitness), -float(x.effective_dps), str(x.combo_partner)))
+            for w_entry in winners[:max_per_role]:
+                selected.append((role, str(w_entry.combo_partner).strip(), w_entry))
+        if selected:
+            out[bid] = selected
+    return out
+
+
+def _partner_variant_cache_key(bid: str, role: str, partner_name: str) -> str:
+    return f"{bid}::pv::{role}::{_slugify(partner_name)}"
+
+
+def _compute_entry_eval_sig(
+    gd: GameData,
+    runtime_pin_ck: int,
+    bid: str,
+    e: ArchiveEntry,
+    s1b: bool,
+    alts_for_sig: dict[str, ArchiveEntry] | None = None,
+) -> str:
+    tree_ck = zlib.adler32(
+        ",".join(
+            str(x)
+            for x in (
+                *sorted(e.main_nodes),
+                -1,
+                *sorted(e.ascendancy_nodes),
+                -2,
+                *sorted(e.weapon_set1_nodes),
+                -3,
+                *sorted(e.weapon_set2_nodes),
+            )
+        ).encode("ascii")
+    )
+    raw_sm_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
+    if not raw_sm_id and e.main_skill in ("Summon Spectre", "Tamed Companion"):
+        def_cm_sig = default_captured_minion(gd, gd.find_gem(e.main_skill), e.ascendancy_name)
+        if def_cm_sig is not None:
+            raw_sm_id = def_cm_sig.id
+    kit_ck = zlib.adler32(
+        (
+            ",".join(sorted(str(s) for s in (e.supports or ())))
+            + "|"
+            + ",".join(sorted(str(s) for s in (e.spirit_gems or ())))
+            + "|"
+            + str("" if s1b else (e.clear_skill or ""))
+            + f"|{e.combo_partner}|{e.partner_was_pruned}"
+            + "|"
+            + ",".join(
+                str(p)
+                for p in (
+                    (e.discovered_combo.get("pieces") or ())
+                    if isinstance(getattr(e, "discovered_combo", None), dict)
+                    else ()
+                )
+            )
+        ).encode("utf-8", errors="replace")
+    )
+    items_ck = zlib.adler32(
+        (
+            json.dumps(getattr(e, "equipped_uniques", None) or [], sort_keys=True)
+            + "|"
+            + json.dumps(getattr(e, "custom_rare_items", None) or {}, sort_keys=True)
+            + "|"
+            + str(getattr(e, "custom_jewel_raw", "") or "")
+            + "|"
+            + str(getattr(e, "spatial_jewel_raw", "") or "")
+        ).encode("utf-8", errors="replace")
+    )
+    alts_map = alts_for_sig or {}
+    alt_ck = zlib.adler32(
+        "|".join(
+            f"{ak}:{len(av.main_nodes)}:{round(av.effective_dps, 0)}:{','.join(sorted(av.supports or ()))}"
+            for ak, av in sorted(alts_map.items())
+        ).encode("utf-8", errors="replace")
+    )
+    sig = (
+        f"v21|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
+        f"|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
+        f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
+        f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
+        f"|{str(getattr(e, 'stat_axis', '') or '')}"
+        f"|{raw_sm_id}"
+    )
+    for source in (e, *alts_map.values()):
+        if source.mark_herald_groups is not None:
+            sig += "|" + json.dumps(source.mark_herald_groups, sort_keys=True)
+        if source.priced_spec:  # The guide is this saved loadout itself.
+            saved = {k: v for k, v in source.to_dict().items() if k not in ENTRY_BOOKKEEPING}
+            sig += "|priced-v1:" + hashlib.sha256(json.dumps(saved, sort_keys=True).encode()).hexdigest()[:24]
+    return sig
 
 
 def export_static_site(
@@ -4218,79 +4385,14 @@ def _export_static_site(
 
     runtime_pin_ck = search_revision(cache_dir, econ, guide=True)
 
+    alt_partner_entries_by_bid = _collect_alt_partner_entries(
+        unique_builds, alt_entries_by_bid, bal_std_arch, sc_std_arch, hc_std_arch,
+    )
+
     expected_sigs: dict[str, str] = {}
     pending_evals: list[tuple[str, str, ArchiveEntry, str, str, bool]] = []
     for bid, (e, stier, sps, s1b) in unique_builds.items():
-        tree_ck = zlib.adler32(
-            ",".join(
-                str(x)
-                for x in (
-                    *sorted(e.main_nodes),
-                    -1,
-                    *sorted(e.ascendancy_nodes),
-                    -2,
-                    *sorted(e.weapon_set1_nodes),
-                    -3,
-                    *sorted(e.weapon_set2_nodes),
-                )
-            ).encode("ascii")
-        )
-        raw_sm_id = gd.resolve_captured_minion_id(str(getattr(e, "skill_minion_id", "") or ""))
-        if not raw_sm_id and e.main_skill in ("Summon Spectre", "Tamed Companion"):
-            def_cm_sig = default_captured_minion(gd, gd.find_gem(e.main_skill), e.ascendancy_name)
-            if def_cm_sig is not None:
-                raw_sm_id = def_cm_sig.id
-        kit_ck = zlib.adler32(
-            (
-                ",".join(sorted(str(s) for s in (e.supports or ())))
-                + "|"
-                + ",".join(sorted(str(s) for s in (e.spirit_gems or ())))
-                + "|"
-                + str("" if s1b else (e.clear_skill or ""))
-                + f"|{e.combo_partner}|{e.partner_was_pruned}"
-                + "|"
-                + ",".join(
-                    str(p)
-                    for p in (
-                        (e.discovered_combo.get("pieces") or ())
-                        if isinstance(getattr(e, "discovered_combo", None), dict)
-                        else ()
-                    )
-                )
-            ).encode("utf-8", errors="replace")
-        )
-        items_ck = zlib.adler32(
-            (
-                json.dumps(getattr(e, "equipped_uniques", None) or [], sort_keys=True)
-                + "|"
-                + json.dumps(getattr(e, "custom_rare_items", None) or {}, sort_keys=True)
-                + "|"
-                + str(getattr(e, "custom_jewel_raw", "") or "")
-                + "|"
-                + str(getattr(e, "spatial_jewel_raw", "") or "")
-            ).encode("utf-8", errors="replace")
-        )
-        alts_for_sig = alt_entries_by_bid.get(bid) or {}
-        alt_ck = zlib.adler32(
-            "|".join(
-                f"{ak}:{len(av.main_nodes)}:{round(av.effective_dps, 0)}:{','.join(sorted(av.supports or ()))}"
-                for ak, av in sorted(alts_for_sig.items())
-            ).encode("utf-8", errors="replace")
-        )
-        sig = (
-            f"v21|{runtime_pin_ck}|{bid}|{tree_ck}|{kit_ck}|{items_ck}|{alt_ck}"
-            f"|{round(e.effective_dps, 1)}|{round(e.total_ehp, 1)}"
-            f"|{int(bool(getattr(e, 'empty_offhand', False)))}"
-            f"|{int(bool(getattr(e, 'giants_blood_shield', False)))}"
-            f"|{str(getattr(e, 'stat_axis', '') or '')}"
-            f"|{raw_sm_id}"
-        )
-        for source in (e, *alts_for_sig.values()):
-            if source.mark_herald_groups is not None:
-                sig += "|" + json.dumps(source.mark_herald_groups, sort_keys=True)
-            if source.priced_spec:  # The guide is this saved loadout itself.
-                saved = {k: v for k, v in source.to_dict().items() if k not in ENTRY_BOOKKEEPING}
-                sig += "|priced-v1:" + hashlib.sha256(json.dumps(saved, sort_keys=True).encode()).hexdigest()[:24]
+        sig = _compute_entry_eval_sig(gd, runtime_pin_ck, bid, e, s1b, alt_entries_by_bid.get(bid))
         expected_sigs[bid] = sig
         cached = eval_cache.get(bid)
         needs_combo_ablation = (
@@ -4301,6 +4403,17 @@ def _export_static_site(
         )
         if not _fresh_site_evaluation(cached, sig) or needs_combo_ablation:
             pending_evals.append((bid, sig, e, stier, sps, s1b))
+
+    for bid, pv_list in alt_partner_entries_by_bid.items():
+        _, stier, _sps, _s1b = unique_builds[bid]
+        for role, pname, pv_entry in pv_list:
+            pv_key = _partner_variant_cache_key(bid, role, pname)
+            pv_alts = {role: pv_entry}
+            pv_sig = _compute_entry_eval_sig(gd, runtime_pin_ck, pv_key, pv_entry, False, pv_alts)
+            expected_sigs[pv_key] = pv_sig
+            if not _fresh_site_evaluation(eval_cache.get(pv_key), pv_sig):
+                pending_evals.append((pv_key, pv_sig, pv_entry, stier, role, False))
+                alt_entries_by_bid[pv_key] = pv_alts
     pending_evals.sort(
         key=lambda row: (
             bool(getattr(row[2], "discovered_combo", None)),
@@ -5367,6 +5480,112 @@ def _export_static_site(
             export_payload["discovered_combo"] = discovered_combo_obj
         if bal_v.get("mechanicCombos"):
             export_payload["mechanicCombos"] = bal_v["mechanicCombos"]
+
+        # Attach verified alternate combo-partner variants (e.g., Shield Wall + Sunder alongside Earthquake)
+        pv_specs = alt_partner_entries_by_bid.get(bid) or []
+        if pv_specs and not s1b and not e.one_button:
+            pv_export_by_role: dict[str, dict[str, Any]] = {}
+            pv_summary_by_role: dict[str, list[dict[str, Any]]] = {}
+            alt_partner_names_seen: list[str] = []
+            for role, pname, pv_entry in pv_specs:
+                pv_key = _partner_variant_cache_key(bid, role, pname)
+                pv_cached = _get_fresh_cached_ev(pv_key)
+                if not isinstance(pv_cached, dict):
+                    continue
+                pv_variants = pv_cached.get("variants")
+                if not isinstance(pv_variants, dict):
+                    continue
+                pv_raw = pv_variants.get(role) or pv_variants.get("balanced")
+                if not isinstance(pv_raw, dict) or not pv_raw.get("pobCode"):
+                    continue
+                prim_v = variants_obj.get(role) or variants_obj.get("balanced") or {}
+                prim_cp_live = str(prim_v.get("comboPartner") or live_cp or "").strip()
+                pv_rec = copy.deepcopy(pv_raw)
+                raw_pv_items = pv_rec.pop("rawGearItems", None)
+                if isinstance(raw_pv_items, list) and raw_pv_items:
+                    pv_slots_parsed = [
+                        _parse_item_summary(str(it.get("raw", "")), str(it.get("slot", "")))
+                        for it in raw_pv_items
+                        if isinstance(it, dict) and it.get("raw")
+                    ]
+                    pv_gear_slots = _attach_trade_links(
+                        pv_slots_parsed,
+                        gd=gd,
+                        max_level=char_lvl,
+                        stage_tier=tier_cfg.rare_tier,
+                        drop_swaps=False,
+                    )
+                else:
+                    raw_pv_fallback = list(pv_cached.get("gear_slots") or ())
+                    pv_gear_slots = _attach_trade_links(
+                        raw_pv_fallback,
+                        gd=gd,
+                        max_level=char_lvl,
+                        stage_tier=tier_cfg.rare_tier,
+                        drop_swaps=False,
+                    ) if raw_pv_fallback else copy.deepcopy(resolved_gear_slots)
+                pv_rec["gearSlots"] = pv_gear_slots
+                pv_lc = pv_cached.get("lifecycle") if isinstance(pv_cached.get("lifecycle"), dict) else {}
+                if isinstance(pv_lc.get("stages"), list) and pv_lc["stages"]:
+                    pv_rec["levelingStages"] = copy.deepcopy(pv_lc["stages"])
+                pv_rec["poe2BuildJson"] = pv_cached.get("poe2_build_json")
+                pv_rec["nodeImpacts"] = pv_cached.get("node_impacts") or {}
+                pv_cp_live = str(pv_rec.get("comboPartner") or pname).strip()
+                if not pv_cp_live or pv_cp_live.lower() == prim_cp_live.lower():
+                    continue
+                pv_cm_live = str(pv_rec.get("comboMechanic") or pv_entry.combo_mechanic or live_cm or "").strip()
+                pv_rec["comboPartner"] = pv_cp_live
+                pv_rec["comboMechanic"] = pv_cm_live
+                apply_variant_mechanics(pv_rec, pv_gear_slots, e.main_skill, pv_cp_live, pv_cm_live)
+                if pv_rec.get("uniquesCount") is None:
+                    pv_rec["uniquesCount"] = len(pv_rec["uniques"]) if isinstance(pv_rec.get("uniques"), list) else 0
+                if pv_rec.get("divines") is None:
+                    pv_rec["divines"] = round(float(pv_entry.estimated_divines or 0.0), 1)
+                pv_stats = pv_cached.get("stats") if isinstance(pv_cached.get("stats"), dict) else None
+                if not isinstance(pv_rec.get("combatSim"), dict):
+                    pv_rec["combatSim"] = build_combat_sim_bundle(
+                        pv_stats, paid_dps=pv_rec.get("dps"), pob_dps=pv_rec.get("pobDps"),
+                    )
+                pv_hc_ok = is_hardcore_viable_stats(pv_rec, stage="endgame")
+                pv_rec["hcViable"] = pv_hc_ok
+                prim_score = float(prim_v.get("score") or 0.0)
+                pv_score = float(pv_rec.get("score") or 0.0)
+                if pv_score < prim_score - 6.5:
+                    continue
+                if role == "hardcore" and hc_viable and not pv_hc_ok:
+                    continue
+                for vu in (pv_rec.get("uniques") or ()):
+                    if isinstance(vu, dict) and vu.get("name"):
+                        referenced_uniques.add(str(vu["name"]))
+                for v_grp in (pv_rec.get("skillGroups") or ()):
+                    for vg in (v_grp.get("gems") or ()):
+                        if vg.get("n"):
+                            referenced_gems.add(str(vg["n"]))
+                pv_export_by_role.setdefault(role, {})[pv_cp_live] = pv_rec
+                if role not in pv_summary_by_role:
+                    pv_summary_by_role[role] = [{
+                        "partner": prim_cp_live or "Primary",
+                        "score": round(prim_score, 2),
+                        "dps": round(float(prim_v.get("dps") or 0.0), 0),
+                        "ehp": round(float(prim_v.get("ehp") or 0.0), 0),
+                        "hcViable": bool(hc_viable if role == "hardcore" else is_hardcore_viable_stats(prim_v, stage="endgame")),
+                        "primary": True,
+                    }]
+                pv_summary_by_role[role].append({
+                    "partner": pv_cp_live,
+                    "score": round(pv_score, 2),
+                    "dps": round(float(pv_rec.get("dps") or 0.0), 0),
+                    "ehp": round(float(pv_rec.get("ehp") or 0.0), 0),
+                    "hcViable": bool(pv_hc_ok),
+                    "primary": False,
+                })
+                if pv_cp_live not in alt_partner_names_seen:
+                    alt_partner_names_seen.append(pv_cp_live)
+            if pv_export_by_role:
+                build_record["altPartners"] = sorted(alt_partner_names_seen)
+                build_record["partnerVariants"] = pv_summary_by_role
+                export_payload["partnerVariants"] = pv_export_by_role
+
         exports_by_bid[bid] = export_payload
 
     from poe2_engine.loadout_catalog import enrich_loadouts

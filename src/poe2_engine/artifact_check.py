@@ -437,6 +437,11 @@ def ssf_route(witness_rows: Iterable[dict[str, Any]], uniques: Iterable[str], kn
 def _export_rows(payload: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
     rows = [("default", payload)]
     rows += [(name, v) for name, v in (payload.get("variants") or {}).items() if isinstance(v, dict)]
+    for role, pmap in (payload.get("partnerVariants") or {}).items():
+        if isinstance(pmap, dict):
+            for partner, pv in pmap.items():
+                if isinstance(pv, dict):
+                    rows.append((f"partner:{role}:{partner}", pv))
     return rows
 
 

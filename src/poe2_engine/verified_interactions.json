@@ -4620,9 +4620,9 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Rules v3.39: audit.py no longer injects windDancerStacks and official mode avoids wasting 30 Spirit on unverified Wind Dancer while keeping zero stage credit. Rule remains unverified_hypothesis.",
+            "note": "v3.4.0: research_search.py maps wind_dancer_stage_loss in _BOSS_SIM_BUFF_ASSUMPTIONS so paired boss-sim skipping stays active; official mode keeps zero stage credit and avoids wasting 30 Spirit on unverified Wind Dancer. Rule remains unverified_hypothesis.",
             "patch": "poe2_1.0",
-            "test": "tests/test_v339_rules.py::test_wind_dancer_zero_official_spirit_waste_and_audit_padding"
+            "test": "tests/test_rescore_perf_parity.py::test_paired_score_bit_exact_and_conservative_boss_skip"
           },
           "pob2": {
             "state": "partial",
@@ -4887,8 +4887,8 @@
           },
           "engine": {
             "state": "tested",
-            "note": "v3.39 Wave H: stopped wasting Spirit on zero-credit Convalescence officially across optimizer/pob_optimizer/site_exporter; fixed white-pack conv_cd_map pause, mid-cast Rare death guard, portal death reset, and early-full-ES cooldown pause gate bit-for-bit across Python/C/Rust (ABI v5). Remains unverified_hypothesis.",
-            "test": "tests/test_v339_rules.py::test_convalescence_zero_official_spirit_waste_and_cooldown_pause_parity",
+            "note": "v3.4.0: research_search.py maps convalescence_recharge_end in _BOSS_SIM_BUFF_ASSUMPTIONS for paired boss-sim parity; keeps v3.39 zero official Spirit waste and Py/C/Rust cooldown-pause parity (ABI v5). Remains unverified_hypothesis.",
+            "test": "tests/test_rescore_perf_parity.py::test_paired_score_bit_exact_and_conservative_boss_skip",
             "patch": "poe2_1.0"
           }
         },
@@ -12163,8 +12163,8 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "Bosses and rare monsters only. With the rule open the search adds two traps while skill slots are free.",
-            "test": "tests/test_traps_in_turn.py::test_search_offers_two_traps_only_with_the_rule"
+            "note": "v3.4.0: trainer.py _price_routes now scales both score_evaluation (_granted_for_score) and witnessed DPS when apply_granted_rotation subtracts missed_burns on Traps (even with empty note), closing the listed-vs-optimizer parity gap on Poison Trap.",
+            "test": "tests/test_imported_fights.py::test_the_list_and_the_optimizer_run_the_same_fights"
           },
           "optimizer": {
             "state": "missing",
@@ -12684,8 +12684,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Lua exports top-level untimedRatio/untimedIgniteRatio on timedPart builds so witness-less evals preserve plain-release fallback while keeping legacy raw dict sentinel at 0.0.",
-            "test": "tests/test_v339_rules.py::test_v339_c11_wave_w_toads_tailwind_curse_timed_part_and_funnel"
+            "note": "v3.4.0: progression_checks.py evaluates informational timedDps via _probe(..., timed_ideal=True) while keeping official bossDps strictly untimed; Lua exports untimedRatio/untimedIgniteRatio on timedPart builds.",
+            "test": "tests/test_progression_checks.py::test_native_benchmark_separates_pack_and_timed_release"
           }
         }
       },
@@ -13764,12 +13764,14 @@
           "engine": {
             "state": "blocked",
             "patch": "poe2_1.0",
-            "note": "Not mapped. Waits for the share of the fight within 4 metres. Rules v3.39: fixed optimizer.py to query the real 'boss_contact' part name instead of nonexistent 'threshold'.",
-            "test": "tests/test_v339_rules.py::test_earthshatter_pricer_statset2_and_overwhelming_presence_part_name"
+            "note": "v3.4.0: lua/engine_bridge.lua applyOverwhelmingPresenceRule gates Wave-2 SkillStatMap threshold reductions off officially (0% unpaid credit) and modHasEnemyInPresenceTag detects effectCond=EnemyInPresence; optimizer.py queries 'boss_contact'.",
+            "test": "tests/test_exposure_and_presence.py::test_overwhelming_presence_waits_for_the_time_a_boss_spends_in_it"
           },
           "pob2": {
-            "state": "missing",
-            "note": "Preview maps the older stat names alone."
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "PoB2 Preview Wave-2 (619b4e80d) maps skill_overwhelming_pressure_aura_enemy_ailment_threshold_+%_final and _stun_threshold_+%_final with effectCond=EnemyInPresence; lua/engine_bridge.lua gates both off in official mode via applyOverwhelmingPresenceRule until boss_contact share is verified.",
+            "test": "tests/test_exposure_and_presence.py::test_overwhelming_presence_waits_for_the_time_a_boss_spends_in_it"
           }
         },
         "parked": {

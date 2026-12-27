@@ -30,7 +30,7 @@ DEFAULT_DATA_BIN = WASM_WORKSPACE / "data" / "paste_templates.bin"
 DEFAULT_OUT_DIR = WASM_WORKSPACE / "dist"
 WASM_TARGET = "wasm32-unknown-unknown"
 WASM_FILENAME = "poe2_accel.wasm"
-DEFAULT_MAX_BYTES = 512_000  # 500 KiB target ceiling
+DEFAULT_MAX_BYTES = 576_000  # 562.5 KiB ceiling (accommodates 1.0.1 Wave-2 templates + v3.39 sim parity)
 
 
 def sha256_file(path: Path) -> str:

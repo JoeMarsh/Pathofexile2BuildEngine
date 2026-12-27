@@ -50,7 +50,9 @@ def collect(cache, checkpoints, dest, index=None):
         if path.parent == cache:
             current[path.name] = archive["archetypes"]
         manifest[source] = dict(sha256=digest(raw), episodes=archive["total_episodes"])
-        for table in ("archetypes", "cells"):
+        for table in ("archetypes", "cells", "partner_elites"):
+            if table == "partner_elites" and table not in archive:
+                continue
             manifest[source][table] = len(archive[table])
             for key, doc in archive[table].items():
                 entry = ArchiveEntry.from_dict(doc)
@@ -173,7 +175,7 @@ def reduce_results(cohort, results, dest):
             archive.save()
             saved = MAPElitesArchive(stage / name)
             if (saved.total_episodes != archive.total_episodes or saved.archetypes != archive.archetypes
-                    or saved.cells != archive.cells):
+                    or saved.cells != archive.cells or saved.partner_elites != archive.partner_elites):
                 raise ValueError(f"Archive did not round-trip: {name}")
             stats[name] = dict(episodes=archive.total_episodes, archetypes=len(archive.archetypes),
                                cells=len(archive.cells), sha256=digest((stage / name).read_bytes()))

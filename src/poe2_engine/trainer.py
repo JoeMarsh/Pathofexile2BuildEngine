@@ -301,6 +301,7 @@ class MAPElitesArchive:
         self.path = path
         self.cells: dict[str, ArchiveEntry] = {}         # behavior_cell -> best elite
         self.archetypes: dict[str, ArchiveEntry] = {}    # "Asc::Skill" -> best elite
+        self.partner_elites: dict[str, ArchiveEntry] = {}  # "Asc::Skill::Partner" -> best elite per combo partner
         self.arm_pulls: dict[str, int] = {}
         self.arm_reward_sum: dict[str, float] = {}
         self.arm_stale_pulls: dict[str, int] = {}
@@ -383,6 +384,7 @@ class MAPElitesArchive:
             discovery_state=discovery,
             cells=entries("cells"),
             archetypes=entries("archetypes"),
+            partner_elites=entries("partner_elites"),
             arm_pulls=table("arm_pulls", int),
             arm_reward_sum=table("arm_reward_sum", float),
             arm_stale_pulls=table("arm_stale_pulls", int),
@@ -434,6 +436,7 @@ class MAPElitesArchive:
             "skill_best_fitness": self.skill_best_fitness,
             "cells": {k: v.to_dict() for k, v in self.cells.items()},
             "archetypes": {k: v.to_dict() for k, v in self.archetypes.items()},
+            **({"partner_elites": {k: v.to_dict() for k, v in self.partner_elites.items()}} if self.partner_elites else {}),
         }
 
     def save(self) -> None:
@@ -665,6 +668,12 @@ class MAPElitesArchive:
         if improves(existing_arch):
             self.archetypes[k] = entry
             improved_arch = True
+
+        cp_clean = str(getattr(entry, "combo_partner", "") or "").strip()
+        if cp_clean and not getattr(entry, "one_button", False):
+            pk = f"{k}::{cp_clean}"
+            if improves(self.partner_elites.get(pk)):
+                self.partner_elites[pk] = entry
 
         # Track consecutive non-improving pulls per arm and per skill for adaptive stagnation damping
         if meaningful_arm_gain:
@@ -2881,11 +2890,17 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
     from poe2_engine.trigger_rotation import apply_granted_rotation
 
     boss_for_sim, rotation_notes, granted = tree_sol.evaluation, "", None
+    granted_changed = False
     if ver_rep.valid and not is_stage1_screen:
         boss_for_sim, rotation_notes = apply_granted_rotation(
             worker, game_data, gem, final_spec, tree_sol.evaluation, one_button=one_button,
         )
-        granted = _granted_for_score(ver_rep, boss_for_sim, rotation_notes)
+        granted_changed = bool(rotation_notes) or (
+            abs(boss_for_sim.stats.effective_dps - tree_sol.evaluation.stats.effective_dps) > 1e-6
+        )
+        granted = _granted_for_score(
+            ver_rep, boss_for_sim, rotation_notes or ("hazard_miss" if granted_changed else ""),
+        )
         if "melee" in gem.tags and not rotation_notes:
             from poe2_engine.melee_cadence import spec_attack
             boss_for_sim, rotation_notes = spec_attack(
@@ -2893,7 +2908,7 @@ def _price_routes(worker, game_data, gem, supports, tree_sol, ver_rep, final_spe
                 allow_consumer=not (one_button or has_melee_setup),
             )
     witnessed = ver_rep.witnessed_effective_dps
-    if rotation_notes and witnessed > 0 and tree_sol.evaluation.stats.effective_dps > 0:
+    if (rotation_notes or granted_changed) and witnessed > 0 and tree_sol.evaluation.stats.effective_dps > 0:
         witnessed *= boss_for_sim.stats.effective_dps / tree_sol.evaluation.stats.effective_dps
     elif rotation_notes:
         witnessed = 0.0  # Let rare_rotation_stats use the paid rotation directly.

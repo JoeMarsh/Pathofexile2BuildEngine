@@ -135,26 +135,34 @@ def test_gas_arrow_recomputes_explosion_when_detonator_is_removed(data, profile,
                 ],
             })
 
+    from poe2_engine.research_search import experiment
+
     spec = {"offenseProfile": profile, "skills": [
         {"gems": [{"name": "Gas Arrow"}]},
         {"label": "Combo (Detonating Arrow)", "gems": [{"name": "Detonating Arrow"}]},
     ]}
-    result = verify_build_spec(Recorder(), data, spec, data.find_gem("Gas Arrow"), run_partner_ablation=True)
-    if expected == 3:
-        assert observed[1:3] == [2, 3]  # Measure cloud lifetime before crediting the explosion.
-        assert result.detonation_cycle.speed == pytest.approx(1 / 3)
-    else:
-        assert observed[1] == expected and result.detonation_cycle is None
-    assert observed[-1] == 2  # Without the detonator only the cloud remains.
-    for field in (spec, spec["skills"][1], spec["skills"][1]["gems"][0]):
-        observed.clear()
-        key = "one_button" if field is spec else "enabled"
-        field[key] = field is spec
-        verify_build_spec(Recorder(), data, spec, data.find_gem("Gas Arrow"), run_partner_ablation=True)
-        assert observed[1] == 2
-        if key == "enabled":
-            assert len(observed) == 2  # A disabled partner needs no ablation.
-        del field[key]
+    # Official mode gates `gas_cloud_detonation`, so Gas Arrow stays on its cloud statSet=2.
+    off_res = verify_build_spec(Recorder(), data, spec, data.find_gem("Gas Arrow"), run_partner_ablation=True)
+    assert observed[1] == 2 and off_res.detonation_cycle is None
+
+    observed.clear()
+    with experiment({"gas_cloud_detonation"}):
+        result = verify_build_spec(Recorder(), data, spec, data.find_gem("Gas Arrow"), run_partner_ablation=True)
+        if expected == 3:
+            assert observed[1:3] == [2, 3]  # Measure cloud lifetime before crediting the explosion.
+            assert result.detonation_cycle.speed == pytest.approx(1 / 3)
+        else:
+            assert observed[1] == expected and result.detonation_cycle is None
+        assert observed[-1] == 2  # Without the detonator only the cloud remains.
+        for field in (spec, spec["skills"][1], spec["skills"][1]["gems"][0]):
+            observed.clear()
+            key = "one_button" if field is spec else "enabled"
+            field[key] = field is spec
+            verify_build_spec(Recorder(), data, spec, data.find_gem("Gas Arrow"), run_partner_ablation=True)
+            assert observed[1] == 2
+            if key == "enabled":
+                assert len(observed) == 2  # A disabled partner needs no ablation.
+            del field[key]
 
 
 def test_eviscerate_cannot_generate_its_initial_charge_from_its_own_hits(data, monkeypatch):

@@ -68,7 +68,13 @@ def test_a_partner_is_not_paid_twice(gd):
 
 
 def test_a_storm_hides_the_time_of_its_partner_but_not_the_mana(gd):
+    from poe2_engine.research_search import experiment
+
     storm = lambda *g: nova(gd, *g, name="Firestorm", skillDuration=6.)
-    alone, dear = storm(), storm(bomb())
-    assert storm(bomb(mana=0.)).realized_paid_dps == alone.realized_paid_dps
-    assert dear.partner_mana == pytest.approx(90 / 4) and dear.mana_throttle_mult <= alone.mana_throttle_mult
+    alone = storm()
+    # Officially `rain_bolt_spread` is unverified so partner cast time is still charged.
+    assert storm(bomb(mana=0.)).realized_paid_dps < alone.realized_paid_dps
+    with experiment({"rain_bolt_spread"}):
+        dear = storm(bomb())
+        assert storm(bomb(mana=0.)).realized_paid_dps == alone.realized_paid_dps
+        assert dear.partner_mana == pytest.approx(90 / 4) and dear.mana_throttle_mult <= alone.mana_throttle_mult

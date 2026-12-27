@@ -707,7 +707,7 @@ ARCHIVE_V320 = Path(
 @pytest.mark.skipif(not ARCHIVE_V320.is_file(), reason="local v320 tuned archive not present")
 def test_archive_reprice_socket_measured_reuse_is_bit_exact(gd, econ, pob_worker):  # noqa: F811
     data = json.loads(ARCHIVE_V320.read_text(encoding="utf-8-sig"))
-    for key in ("Ritualist::Explosive Spear", "Shaman::Whirling Assault"):
+    for key in ("Ritualist::Explosive Spear", "Acolyte of Chayula::Comet"):
         raw = data["archetypes"][key]
         a = trainer.ArchiveEntry.from_dict(raw)
         b = archive_reprice.restore_priced_build(pob_worker, gd, econ, a)
