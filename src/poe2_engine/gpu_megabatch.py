@@ -425,6 +425,11 @@ def _bind_library(lib: Any) -> None:
     lib.poe2_gpu_session_mc_combat_megabatch_fp32.restype = c_int32
 
 
+def _force_python_ptx() -> bool:
+    val = os.environ.get("POE2_GPU_FORCE_PYTHON_PTX", "").strip().lower()
+    return val in ("1", "true", "yes", "on")
+
+
 def _load_library() -> Any | None:
     if not _HAS_CTYPES:
         return None
@@ -434,22 +439,43 @@ def _load_library() -> Any | None:
         if _LIB_CACHE["loaded"]:
             return _LIB_CACHE["lib"]
         last_err: str | None = None
-        for path in _library_candidates():
-            if not path.is_file():
-                continue
-            try:
-                lib = ctypes.CDLL(str(path))
-                _bind_library(lib)
-                _LIB_CACHE.update({"loaded": True, "lib": lib, "path": str(path), "error": None})
-                return lib
-            except Exception as exc:
-                last_err = f"{path}: {exc}"
+        if not _force_python_ptx():
+            for path in _library_candidates():
+                if not path.is_file():
+                    continue
+                try:
+                    lib = ctypes.CDLL(str(path))
+                    _bind_library(lib)
+                    _LIB_CACHE.update({"loaded": True, "lib": lib, "path": str(path), "error": None})
+                    return lib
+                except Exception as exc:
+                    last_err = f"{path}: {exc}"
+        try:
+            from poe2_engine import gpu_ptx_fallback
+
+            py_lib = gpu_ptx_fallback.load_library()
+            if py_lib is not None:
+                _bind_library(py_lib)
+                _LIB_CACHE.update(
+                    {
+                        "loaded": True,
+                        "lib": py_lib,
+                        "path": py_lib.backend_label,
+                        "error": None,
+                    }
+                )
+                return py_lib
+            fb_err = gpu_ptx_fallback.last_error()
+            if fb_err:
+                last_err = f"{last_err}; python-ptx-fallback: {fb_err}" if last_err else fb_err
+        except Exception as exc:
+            last_err = f"{last_err}; python-ptx-fallback: {exc}" if last_err else str(exc)
         _LIB_CACHE.update(
             {
                 "loaded": True,
                 "lib": None,
                 "path": None,
-                "error": last_err or "poe2_gpu shared library not found",
+                "error": last_err or "poe2_gpu shared library and CUDA driver unavailable",
             }
         )
         return None
@@ -701,7 +727,7 @@ def build_params_from_stats(
 
 
 def is_available() -> bool:
-    """Return True if the compiled `poe2_gpu` shared library and a CUDA device are available."""
+    """Return True if a CUDA device is available via `poe2_gpu` or the Python PTX fallback."""
     lib = _load_library()
     if lib is None:
         return False

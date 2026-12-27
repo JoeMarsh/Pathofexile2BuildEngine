@@ -23,10 +23,16 @@ Standalone, zero-dependency Rust crate (`rlib` + `cdylib` + `poe2_gpu_bench`) pr
      - `poe2_gpu_session_dag_megabatch_fp32(ptr, snap, in_soa, out_soa, count, out_kernel_ms, out_total_ms) -> i32`
      - `poe2_gpu_session_mc_combat_megabatch_fp32(ptr, builds, out, n_builds, n_trials, seed_lo, seed_hi, out_kernel_ms, out_total_ms) -> i32`
 
-## Build & Benchmark
+## Installation & Usage Routes (Zero-Rust Friendly)
+
+`poe2_engine.gpu_megabatch` supports three routes with identical PTX 8.0 kernels and bit-for-bit identical CUDA execution:
+
+1. **Prebuilt Release Binary (Zero Rust):** Download `poe2_gpu-windows-x86_64.dll` (Windows) or `libpoe2_gpu-linux-x86_64.so` (Linux) + `SHA256SUMS.txt` from [GitHub Releases](https://github.com/JoeMarsh/Pathofexile2BuildEngine/releases), rename to `poe2_gpu.dll` / `libpoe2_gpu.so`, and place it in `src/poe2_engine/` (or set `POE2_GPU_LIB=/path/to/lib`).
+2. **Automatic Pure-Python CUDA Driver PTX Fallback (Zero Rust, Zero Downloads):** If no compiled `poe2_gpu` shared library is present (or when `POE2_GPU_FORCE_PYTHON_PTX=1` is set), `poe2_engine.gpu_megabatch` automatically loads `src/poe2_engine/gpu_ptx_fallback.py` (Python stdlib `ctypes` only), opens `nvcuda.dll` / `libcuda.so.1`, and JIT-compiles the bundled single-source-of-truth PTX file `src/poe2_engine/data/poe2_gpu_kernels.ptx` directly through the NVIDIA driver. A Rust unit test (`ptx_file_matches_generator`) asserts exact equality with `ptx_kernels::ptx_module_source()` so the checked-in PTX can never drift.
+3. **Optional Rust Source Build:**
 
 ```powershell
-cargo build --release -j 8
-cargo test --release -j 8
+cargo build --release -j 2
+cargo test --release -j 2
 .\target\release\poe2_gpu_bench.exe
 ```

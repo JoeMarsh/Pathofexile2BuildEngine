@@ -9,13 +9,17 @@ on:
       - main
     paths:
       - "native/poe2_accel/**"
+      - "native/poe2_gpu/**"
       - "native/poe2_wasm/**"
+      - "src/poe2_engine/data/poe2_gpu_kernels.ptx"
       - "scripts/build_native_accel.py"
       - ".github/workflows/build-native-accel.yml"
   pull_request:
     paths:
       - "native/poe2_accel/**"
+      - "native/poe2_gpu/**"
       - "native/poe2_wasm/**"
+      - "src/poe2_engine/data/poe2_gpu_kernels.ptx"
       - "scripts/build_native_accel.py"
       - ".github/workflows/build-native-accel.yml"
 
@@ -72,21 +76,25 @@ jobs:
             target: x86_64-pc-windows-msvc
             artifact_name: poe2_accel-windows-x86_64
             lib_name: poe2_accel.dll
+            gpu_lib_name: poe2_gpu.dll
             run_tests: true
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             artifact_name: poe2_accel-linux-x86_64
             lib_name: libpoe2_accel.so
+            gpu_lib_name: libpoe2_gpu.so
             run_tests: true
           - os: macos-latest
             target: aarch64-apple-darwin
             artifact_name: poe2_accel-macos-arm64
             lib_name: libpoe2_accel.dylib
+            gpu_lib_name: ""
             run_tests: true
           - os: macos-latest
             target: x86_64-apple-darwin
             artifact_name: poe2_accel-macos-x86_64
             lib_name: libpoe2_accel.dylib
+            gpu_lib_name: ""
             run_tests: false
     steps:
       - name: Checkout repository
@@ -119,22 +127,37 @@ jobs:
         working-directory: native/poe2_accel
         run: cargo build --release --target ${{ matrix.target }} -p poe2_accel_ffi
 
+      - name: Test and build poe2_gpu cdylib
+        if: matrix.gpu_lib_name != ''
+        shell: bash
+        working-directory: native/poe2_gpu
+        run: |
+          set -euo pipefail
+          cargo test --release --target "${{ matrix.target }}"
+          cargo build --release --target "${{ matrix.target }}"
+
       - name: Stage artifact and generate SHA256SUMS.txt
         shell: bash
         env:
           ARTIFACT_NAME: ${{ matrix.artifact_name }}
           TARGET: ${{ matrix.target }}
           LIB_NAME: ${{ matrix.lib_name }}
+          GPU_LIB_NAME: ${{ matrix.gpu_lib_name }}
         run: |
           set -euo pipefail
           OUT_DIR="dist/${ARTIFACT_NAME}"
           mkdir -p "${OUT_DIR}"
           cp "native/poe2_accel/target/${TARGET}/release/${LIB_NAME}" "${OUT_DIR}/${LIB_NAME}"
+          FILES=("${LIB_NAME}")
+          if [ -n "${GPU_LIB_NAME}" ]; then
+            cp "native/poe2_gpu/target/${TARGET}/release/${GPU_LIB_NAME}" "${OUT_DIR}/${GPU_LIB_NAME}"
+            FILES+=("${GPU_LIB_NAME}")
+          fi
           cd "${OUT_DIR}"
           if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "${LIB_NAME}" > SHA256SUMS.txt
+            sha256sum "${FILES[@]}" > SHA256SUMS.txt
           else
-            shasum -a 256 "${LIB_NAME}" > SHA256SUMS.txt
+            shasum -a 256 "${FILES[@]}" > SHA256SUMS.txt
           fi
           cat SHA256SUMS.txt
 
@@ -166,11 +189,13 @@ jobs:
           set -euo pipefail
           mkdir -p release_assets
           cp artifacts/poe2_accel-windows-x86_64/poe2_accel.dll release_assets/poe2_accel-windows-x86_64.dll
+          cp artifacts/poe2_accel-windows-x86_64/poe2_gpu.dll release_assets/poe2_gpu-windows-x86_64.dll
           cp artifacts/poe2_accel-linux-x86_64/libpoe2_accel.so release_assets/libpoe2_accel-linux-x86_64.so
+          cp artifacts/poe2_accel-linux-x86_64/libpoe2_gpu.so release_assets/libpoe2_gpu-linux-x86_64.so
           cp artifacts/poe2_accel-macos-arm64/libpoe2_accel.dylib release_assets/libpoe2_accel-macos-arm64.dylib
           cp artifacts/poe2_accel-macos-x86_64/libpoe2_accel.dylib release_assets/libpoe2_accel-macos-x86_64.dylib
           cd release_assets
-          sha256sum poe2_accel-windows-x86_64.dll libpoe2_accel-linux-x86_64.so libpoe2_accel-macos-arm64.dylib libpoe2_accel-macos-x86_64.dylib > SHA256SUMS.txt
+          sha256sum poe2_accel-windows-x86_64.dll poe2_gpu-windows-x86_64.dll libpoe2_accel-linux-x86_64.so libpoe2_gpu-linux-x86_64.so libpoe2_accel-macos-arm64.dylib libpoe2_accel-macos-x86_64.dylib > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub release assets

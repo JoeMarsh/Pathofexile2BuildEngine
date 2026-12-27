@@ -41,6 +41,7 @@ PoB2 only bundles a Windows `lua51.dll`, so on Linux/macOS the engine loads the 
 - **Focused Modes:** Search all skills × all ascendancies, compare ascendancies for a **single Class**, find the best build for a **single Ascendancy or Skill**, toggle **One-Button / Lazy Build** mode (passive `Blasphemy` aura, zero manual curses/marks), or deep-polish one build from your Top 10.
 - **Zero PoB-Warrior Padding:** Lv 82 Pinnacle Boss + Juiced T15 Waystone Map encounter model with strictly earned combat conditions (`infer_earned_config`), `0.00%` desktop PoB2 parity, real skill cadence windows, Deflection-aware Max Hit, and realistic trade/SSF tiers (`League Start` 2 Div → `Mid-Game` 25 Div → `Endgame` 150 Div, plus `SSF` 0 trade uniques).
 - **In-Game Leveling Guides & PoB2 Auditor:** Generates Act 1 → Endgame roadmaps with 6 annotated PoE2 BuildPlanner `.build` files (`--install-poe2`) + 1 unified multi-stage PoB2 share code, and audits external streamer/poe.ninja share codes for config padding.
+- **Opt-In CUDA GPU Screening (Zero Rust Required):** Passing `--backend gpu-megabatch` screens candidate populations on NVIDIA RTX/CUDA GPUs via prebuilt release binaries (`poe2_gpu-windows-x86_64.dll` / `libpoe2_gpu-linux-x86_64.so`), an automatic pure-Python `ctypes` `nvcuda.dll`/`libcuda.so.1` PTX fallback (`src/poe2_engine/gpu_ptx_fallback.py`), or an optional local Rust build (`native/poe2_gpu/`). GPU results are screening-only; finalists are always certified on CPU FP64 + live PoB2 Preview.
 
 ---
 

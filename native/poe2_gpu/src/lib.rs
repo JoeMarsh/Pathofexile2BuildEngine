@@ -882,4 +882,14 @@ mod tests {
             poe2_gpu_session_free(sess);
         }
     }
+
+    #[test]
+    fn ptx_file_matches_generator() {
+        let checked_in = include_str!("../../../src/poe2_engine/data/poe2_gpu_kernels.ptx");
+        assert_eq!(
+            ptx_kernels::ptx_module_source(),
+            checked_in,
+            "src/poe2_engine/data/poe2_gpu_kernels.ptx drifted from ptx_kernels::ptx_module_source()"
+        );
+    }
 }
