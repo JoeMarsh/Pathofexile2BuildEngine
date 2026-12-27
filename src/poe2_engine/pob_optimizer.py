@@ -2464,6 +2464,10 @@ def optimize_pob_xml(
             "conditionHaveFireInfusion": False,
             "conditionCollectedFireInfusionInPast8Sec": False,
             "firestormFireInfused": False,
+            "conditionEnemyAlwaysDecayed": False,
+            "decayInflictedPerSecond": 0,
+            "decayConsumed": 0,
+            "heraldOfChayulaDecay": 0,
         },
     )
     auto_filled_notes: list[str] = []
@@ -2591,8 +2595,15 @@ def optimize_pob_xml(
                     insp_orig = insp_sw
                     if sw_note:
                         auto_filled_notes.append(sw_note)
-        # Resolve multi-statSet skills whose default statSet 1 has `base_deal_no_damage` (e.g. Tempest Bell Impact = statSet 2)
-        if eff_mode == "keep_gear" and ev_orig.stats.effective_dps <= 1.0 and orig_parsed["enabled_skill_count"] > 0:
+        # Resolve multi-statSet skills whose default statSet 1 has `base_deal_no_damage` (e.g. Tempest Bell Impact = statSet 2),
+        # while NEVER auto-flipping conditional Shockwave / Ice-Crystal reservation spawners (`Hollow Focus`, `Midnight Zenith`, `Molten Forge`).
+        _main_name_ss_low = str(ev_orig.main_skill_name or "").strip().lower()
+        if (
+            eff_mode == "keep_gear"
+            and ev_orig.stats.effective_dps <= 1.0
+            and orig_parsed["enabled_skill_count"] > 0
+            and _main_name_ss_low not in ("hollow focus", "midnight zenith", "molten forge")
+        ):
             best_ss_xml = None
             best_ss_ev = ev_orig
             for _ss_idx in (2, 3):
@@ -4080,11 +4091,14 @@ def optimize_pob_xml(
                                 "conditionEnemyIgnited",
                                 "conditionEnemyShocked",
                                 "conditionEnemyChilled",
+                                "conditionEnemyHeavyStunned",
                                 "conditionInfusionConsumedRecently",
                                 "conditionHaveFireInfusion",
                                 "conditionCollectedFireInfusionInPast8Sec",
                                 "firestormFireInfused",
                                 "arcLightningInfused",
+                                "usePowerCharges",
+                                "useFrenzyCharges",
                             }
                             cfg_p = {
                                 k: v for k, v in dict(_cand_cp.earned_config or {}).items()

@@ -157,7 +157,25 @@ def crystal_breaker(gem, stats, groups, one_button=False):
                key=lambda g: g.speed, default=None)
 
 
-def living_bomb_cycle(stats, groups, one_button=False):
+UNTETHER_DAMAGE = 71_303.0
+UNTETHER_SECONDS = 6.0
+
+
+def is_living_bomb_skill(gem_or_name, granted_effect_id: str = "") -> bool:
+    """True for Living Bomb (`LivingBombPlayer`) and Untether (`AbyssalLivingBomb`), which deal 0 damage on plant."""
+    if granted_effect_id in ("LivingBombPlayer", "AbyssalLivingBomb"):
+        return True
+    if gem_or_name is None:
+        return False
+    if isinstance(gem_or_name, str):
+        return gem_or_name.strip().lower() in ("living bomb", "untether")
+    ge_id = getattr(gem_or_name, "granted_effect_id", "") or ""
+    if ge_id in ("LivingBombPlayer", "AbyssalLivingBomb"):
+        return True
+    return str(getattr(gem_or_name, "name", "") or "").strip().lower() in ("living bomb", "untether")
+
+
+def living_bomb_cycle(stats, groups, one_button=False, *, skill_name: str = "Living Bomb"):
     """Hitting partner, seconds and hits until the seed explodes, or None if it never does.
 
     "Dealing enough damage to the enemy ... causes the seed to explode." Nothing shows that burning counts, so another
@@ -168,8 +186,11 @@ def living_bomb_cycle(stats, groups, one_button=False):
         return None
     from .official_credit import allowed
 
-    if not allowed("living_bomb_fire_pickup", "boss_detonation", actor="Living Bomb", source="rotation_optimizer"):
+    if not allowed("living_bomb_fire_pickup", "boss_detonation", actor=skill_name, source="rotation_optimizer"):
         return None
+    is_untether = str(skill_name or "").strip().lower() == "untether"
+    thresh_dmg = UNTETHER_DAMAGE if is_untether else LIVING_BOMB_DAMAGE
+    seed_dur = UNTETHER_SECONDS if is_untether else LIVING_BOMB_SECONDS
     max_mana = float(getattr(stats, "mana", 0.0) or 0.0)
     uses_mana = max_mana > 0.0 and not getattr(stats, "blood_magic", False) and not getattr(stats, "has_infernal_flame", False)
     cands = []
@@ -185,16 +206,44 @@ def living_bomb_cycle(stats, groups, one_button=False):
     if not cands:
         return None
     partner, eff_avg = max(cands, key=lambda pair: pair[1] * pair[0].speed)
-    hits = math.ceil(LIVING_BOMB_DAMAGE / eff_avg)
+    hits = math.ceil(thresh_dmg / eff_avg)
     swap = 2 * WEAPON_OR_SKILL_SWAP_SECONDS if partner.weapon_set not in (0, 1) else 0.
-    if hits / partner.speed + swap > LIVING_BOMB_SECONDS:
+    if hits / partner.speed + swap > seed_dur:
         return None
     return partner, 1 / stats.speed + hits / partner.speed + swap, hits
 
 
-def requires_crystal_break(gem) -> bool:
-    """Frozen Locus only calls the crystal. "If the Crystal is destroyed it causes an icy explosion"."""
-    return getattr(gem, "granted_effect_id", "") == "FrozenLocusPlayer" or getattr(gem, "name", "") == "Frozen Locus"
+_CRYSTAL_ONLY_EFFECT_IDS = frozenset({
+    "FrozenLocusPlayer",
+    "FrostWallPlayer",
+})
+_CRYSTAL_SECONDARY_SS_EFFECT_IDS = frozenset({
+    "GlacialBoltPlayer",
+    "GlacialBoltWallPlayer",
+    "GrimPillarsPlayer",
+    "GrimPillarsExplodePlayer",
+    "MidnightStarPlayer",
+    "MidnightStarIceCrystalDetonate",
+})
+_CRYSTAL_SECONDARY_SS_NAMES = frozenset({
+    "glacial bolt",
+    "grim pillars",
+    "midnight zenith",
+})
+
+
+def requires_crystal_break(gem, *, stat_set: int = 0) -> bool:
+    """True for Ice-Crystal spawners (`Frozen Locus`, `Frost Wall`, or `statSet >= 2` crystal explosions)
+    whose damage occurs only when the spawned crystal is explicitly destroyed."""
+    if gem is None:
+        return False
+    ge_id = getattr(gem, "granted_effect_id", "") or ""
+    name_low = str(getattr(gem, "name", "") or "").strip().lower()
+    if ge_id in _CRYSTAL_ONLY_EFFECT_IDS or name_low in ("frozen locus", "frost wall"):
+        return True
+    if stat_set >= 2 and (ge_id in _CRYSTAL_SECONDARY_SS_EFFECT_IDS or name_low in _CRYSTAL_SECONDARY_SS_NAMES):
+        return True
+    return False
 
 
 _CORPSE_ONLY_EFFECT_IDS = frozenset({
@@ -529,7 +578,11 @@ def evaluate_tier1_proxy_rotation(
 
     active_gws = [
         gw for gw in group_witnesses
-        if gw.gem_name and not (gw.is_reservation and not gw.is_herald and not gw.is_minion)
+        if gw.gem_name and (
+            not (gw.is_reservation and not gw.is_herald and not gw.is_minion)
+            or gw.gem_name.strip().lower() == "hollow focus"
+            or getattr(gw, "granted_effect_id", "") == "HollowFocusPlayer"
+        )
     ]
     if len(active_gws) < 2:
         return None
@@ -573,15 +626,25 @@ def evaluate_tier1_proxy_rotation(
                     (v for k, v in stats_idx.items() if k.strip().lower() == co_low),
                     (),
                 )
-            co_stat_ids = tuple(sorted(raw_co_stats or ()))
-            co_destroy = "destroy_frost_wall_segment_on_hit" in co_stat_ids
-            co_chains = None
-            if co_gw.index == 1:
-                st_chains = int(round(float(getattr(stats, "chain_count", 0.0) or 0.0)))
-                gw_chains = int(round(float(getattr(co_gw, "chain_count", 0.0) or 0.0)))
-                geo_chains = int(round(float(getattr(co_geo, "chain", 0.0) or 0.0))) if co_geo is not None else 0
-                if max(st_chains, gw_chains, geo_chains) > 0:
-                    co_chains = max(st_chains, gw_chains, geo_chains)
+            co_stat_set = set(raw_co_stats or ())
+            for linked_name in (getattr(co_gw, "gems", None) or ()):
+                ln_s = str(linked_name or "").strip()
+                if not ln_s or ln_s == co_gw.gem_name:
+                    continue
+                sup_stats = stats_idx.get(ln_s)
+                if sup_stats is None:
+                    ln_low = ln_s.lower()
+                    sup_stats = next((v for k, v in stats_idx.items() if k.strip().lower() == ln_low), ())
+                if sup_stats:
+                    co_stat_set.update(sup_stats)
+                if ln_s.lower() == "vruun's aftermath":
+                    co_stat_set.add("support_warcries_explode_ice_crystals")
+            co_stat_ids = tuple(sorted(co_stat_set))
+            co_destroy = "destroy_frost_wall_segment_on_hit" in co_stat_ids or "support_warcries_explode_ice_crystals" in co_stat_ids
+            gw_chains = int(round(float(getattr(co_gw, "chain_count", 0.0) or 0.0)))
+            geo_chains = int(round(float(getattr(co_geo, "chain", 0.0) or 0.0))) if co_geo is not None else 0
+            st_chains = int(round(float(getattr(stats, "chain_count", 0.0) or 0.0))) if co_gw.index == 1 else 0
+            co_chains = max(st_chains, gw_chains, geo_chains) if max(st_chains, gw_chains, geo_chains) > 0 else None
             co_actor = proxy_actor_from_witness(
                 co_gw, geo=co_geo, tags=co_tags, stat_ids=co_stat_ids, destroy_on_hit=co_destroy,
                 chains=co_chains,
@@ -1040,6 +1103,82 @@ _NO_ELE_AILMENT_SUP_NAMES = frozenset({
 })
 
 
+_COMMAND_ONLY_DJINN_EFFECT_IDS = frozenset({
+    "SummonSandDjinnPlayer",
+    "SummonFireDjinnPlayer",
+    "SummonWaterDjinnPlayer",
+    "CorpseBeetlesPlayer",
+})
+
+
+def _strip_unpaid_secondary_full_dps(
+    stats: BuildStats,
+    group_witnesses: list[GroupWitness] | tuple[GroupWitness, ...],
+    game_data: GameData | None = None,
+) -> BuildStats:
+    """Subtract unverified/unpaid secondary `includeInFullDPS=True` contributions on a lone Pinnacle boss.
+
+    Closes external-XML bypasses where corpse consumers (`Kelari's Malediction`, `Detonate Dead`),
+    crystal-shatter spawners (`Frozen Locus`, `Frost Wall`, `Glacial Bolt`/`Grim Pillars`/`Midnight Zenith` ss>=2),
+    pure multi-ailment consumers (`Elemental Sundering`, `Snap`), threshold bombs (`Living Bomb`, `Untether`),
+    `Hollow Focus`, or `Herald of Chayula` sit in a secondary `includeInFullDPS=True` group beside a normal main skill.
+    """
+    if not group_witnesses or stats.effective_dps <= 0.0:
+        return stats
+    from .official_credit import allowed as _sec_allowed
+
+    unpaid_dps = 0.0
+    for gw in group_witnesses:
+        if gw.index == 1 or not gw.included_in_full_dps or gw.own_dps <= 0.0:
+            continue
+        gw_gem = game_data.gems_by_name.get(gw.gem_name) if game_data is not None else None
+        ge_id = str(getattr(gw, "granted_effect_id", "") or (getattr(gw_gem, "granted_effect_id", "") if gw_gem else "") or "")
+        gn_low = str(gw.gem_name or "").strip().lower()
+        is_unpaid = False
+        if ge_id in _CORPSE_ONLY_EFFECT_IDS or ge_id == "RaiseZombiePlayer" or (gw_gem is not None and requires_corpse(gw_gem)):
+            is_unpaid = True
+        elif (
+            ge_id in _CRYSTAL_ONLY_EFFECT_IDS
+            or gn_low in ("frozen locus", "frost wall")
+            or (gw_gem is not None and requires_crystal_break(gw_gem, stat_set=int(getattr(gw, "stat_set", 0) or 0)))
+        ):
+            is_unpaid = True
+        elif (
+            ge_id in ("SnapPlayer", "ElementalSunderingPlayer")
+            or gn_low in ("snap", "elemental sundering")
+            or (gw_gem is not None and is_pure_multi_ailment_consumer(gw_gem))
+        ):
+            is_unpaid = True
+        elif is_living_bomb_skill(gw_gem or gw.gem_name, ge_id):
+            is_unpaid = True
+        elif ge_id == "HollowFocusPlayer" or gn_low == "hollow focus":
+            if not _sec_allowed("hollow_focus_bell_strike", "", actor="Hollow Focus", source="rotation_optimizer"):
+                is_unpaid = True
+        elif ge_id == "HeraldOfChayulaPlayer" or gn_low == "herald of chayula":
+            if not _sec_allowed("frost_wall_friendly_hit_herald_of_chayula_decay", "", actor="Herald of Chayula", source="rotation_optimizer"):
+                is_unpaid = True
+        if is_unpaid:
+            unpaid_dps += float(gw.own_dps)
+    if unpaid_dps <= 0.0:
+        return stats
+    main_gw = next((g for g in group_witnesses if g.index == 1), None)
+    floor_dps = float(main_gw.own_dps) if (main_gw is not None and main_gw.own_dps > 0.0) else 0.0
+    new_eff = max(floor_dps, float(stats.effective_dps) - unpaid_dps)
+    if new_eff >= stats.effective_dps - 1e-6:
+        return stats
+    scale = new_eff / max(1e-9, float(stats.effective_dps))
+    return replace(
+        stats,
+        effective_dps=new_eff,
+        full_dps=max(floor_dps, float(stats.full_dps) - unpaid_dps) if stats.full_dps > 0.0 else stats.full_dps,
+        combined_dps=min(float(stats.combined_dps), new_eff) if stats.combined_dps > new_eff else stats.combined_dps,
+        total_dps=min(float(stats.total_dps), new_eff) if stats.total_dps > new_eff else stats.total_dps,
+        ignite_dps=float(stats.ignite_dps) * scale,
+        poison_dps=float(stats.poison_dps) * scale,
+        bleed_dps=float(stats.bleed_dps) * scale,
+    )
+
+
 def _paid_boss_cycle(
     main_gem: GemInfo,
     main_supports: list[str] | list[GemInfo],
@@ -1051,12 +1190,20 @@ def _paid_boss_cycle(
     oil=None,
 ) -> PaidBossRotationMetrics:
     """Compute PoB2-witnessed paid Pinnacle boss DPS and duty-cycle multiplier with zero named skill rules."""
+    stats = _strip_unpaid_secondary_full_dps(stats, group_witnesses, game_data)
     stats = replace(stats, upkeep_mana=utility_upkeep(group_witnesses, one_button, stats=stats))
     capacity = charge_totem_capacity(main_gem, stats)
     if capacity is not None and (not capacity or capacity < stats.totem_reservation["count"]):
         return PaidBossRotationMetrics(duty_cycle_mult=0.)
     if requires_corpse(main_gem):
         # Sacrifice lets Undead Minions stand in for Corpses. No verified rule prices that supply yet.
+        return PaidBossRotationMetrics(duty_cycle_mult=0.)
+    main_ge_id = getattr(main_gem, "granted_effect_id", "") or ""
+    if one_button and (
+        main_ge_id in _COMMAND_ONLY_DJINN_EFFECT_IDS
+        or main_gem.name.strip().lower() in ("kelari, the tainted sands", "ruzhan, the blazing sword", "navira, the last mirage")
+    ):
+        # Command-only Disciple of Varashta Djinn perform zero idle attacks and cannot operate in 1-button mode.
         return PaidBossRotationMetrics(duty_cycle_mult=0.)
     if requires_wall_shatter(main_gem):
         wall = next((w for w in group_witnesses or () if w.index == 1), None)
@@ -1333,6 +1480,21 @@ def _paid_boss_cycle(
         trig_rate = max(0.0, float(stats.skill_trigger_rate or 0.0))
         combined_mana = activator.mana_cost + (stats.mana_cost * trig_rate / act_speed)
         eta_mana_solo, _ = mana_sustainability_factor(combined_mana, act_speed, stats)
+    elif (
+        main_ge_id in _COMMAND_ONLY_DJINN_EFFECT_IDS
+        or main_gem.name.strip().lower() in ("kelari, the tainted sands", "ruzhan, the blazing sword", "navira, the last mirage")
+    ):
+        # Command-only Djinn (`CastTime = 400 ms`, `Mana = 29-78` or `39.52/s` channelled):
+        # bill real Command Mana at the Djinn's command rate AND account for the 0.40s player command cast window!
+        cmd_rate = max(0.05, float(stats.minion_speed or stats.speed or 0.20))
+        if stats.mana_per_second_cost > 0.0 and stats.mana_cost <= 0.0:
+            eta_mana_solo, _ = mana_sustainability_factor(stats.mana_per_second_cost, 1.0, stats)
+        else:
+            eta_mana_solo, _ = mana_sustainability_factor(stats.mana_cost, cmd_rate, stats)
+        cmd_cast_time = 0.40
+        cmd_busy = cmd_rate * cmd_cast_time
+        if cmd_busy + util_overhead > 1.0:
+            util_overhead = min(0.85, max(util_overhead, 1.0 - (1.0 - util_overhead) / max(1.0, cmd_busy)))
     else:
         eta_mana_solo, _ = mana_sustainability_factor(
             stats.mana_cost,
@@ -1345,8 +1507,8 @@ def _paid_boss_cycle(
         single_cycle)
     from .combat_mechanics import freeze_interval
     main_group = next((g for g in group_witnesses or () if g.index == 1), None)
-    if main_gem.name == "Living Bomb":
-        fill = living_bomb_cycle(stats, group_witnesses, one_button)
+    if is_living_bomb_skill(main_gem):
+        fill = living_bomb_cycle(stats, group_witnesses, one_button, skill_name=main_gem.name)
         if fill is None:
             return PaidBossRotationMetrics(duty_cycle_mult=0., utility_overhead_frac=util_overhead)
         partner, period, hits = fill
@@ -1358,7 +1520,8 @@ def _paid_boss_cycle(
             utility_overhead_frac=round(util_overhead, 4), realized_paid_dps=round(stats.effective_dps * duty, 2),
             duty_cycle_mult=round(duty, 4),
         )
-    if requires_crystal_break(main_gem):
+    main_ss_idx = int(getattr(main_group, "stat_set", 0) or 0) if main_group is not None else 0
+    if requires_crystal_break(main_gem, stat_set=main_ss_idx):
         breaker = crystal_breaker(main_gem, stats, group_witnesses, one_button)
         if breaker is None:
             return PaidBossRotationMetrics(duty_cycle_mult=0., utility_overhead_frac=util_overhead)

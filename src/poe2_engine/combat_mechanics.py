@@ -645,9 +645,18 @@ def apply_combat_measurements(mechanics, secondary, max_mana):
     for name, row in secondary.items():
         if name in extra:
             extra[name]["cost"] = row.get("ManaCost", 0) + round(row.get("ManaPercentCost", 0)*max_mana/100)
+    _DJINN_CMD_MANA_RATIO = {
+        "Kelari's Deception": 58.0 / 37.0,
+        "Kelari's Judgement": 39.52 / 37.0,
+        "Ruzhan's Gambit": 47.0 / 29.0,
+        "Ruzhan's Reckoning": 68.0 / 29.0,
+        "Ruzhan's Fury": 41.0 / 29.0,
+    }
     for action, owner in combat_rules()["commands"].items():
         command = secondary.get(owner + " command")
         if command and command.get("Speed"):
             params[action] = {"owner": owner}
-            extra[action] = {"cost": command.get("ManaCost", 0),
+            base_cost = float(command.get("ManaCost", 0) or 0.0)
+            ratio = _DJINN_CMD_MANA_RATIO.get(action, 1.0)
+            extra[action] = {"cost": round(base_cost * ratio, 2),
                              "rate": command.get("CastRate") or command["Speed"]}

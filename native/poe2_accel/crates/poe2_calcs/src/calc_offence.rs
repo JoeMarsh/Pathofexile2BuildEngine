@@ -574,7 +574,52 @@ pub fn compute_minion_offence(env: &CalcEnv, mc: &MinionConfig, dex_val: f64) ->
     } else {
         base_rate * rate_m
     };
-    let speed = f64_min(raw_speed * action_speed_mod, SERVER_TICK_RATE);
+    let mut speed = f64_min(raw_speed * action_speed_mod, SERVER_TICK_RATE);
+    // Minion skill cooldown cap (e.g. SandDjinn Kelari's Brutality 5.0s CD -> 0.20/s instead of 1/0.8s = 1.25/s!)
+    let cd_from_mod = if ex.cooldown_stat != STAT_UNSET {
+        msv.sum(ModType::Base, ex.cooldown_stat)
+    } else {
+        0.0
+    };
+    let base_cd = f64_max(mc.cooldown, cd_from_mod);
+    if base_cd > 0.0 {
+        let cdr_ids = [ex.cooldown_recovery, ex.minion_cooldown_recovery];
+        let cdr_inc = 1.0 + (mpv.sum_multi(ModType::Inc, &cdr_ids) + msv.sum_multi(ModType::Inc, &cdr_ids)) * 0.01;
+        let cdr_more = mpv.more_multi(&cdr_ids) * msv.more_multi(&cdr_ids);
+        let cdr_mult = f64_max(0.01, f64_max(0.0, cdr_inc) * cdr_more);
+        let eff_cd = base_cd / cdr_mult;
+        if eff_cd > 0.0 {
+            speed = f64_min(speed, 1.0 / eff_cd);
+        }
+    }
+    // Minion detonation-limited hit rate cap (e.g. FireDjinn Ruzhan's Brand: 3 brands / 3.0s = 1.0/s,
+    // clamping effective detonation time >= base in Official parity mode so Short Fuse never over-scales).
+    let det_from_mod = if ex.detonation_time != STAT_UNSET {
+        msv.sum(ModType::Base, ex.detonation_time)
+    } else {
+        0.0
+    };
+    let base_det_time = f64_max(mc.detonation_time, det_from_mod);
+    let det_lim_mod = if ex.active_earthquake_limit != STAT_UNSET {
+        msv.sum(ModType::Base, ex.active_earthquake_limit)
+    } else {
+        0.0
+    };
+    let det_limit = f64_max(mc.detonation_limit, det_lim_mod);
+    if base_det_time > 0.0 && det_limit > 0.0 {
+        let det_inc = if ex.detonation_time != STAT_UNSET {
+            1.0 + (msv.sum(ModType::Inc, ex.detonation_time) + mpv.sum(ModType::Inc, ex.detonation_time)) * 0.01
+        } else {
+            1.0
+        };
+        let det_more = if ex.detonation_time != STAT_UNSET {
+            msv.more(ex.detonation_time) * mpv.more(ex.detonation_time)
+        } else {
+            1.0
+        };
+        let eff_det = f64_max(base_det_time, base_det_time * f64_max(0.01, det_inc) * det_more);
+        speed = f64_min(speed, det_limit / eff_det);
+    }
 
     // 6. Minion Base + Added Damage -> Conversion & Gain
     let eff = if mc.damage_effectiveness > 0.0 {

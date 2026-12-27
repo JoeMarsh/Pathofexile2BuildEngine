@@ -396,6 +396,9 @@ def _classify_archetype(
         return "slam_aoe"
     if "Strike" in types or "Melee" in types:
         return "melee_strike_step"
+    if is_hit and ("Chains" in types or "blood_tendrils_beam_count" in stats):
+        # Non-projectile chaining tendrils (e.g. Exsanguinate: 3 beams, 145 deg, 2.0/6.0 m, 2 chains).
+        return "straight_projectile"
     if not is_hit and bool(
         types
         & {
@@ -1809,7 +1812,11 @@ class SkillGeometryIndex:
                 estimated.add("projSpeedMps")
 
         # Base projectiles & spread
-        base_proj = _int(primary_stats.get("base_number_of_projectiles"), 0)
+        base_proj = _int(
+            primary_stats.get("base_number_of_projectiles")
+            or primary_stats.get("blood_tendrils_beam_count"),
+            0,
+        )
         if base_proj <= 0:
             base_proj = 1
         projectiles_fixed = primary_stats.get("number_of_projectiles_cannot_be_modified") is True
@@ -1817,6 +1824,7 @@ class SkillGeometryIndex:
             primary_stats.get("fixed_projectile_spread")
             or primary_stats.get("total_projectile_spread_angle_override")
             or primary_stats.get("active_skill_cone_angle")
+            or primary_stats.get("exsanguinate_angle")
             or primary_stats.get("blood_dash_slash_cone_angle")
             or primary_stats.get("disengage_cone_angle")
             or primary_stats.get("rune_hazard_cone_angle"),
@@ -1825,6 +1833,7 @@ class SkillGeometryIndex:
         spread_std_dev = _num(primary_stats.get("projectiles_normal_distribution_spread_standard_deviation"), 0.0)
         cone_angle_deg = _num(
             primary_stats.get("active_skill_cone_angle")
+            or primary_stats.get("exsanguinate_angle")
             or primary_stats.get("blood_dash_slash_cone_angle")
             or primary_stats.get("disengage_cone_angle"),
             0.0,
@@ -2014,8 +2023,18 @@ class SkillGeometryIndex:
             base_range_m = 8.0 if "Projectile" in raw["minion_types"] else 5.5
             estimated.add("rangeM")
         elif archetype == "straight_projectile":
+            tendril_max_m = round(
+                _num(
+                    primary_stats.get("exsanguinate_base_secondary_distance")
+                    or primary_stats.get("exsanguinate_base_distance")
+                )
+                / 10.0,
+                2,
+            )
             if proj_max_m > 0.0:
                 base_range_m = proj_max_m
+            elif tendril_max_m > 0.0:
+                base_range_m = tendril_max_m
             elif weapon_range_m > 0.0:
                 base_range_m = weapon_range_m
             elif alt_max_m > 0.0:
@@ -2147,7 +2166,7 @@ class SkillGeometryIndex:
                 missing.append("explicit_radius_stat")
             if cast_time_s <= 0.0 and attack_time_s <= 0.0 and cooldown_s <= 0.0 and attack_time_override_s <= 0.0:
                 missing.append("timing")
-            if archetype in ("straight_projectile", "ballistic_grenade") and proj_rec is None:
+            if archetype in ("straight_projectile", "ballistic_grenade") and proj_rec is None and "blood_tendrils_beam_count" not in primary_stats:
                 missing.append("projectile_dat_row")
 
         gem_tags = self._gem_tags_by_ge.get(ge_rid, set())

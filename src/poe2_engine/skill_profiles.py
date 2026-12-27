@@ -115,6 +115,18 @@ def classify_part_condition(stat_set_label: str, part_name: str, gem_desc: str =
         return "blood_ground"
     if ("explosion" in lbl or "shockwave" in lbl) and "parried" in dlow:
         return "parried"
+    if "shockwave" in lbl and any(
+        k in dlow for k in ("primed for stun", "heavy stunning", "striking the anvil", "destroy the bells", "ethereal bell", "bell")
+    ):
+        return "stun_or_proxy"
+    if "final burst" in lbl:
+        return "final_burst"
+    if any(k in lbl for k in ("wall", "crystal", "explosion")) and ("ice crystal" in dlow or "ice-crystal" in dlow):
+        return "ice_crystal"
+    if lbl.strip() == "beam" and "nearby enemies" in dlow:
+        return "nearby_secondary"
+    if lbl.strip() == "shards" and ("cone behind" in dlow or "behind the" in dlow or "ice shards" in dlow):
+        return "behind_secondary"
     if "explosion" in lbl and ("blood loss" in dlow or "suffered blood loss" in dlow):
         return "bleed"
     if "serpent" in lbl and ("heavily poisoned" in dlow or "poisoned" in dlow):

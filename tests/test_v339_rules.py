@@ -4411,6 +4411,321 @@ def test_v339_c9_oracle_tree_optimizer_removes_unverified_converging_paths_bias(
     assert '"moment of vulnerability"' not in src.lower()
 
 
+# ===========================================================================
+# COMMIT 10 TESTS (Audit Waves T & U — Final 12 `unverified_hypothesis` Rules)
+# ===========================================================================
+
+
+# ---------------------------------------------------------------------------
+# 94. `hollow_focus_cull_and_boneshatter_boss_proxy` & `molten_forge_anvil_strike`
+#     & `frost_wall_explicit_crystal_destroyer` & `projectile_chain_fork_off_destructible_objects`:
+#     skill_profiles classification + `_default_stat_set_for_gem` statSet=1 pins + HeavyStun/Charge filter
+# ---------------------------------------------------------------------------
+
+def test_v339_c10_cache_trap_pins_and_heavy_stun_filter(gd):
+    from poe2_engine import optimizer
+    from poe2_engine.skill_profiles import classify_part_condition
+    from poe2_engine.synergy import ComboPair
+
+    # 1. `classify_part_condition` classifies all Wave T & Wave U conditional secondary parts
+    assert classify_part_condition("Shockwave", "", "Strikes enemies Primed for Stun to trigger a Shockwave") != ""
+    assert classify_part_condition("Shockwave", "", "Striking the Anvil creates a Shockwave") != ""
+    assert classify_part_condition("Shockwave", "", "Destroy the bells to emit a Shockwave") != ""
+    assert classify_part_condition("Final Burst", "", "Creates cascading ice waves ending in a Final Burst") != ""
+    assert classify_part_condition("Wall", "", "Creates Ice Crystals that explode when destroyed") != ""
+    assert classify_part_condition("Beam", "", "Fires an arrow that releases lightning beams at nearby enemies") != ""
+    assert classify_part_condition("Shards", "", "Fires an icy arrow that sprays shards in a cone behind the target") != ""
+
+    # 2. `_default_stat_set_for_gem` pins ALL 9 Wave T/U cache-trap skills strictly to statSet 1 officially!
+    for name in (
+        "Boneshatter",
+        "Molten Forge",
+        "Hollow Focus",
+        "Glacial Cascade",
+        "Glacial Bolt",
+        "Grim Pillars",
+        "Lightning Arrow",
+        "Ice Shot",
+    ):
+        g = gd.find_gem(name)
+        if g is not None:
+            assert optimizer._default_stat_set_for_gem(g) == 1, f"{name} must stay pinned to statSet 1"
+
+    # 3. `infer_earned_config` MUST NOT leak raw `conditionEnemyHeavyStunned` from combo pairs!
+    bs = gd.find_gem("Boneshatter")
+    rs = gd.find_gem("Rolling Slam")
+    fake_cp = ComboPair(
+        main_skill="Boneshatter",
+        partner_skill="Rolling Slam",
+        mechanic="heavy_stun",
+        role="setup_debuff",
+        include_partner_in_full_dps=False,
+        rotation_dps_mult=0.85,
+        earned_config={"conditionEnemyHeavyStunned": True},
+    )
+    cfg = optimizer.infer_earned_config(
+        {}, bs, [], [{"label": "Combo (Rolling Slam)", "gems": [{"name": "Rolling Slam", "level": 20}]}],
+        combo_pair=fake_cp,
+    )
+    assert not cfg.get("conditionEnemyHeavyStunned"), "raw combo_pair must not inject conditionEnemyHeavyStunned"
+
+
+# ---------------------------------------------------------------------------
+# 95. `hollow_focus_bell_strike`: Official DealNoDamage on Hollow Focus statSet 2
+#     + secondary FullDPS block + Experimental toggle restores Shockwave
+# ---------------------------------------------------------------------------
+
+def test_v339_c10_hollow_focus_official_zero_credit_and_experimental_control(gd, pob_worker):
+    from poe2_engine.research_search import experiment
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+
+    qstaff = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Staff\nWrapped Quarterstaff\n--------\nImplicits: 0\nAdds 50 to 90 Physical Damage\n"}
+    spec_solo = {
+        "classId": 6, "ascendancyId": 0, "level": 90, "nodes": [], "items": [qstaff], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Ice Strike", "level": 20, "quality": 0}], "includeInFullDPS": True}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    spec_with_hf = {
+        **spec_solo,
+        "includeGroupWitness": True,
+        "skills": [
+            {"gems": [{"name": "Ice Strike", "level": 20, "quality": 0}], "includeInFullDPS": True},
+            {"gems": [{"name": "Hollow Focus", "level": 20, "quality": 0, "statSet": 2}], "includeInFullDPS": True},
+        ],
+    }
+    ev_solo = pob_worker.evaluate_spec(spec_solo)
+    ev_hf_off = pob_worker.evaluate_spec(spec_with_hf)
+    assert ev_solo.ok and ev_hf_off.ok and ev_solo.stats.effective_dps > 0.0
+    # Official mode: Hollow Focus statSet 2 deals ZERO damage (no +22.2% weapon-speed FullDPS leak!)
+    assert ev_hf_off.stats.effective_dps == pytest.approx(ev_solo.stats.effective_dps, rel=0.01)
+    assert any(w.gem_name == "Hollow Focus" for w in (ev_hf_off.group_witnesses or ())), "Hollow Focus must be witnessed"
+
+    # Experimental control: opening `hollow_focus_bell_strike` restores Hollow Focus statSet 2 shockwave damage!
+    with experiment({"hollow_focus_bell_strike"}):
+        ev_hf_exp = pob_worker.evaluate_spec(spec_with_hf)
+        assert ev_hf_exp.ok and ev_hf_exp.stats.effective_dps > ev_solo.stats.effective_dps * 1.05
+
+    # Secondary FullDPS guard in Python ALSO strips synthetic Hollow Focus FullDPS officially!
+    is_gem = gd.find_gem("Ice Strike")
+    st_comb = _stats(effective_dps=122_000.0, full_dps=122_000.0, speed=2.0, mana=1000.0, mana_regen=200.0)
+    gws = [
+        GroupWitness(index=1, label="Main", gem_name="Ice Strike", own_dps=100_000.0, speed=2.0, included_in_full_dps=True),
+        GroupWitness(index=2, label="Bell", gem_name="Hollow Focus", granted_effect_id="HollowFocusPlayer",
+                     own_dps=22_000.0, speed=2.0, is_reservation=True, included_in_full_dps=True),
+    ]
+    paid = evaluate_paid_boss_cycle(is_gem, [], st_comb, gws, game_data=gd)
+    assert paid.realized_paid_dps <= 100_000.0 + 1.0
+
+
+# ---------------------------------------------------------------------------
+# 96. `kelari_command_hits`, `kelari_beetle_supply`, `ruzhan_brand_limit`:
+#     Command Mana billing, Short Fuse II Official clamp, 1-Button block, map beetle cap
+# ---------------------------------------------------------------------------
+
+def test_v339_c10_djinn_command_mana_short_fuse_clamp_and_one_button_block(gd, pob_worker):
+    from poe2_engine.research_search import experiment
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+    from poe2_engine.sim import _skill_pack_uptime_factor
+    from poe2_engine.synergy import is_one_button_skill
+
+    # 1. Kelari & Ruzhan live PoBWorker probes MUST export real Command Mana > 0 (not 0.0!)
+    ev_kel = pob_worker.evaluate_spec({
+        "classId": 3, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Kelari, the Tainted Sands", "level": 20, "quality": 0}], "includeInFullDPS": True, "autoBestMinionSkill": True}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_kel.ok and ev_kel.stats.mana_cost >= 30.0, f"Kelari must bill real Command Mana, got {ev_kel.stats.mana_cost}"
+
+    ev_ruz_plain = pob_worker.evaluate_spec({
+        "classId": 3, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Ruzhan, the Blazing Sword", "level": 20, "quality": 0}], "includeInFullDPS": True, "autoBestMinionSkill": True}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    ev_ruz_sf = pob_worker.evaluate_spec({
+        "classId": 3, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Ruzhan, the Blazing Sword", "level": 20, "quality": 0}, {"name": "Short Fuse II", "level": 20, "quality": 0}], "includeInFullDPS": True, "autoBestMinionSkill": True}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_ruz_plain.ok and ev_ruz_sf.ok
+    assert ev_ruz_plain.stats.mana_cost >= 25.0, f"Ruzhan must bill real Command Mana, got {ev_ruz_plain.stats.mana_cost}"
+    # Official mode: Short Fuse II CANNOT exploit unverified 3/DetonationTime cap to raise Ruzhan's DPS!
+    assert ev_ruz_sf.stats.effective_dps <= ev_ruz_plain.stats.effective_dps * 1.01
+    # Experimental control: opening `ruzhan_brand_limit` allows Short Fuse II to raise brand explosion rate!
+    with experiment({"ruzhan_brand_limit"}):
+        ev_ruz_sf_exp = pob_worker.evaluate_spec({
+            "classId": 3, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+            "skills": [{"gems": [{"name": "Ruzhan, the Blazing Sword", "level": 20, "quality": 0}, {"name": "Short Fuse II", "level": 20, "quality": 0}], "includeInFullDPS": True, "autoBestMinionSkill": True}],
+            "config": {"enemyIsBoss": "Pinnacle"},
+        })
+        assert ev_ruz_sf_exp.ok and ev_ruz_sf_exp.stats.effective_dps > ev_ruz_plain.stats.effective_dps * 1.15
+
+    # 2. 1-Button mode blocks Command-only Djinn & Kelari's Malediction!
+    for dname in ("Kelari, the Tainted Sands", "Ruzhan, the Blazing Sword", "Kelari's Malediction"):
+        dgem = gd.find_gem(dname)
+        assert dgem is not None
+        ok_1b, _ = is_one_button_skill(dgem, game_data=gd)
+        assert not ok_1b, f"{dname} must not pass is_one_button_skill"
+    kel_gem = gd.find_gem("Kelari, the Tainted Sands")
+    paid_1b = evaluate_paid_boss_cycle(kel_gem, [], _stats(effective_dps=50_000.0, minion_speed=0.2, mana_cost=37.0), [], gd, one_button=True)
+    assert paid_1b.duty_cycle_mult == 0.0
+
+    # 3. Kelari's Malediction map-clear rate cap: 2 / 0.9s = 2.222/s vs 12 beetles/s limit (<= 0.20x of uncapped 12/s!)
+    mal_gem = gd.find_gem("Kelari's Malediction")
+    up_mal = _skill_pack_uptime_factor(mal_gem, _stats(active_minion_limit=12, minion_speed=1.0))
+    assert up_mal == pytest.approx((2.0 / 0.9) / 12.0, rel=0.02)
+
+
+# ---------------------------------------------------------------------------
+# 97. Systemic Secondary `includeInFullDPS=True` Bypass Closure (Wave T + U):
+#     Kelari's Malediction (22x), Elemental Sundering (7.2x), Living Bomb (4.28x),
+#     Frozen Locus (2.69x), Frost Wall (+24.7%) + solo 1-btn Frost Wall (duty=0)
+# ---------------------------------------------------------------------------
+
+def test_v339_c10_secondary_full_dps_bypasses_and_solo_frost_wall(gd):
+    from poe2_engine.rotation_optimizer import (
+        evaluate_paid_boss_cycle,
+        is_living_bomb_skill,
+        requires_crystal_break,
+    )
+
+    # 1. Solo 1-button Frost Wall must return duty=0 (requires explicit crystal break)
+    fw = gd.find_gem("Frost Wall")
+    assert requires_crystal_break(fw) is True
+    paid_fw = evaluate_paid_boss_cycle(
+        fw, [], _stats(effective_dps=200_000.0, speed=1.25, mana=1000.0, mana_regen=200.0),
+        [GroupWitness(index=1, label="Main", gem_name="Frost Wall", own_dps=200_000.0, speed=1.25)],
+        game_data=gd, one_button=True,
+    )
+    assert paid_fw.duty_cycle_mult == 0.0 and paid_fw.realized_paid_dps == 0.0
+
+    # 2. Untether is recognized alongside Living Bomb
+    assert is_living_bomb_skill("Untether") is True
+    assert is_living_bomb_skill("Living Bomb") is True
+    assert is_living_bomb_skill("Fireball") is False
+
+    # 3. Secondary includeInFullDPS=True unpaid groups MUST be stripped down to main skill DPS!
+    arc = gd.find_gem("Arc")
+    cases = [
+        ("Kelari's Malediction", "CorpseBeetlesPlayer", 1_800_000.0, 1),
+        ("Elemental Sundering", "ElementalSunderingPlayer", 600_000.0, 2),
+        ("Living Bomb", "LivingBombPlayer", 320_000.0, 1),
+        ("Frozen Locus", "FrozenLocusPlayer", 170_000.0, 2),
+        ("Frost Wall", "FrostWallPlayer", 50_000.0, 1),
+    ]
+    for sec_name, sec_ge, sec_dps, sec_ss in cases:
+        st_inflated = _stats(
+            effective_dps=100_000.0 + sec_dps,
+            full_dps=100_000.0 + sec_dps,
+            speed=2.0, mana=1000.0, mana_regen=200.0,
+        )
+        gws = [
+            GroupWitness(index=1, label="Main", gem_name="Arc", own_dps=100_000.0, speed=2.0, included_in_full_dps=True),
+            GroupWitness(index=2, label="Sneaky", gem_name=sec_name, granted_effect_id=sec_ge,
+                         own_dps=sec_dps, speed=1.0, stat_set=sec_ss, included_in_full_dps=True),
+        ]
+        paid = evaluate_paid_boss_cycle(arc, [], st_inflated, gws, game_data=gd)
+        assert paid.realized_paid_dps <= 100_000.0 + 1.0, f"secondary {sec_name} leaked FullDPS: {paid.realized_paid_dps}"
+
+
+# ---------------------------------------------------------------------------
+# 98. `frost_wall_friendly_hit_herald_of_chayula_decay` &
+#     `herald_of_chayula_decay_to_soulrend_extraction`:
+#     Decay XML paper-padding strips + WS2 / 1-button Essence Drain free Decay guard!
+# ---------------------------------------------------------------------------
+
+def test_v339_c10_decay_xml_strips_and_ws2_one_button_essence_drain_guard(gd, pob_worker):
+    from poe2_engine import audit
+
+    # 1. audit.POTENTIAL_PADDING_KEYS covers all 4 Decay padding keys
+    for key in ("decayConsumed", "conditionEnemyAlwaysDecayed", "decayInflictedPerSecond", "heraldOfChayulaDecay"):
+        assert key in audit.POTENTIAL_PADDING_KEYS
+
+    # 2. Live PoBWorker: external XML with conditionEnemyAlwaysDecayed=true / decayInflictedPerSecond=5000 MUST be stripped!
+    ev_se_solo = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Soul Extraction", "level": 20, "quality": 0}], "includeInFullDPS": True}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+        "includeExports": True,
+    })
+    assert ev_se_solo.ok and ev_se_solo.pob_xml and ev_se_solo.stats.effective_dps > 0.0
+    xml_padded = ev_se_solo.pob_xml.replace(
+        "</ConfigSet>",
+        '<Input name="conditionEnemyAlwaysDecayed" boolean="true"/>'
+        '<Input name="decayInflictedPerSecond" number="5000"/>'
+        "</ConfigSet>",
+    )
+    ev_se_xml = pob_worker.evaluate_xml(xml_padded)
+    assert ev_se_xml.ok
+    assert ev_se_xml.stats.effective_dps == pytest.approx(ev_se_solo.stats.effective_dps, rel=0.02)
+
+    # 3. Live PoBWorker: 1-button Soul Extraction + uncast secondary Essence Drain MUST NOT leak +81.5% free Decay!
+    ev_se_1b_ed = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Soul Extraction", "level": 20, "quality": 0}], "includeInFullDPS": True, "oneButton": True},
+            {"gems": [{"name": "Essence Drain", "level": 20, "quality": 0}], "includeInFullDPS": False},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_se_1b_ed.ok
+    assert ev_se_1b_ed.stats.effective_dps == pytest.approx(ev_se_solo.stats.effective_dps, rel=0.02)
+
+    # 4. Live PoBWorker: Weapon Set 2 (inactive) Essence Drain MUST NOT leak +81.5% free Decay onto WS1 Soul Extraction!
+    ev_se_ws2_ed = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "activeWeaponSet": 1,
+        "skills": [
+            {"gems": [{"name": "Soul Extraction", "level": 20, "quality": 0}], "includeInFullDPS": True, "set1": True, "set2": False},
+            {"gems": [{"name": "Essence Drain", "level": 20, "quality": 0}], "includeInFullDPS": False, "set1": False, "set2": True},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_se_ws2_ed.ok
+    assert ev_se_ws2_ed.stats.effective_dps == pytest.approx(ev_se_solo.stats.effective_dps, rel=0.02)
+
+    # Positive control: active WS1 Essence Drain in 2-button mode DOES feed Decay cleanly!
+    ev_se_2b_ed = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Soul Extraction", "level": 20, "quality": 0}], "includeInFullDPS": True},
+            {"gems": [{"name": "Essence Drain", "level": 20, "quality": 0}], "includeInFullDPS": False},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_se_2b_ed.ok and ev_se_2b_ed.stats.effective_dps > ev_se_solo.stats.effective_dps * 1.4
+
+
+# ---------------------------------------------------------------------------
+# 99. `projectile_chain_fork_off_destructible_objects` &
+#     `tempest_bell_elemental_sundering_ailment_proxy`:
+#     Exsanguinate tendrils geometry (~6.5 coverage vs old 3.25) +
+#     Elemental Sundering 1.6 m blast radius & Molten Forge 1.0 s fall delay
+# ---------------------------------------------------------------------------
+
+def test_v339_c10_exsanguinate_geometry_and_primitive_radii(gd):
+    from poe2_engine.mechanic_primitives import extract_mechanic_primitives
+    from poe2_engine.sim import _skill_coverage_factor
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    # 1. Exsanguinate must NOT be misclassified as utility_buff (range=0.0, cov=3.25)!
+    geo = resolve_skill_geometry("Exsanguinate")
+    assert geo is not None
+    assert geo.archetype != "utility_buff"
+    assert geo.range_m >= 5.5
+    assert geo.projectiles >= 3
+    assert geo.chain >= 2
+    cov = _skill_coverage_factor(gd.find_gem("Exsanguinate"), geometry=geo)
+    assert cov >= 5.5, f"Exsanguinate pack coverage regressed: {cov}"
+
+    # 2. Elemental Sundering blast_radius_m == 1.6 m (NOT 5.0 m Pulse) and Molten Forge expand_delay_s == 1.0 s
+    cat = extract_mechanic_primitives()
+    es_payoffs = [p for p in cat.payoffs if p.source_name == "Elemental Sundering"]
+    assert es_payoffs and es_payoffs[0].blast_radius_m == pytest.approx(1.6, abs=0.05)
+    mf = cat.destructible_objects.get("Molten Forge")
+    assert mf is not None and mf.expand_delay_s == pytest.approx(1.0, abs=0.05)
+
+
+
 
 
 

@@ -29,6 +29,8 @@ ASSUMPTIONS = {
     "own_second_part": "Delayed second parts such as Earthquake Aftershock still hit a moving boss.",
     "living_bomb_fire_pickup": "Living Bomb boss seed detonation and Fire Infusion pickup occur at L82 base threshold.",
     "siphon_fire_pickup": "Siphon Elements spawns Fire Infusion remnants on Ignites at gem-witnessed chance.",
+    "hollow_focus_bell_strike": "Hollow Focus ethereal bells spawn within 2.3 m and trigger Shockwaves on boss fights.",
+    "ruzhan_brand_limit": "Shortening Ruzhan's Brand DetonationTime below 3.0s raises boss explosion rate above 1.0/s without overwriting brands.",
     "blazing_vortex_copies": "Each arrow a Blazing Vortex swallows hits two targets of a pack, or adds two gas explosions on a single enemy.",
     "charged_mark_shocked_ground": "A boss stands on the Shocked Ground of Charged Mark for 28% of its time, or 42% against a melee player.",
     "item_granted_main_skill": "The dash of Tear Through Reality hits once per cooldown, as the skill of the equipped Benevolence.",
@@ -117,6 +119,8 @@ _NON_BOSS_SIM_ASSUMPTIONS: frozenset[str] = frozenset({
     "own_second_part",
     "living_bomb_fire_pickup",
     "siphon_fire_pickup",
+    "hollow_focus_bell_strike",
+    "ruzhan_brand_limit",
 })
 
 

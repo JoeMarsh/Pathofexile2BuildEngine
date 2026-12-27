@@ -677,7 +677,7 @@ class PackClearOption:
                 or _rotation_optimizer.requires_crystal_break(self.gem)):
             return self.mode == "combo" and self.shatter_group_index > 1
         if (_rotation_optimizer.is_pure_multi_ailment_consumer(self.gem, self.stats)
-                or (self.gem is not None and self.gem.name == "Living Bomb")):
+                or _rotation_optimizer.is_living_bomb_skill(self.gem)):
             return float(self.combo_rotation_mult or 0.0) > 0.0
         return True
 
@@ -1876,6 +1876,10 @@ def _skill_coverage_factor(
                 else "first"
             )
             base = _ice_shot_reach(proj, chain, fork, pierce, chained, forked, spray=_ice_spray)
+        elif effect == "ExsanguinatePlayer":
+            # 3 independent tendrils (4 @ Q20) in a 145-deg cone out to 6.0 m, each chaining 2+ times (4.0 m jump).
+            tendril_hits = float(proj) * (1.0 + chain * 0.85 * chained)
+            base = min(7.6, 1.0 + 6.5 * (1.0 - math.exp(-tendril_hits / 4.2)))
         elif arch == "straight_projectile":
             # A bolt hits one monster. Only its explosion, more bolts, chains or a line of monsters add others.
             kind = secondary.get("kind") if isinstance(secondary, dict) else None
@@ -2037,12 +2041,18 @@ def _skill_pack_uptime_factor(
     hits_only: bool = False,
     has_hitting_partner: bool | None = None,
 ) -> float:
-    """The same against a pack. A Living Bomb deals 0 damage on plant and requires a hitting partner to detonate."""
+    """The same against a pack. Living Bomb/Untether deal 0 damage on plant and require a hitting partner;
+    Kelari's Malediction (`CorpseBeetlesPlayer`) is capped by its 900 ms corpse consumption rate (2 / 0.9 = 2.22/s)
+    rather than PoB2's 12 beetles/s limit."""
     share = _skill_boss_uptime_factor(gem, stats, hits_only=hits_only)
-    if gem is not None and gem.name == "Living Bomb":
+    if _rotation_optimizer.is_living_bomb_skill(gem):
         if has_hitting_partner is False:
             return 0.0
         share /= 1.0 + 1.5 * max(0.25, stats.speed)
+    if gem is not None and getattr(gem, "granted_effect_id", "") == "CorpseBeetlesPlayer":
+        beetle_lim = max(1.0, float(getattr(stats, "active_minion_limit", 0.0) or 12.0))
+        beetle_rate_cap = 2.0 / 0.9  # 2 beetles per corpse consumed every 900 ms @ L20 (after first_corpse_seconds)
+        return min(1.0, beetle_rate_cap / beetle_lim) * stats.pack_share
     return share * stats.pack_share
 
 
@@ -4690,12 +4700,12 @@ def _simulate_interleaved_waystone_route(
     if clear_gem is not None:
         pack_rot = 1.0
     elif (_rotation_optimizer.is_pure_multi_ailment_consumer(pack_gem, stats)
-          or (pack_gem is not None and pack_gem.name == "Living Bomb")) and float(combo_rotation_mult or 0.0) <= 0.0:
+          or _rotation_optimizer.is_living_bomb_skill(pack_gem)) and float(combo_rotation_mult or 0.0) <= 0.0:
         pack_rot = 0.0
     else:
         pack_rot = max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
     _lb_partner_ok: bool | None = None
-    if pack_gem is not None and pack_gem.name == "Living Bomb":
+    if _rotation_optimizer.is_living_bomb_skill(pack_gem):
         if clear_gem is not None:
             _lb_partner_ok = False
         elif group_witnesses is not None:
@@ -5326,7 +5336,7 @@ def _compute_exposure_profile(
             extra_delay = 1.40
         elif is_charge_release:
             extra_delay = 0.80
-        elif mlow in ("lightning warp", "detonate dead", "living bomb"):
+        elif mlow in ("lightning warp", "detonate dead", "living bomb", "untether"):
             extra_delay = 0.45
         elif "minion" in tags or "totem" in tags:
             extra_delay = -0.10
@@ -5669,7 +5679,7 @@ def _first_clear_seconds(gem, stats: BuildStats, coverage: float, geometry, dela
         elif (("channelling" in tags and "sustained" not in tags and "travel" not in tags)
                 or "lengthy charging" in text or name in ("plasma blast", "snipe", "flameblast")):
             seconds = 1.45
-        elif name in ("lightning warp", "detonate dead", "living bomb"):
+        elif name in ("lightning warp", "detonate dead", "living bomb", "untether"):
             seconds = 1.05  # setup and detonation
         elif stats.skill_flags.get("toads"):
             seconds = FIRST_BURST
@@ -5754,11 +5764,11 @@ def _prepare_clear_option(opt):
         main_gem=gem,
     )) * _rotation_optimizer.timed_release_factor(gem, st, "pack")
     if (_rotation_optimizer.is_pure_multi_ailment_consumer(gem, st)
-            or (gem is not None and gem.name == "Living Bomb")) and float(opt.combo_rotation_mult or 0.0) <= 0.0:
+            or _rotation_optimizer.is_living_bomb_skill(gem)) and float(opt.combo_rotation_mult or 0.0) <= 0.0:
         rot = 0.0
     else:
         rot = 1.0 if opt.mode in ("partner", "main") else max(0.45, min(1.0, float(opt.combo_rotation_mult or 1.0)))
-    _opt_lb_ok = (float(opt.combo_rotation_mult or 0.0) > 0.0) if (gem is not None and gem.name == "Living Bomb") else None
+    _opt_lb_ok = (float(opt.combo_rotation_mult or 0.0) > 0.0) if _rotation_optimizer.is_living_bomb_skill(gem) else None
     sk_up = _skill_pack_uptime_factor(gem, st, has_hitting_partner=_opt_lb_ok)
     sk_up_hits = _skill_pack_uptime_factor(gem, st, hits_only=True, has_hitting_partner=_opt_lb_ok)
     if gem is not None and "payoff" in set(gem.tags) and sk_up == 0.72 and not getattr(st, "projectiles_not_fired", False):
@@ -6380,12 +6390,12 @@ class _PreparedMapOption:
         if clear_gem is not None:
             pack_rot = 1.0
         elif (_rotation_optimizer.is_pure_multi_ailment_consumer(pack_gem, stats)
-              or (pack_gem is not None and pack_gem.name == "Living Bomb")) and float(combo_rotation_mult or 0.0) <= 0.0:
+              or _rotation_optimizer.is_living_bomb_skill(pack_gem)) and float(combo_rotation_mult or 0.0) <= 0.0:
             pack_rot = 0.0
         else:
             pack_rot = max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
         _lb_ok: bool | None = None
-        if pack_gem is not None and pack_gem.name == "Living Bomb":
+        if _rotation_optimizer.is_living_bomb_skill(pack_gem):
             _lb_ok = bool(
                 (chosen_pack is not None and chosen_pack.mode == "combo" and chosen_pack.shatter_group_index > 1)
                 or (clear_gem is None and float(combo_rotation_mult or 0.0) > 0.0 and bool(stats.skill_flags.get("paid_contact_cycle")))

@@ -2745,8 +2745,27 @@ def _default_stat_set_for_gem(
 ) -> int | None:
     """Pick the primary damaging statSet index for PoE2 multi-statSet skills strictly from earned combat conditions."""
     low = gem.name.lower()
-    if low == "blade of night":
-        return 1  # Normal Strikes; statSet 2 ("Ambushing") requires Stealth (`stealth_from_shroud`).
+    if low in (
+        "blade of night",
+        "boneshatter",
+        "molten forge",
+        "hollow focus",
+        "glacial bolt",
+        "grim pillars",
+        "midnight zenith",
+        "lightning arrow",
+        "ice shot",
+    ):
+        # Pin to statSet 1 so skill_profiles_v2.json never promotes conditional Ambushing/Shockwave/
+        # Ice-Crystal/nearby-Beam/behind-Shards secondary parts onto solo Pinnacle boss hits.
+        return 1
+    if low == "frozen locus":
+        return 2  # statSet 1 (Leap) deals 0 damage; statSet 2 (Crystal) is gated by requires_crystal_break.
+    if low == "glacial cascade":
+        from .official_credit import allowed
+
+        if not allowed("own_parts_at_once", "glacial_cascade", actor=gem.name, action=gem.name, source="optimizer"):
+            return 1  # Wave; statSet 2 ("Final Burst") is conditional & gated by `own_parts_at_once`.
     ss = gem.stat_sets or []
     if len(ss) < 2:
         return None
@@ -3230,6 +3249,7 @@ def infer_earned_config(
                 "conditionEnemyChilled",
                 "conditionEnemyShocked",
                 "conditionEnemyIgnited",
+                "conditionEnemyHeavyStunned",
                 "useFrenzyCharges",
                 "usePowerCharges",
             ):

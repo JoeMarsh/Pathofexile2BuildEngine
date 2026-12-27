@@ -581,8 +581,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Pays nothing while the rule is unverified. A Herald, a Warcry or a skill without a use of its own never strikes, also when the rule is open.",
-            "test": "tests/test_bell_forge_exclusions.py::test_a_herald_or_warcry_strikes_nothing"
+            "note": "Zero official anvil shockwave credit (allow_tier2=False); mechanic_primitives.py reads 1000ms fall delay; skill_profiles.py & optimizer.py pin Molten Forge to statSet 1 (Forge Slam) Gaps: Awaiting 1.0.1 boss clip comparing Strike vs Slam eligibility and cold vs Ignited shockwaves Next: Capture controlled 1.0.1 anvil strike clip",
+            "test": "tests/test_v339_rules.py::test_v339_c10_cache_trap_pins_and_heavy_stun_filter"
           },
           "pob2": {
             "state": "partial",
@@ -614,9 +614,10 @@
             "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
           },
           "optimizer": {
-            "state": "partial",
-            "note": "Partner screening uses the shared resolver and no longer pairs Molten Forge with Tempest Bell. Reprice and import round trip are unassessed.",
-            "test": "tests/test_bell_forge_exclusions.py::test_selection_paths_do_not_pair_bell_with_forge"
+            "state": "tested",
+            "note": "_default_stat_set_for_gem pins Molten Forge to statSet 1; pob_optimizer.py excludes Molten Forge from auto-flip to statSet 2",
+            "test": "tests/test_v339_rules.py::test_v339_c10_cache_trap_pins_and_heavy_stun_filter",
+            "patch": "poe2_1.0"
           }
         },
         "parked": {
@@ -651,7 +652,7 @@
         "shockwave_cd_ms_stat": "anvil_shockwave_cooldown_ms"
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite MoltenForgeAnvilPlayer and MoltenForgeFallPlayer effect 352, set 430, level 20, quality 0, no supports",
+        "source": "PoE2 1.0.1 game.sqlite MoltenForgeAnvilPlayer GE[353] SS[431/432] Quality[510] and MoltenForgeFallPlayer GE[352] SS[430] (fall_time=1000ms), level 20, quality 0, no supports",
         "url": "https://poe2db.tw/us/Molten_Forge",
         "stat_ids": [
           "anvil_grants_X_forged_in_flame_on_strike_hit",
@@ -789,9 +790,10 @@
         "next": "Martial Artist with Hollow Focus is among the 50 most played builds. Count bells on film, then let the bridge report the granted skill and pay it at the counted rate.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Periodic rate is bounded by the spawn interval. Stored bells, guaranteed critical hits and primed stun need controls.",
-            "test": "tests/test_mechanic_primitives.py::test_hollow_focus_waits_for_its_rule_and_is_bound_by_the_spawn_rate"
+            "state": "tested",
+            "note": "engine_bridge.lua suppresses HollowFocusPlayer statSet 2 via DealNoDamage officially (gated by ENGINE_HOLLOW_FOCUS_BELL) and witnesses Hollow Focus in collectGroupWitnesses; rotation_optimizer.py strips secondary FullDPS Hollow Focus & allows it in allow_tier2 experiments Gaps: Awaiting 1.0.1 Martial Artist boss footage counting bells/min within 2.3m Next: Count bell shockwaves/min on 1.0.1 boss clip",
+            "test": "tests/test_v339_rules.py::test_v339_c10_hollow_focus_official_zero_credit_and_experimental_control",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -820,6 +822,12 @@
           "website": {
             "state": "missing",
             "note": "The exported build does not expose a dedicated proxy rule identifier or its damage contribution for inspection."
+          },
+          "optimizer": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "_default_stat_set_for_gem pins Hollow Focus to statSet 1 and pob_optimizer.py skips auto-flipping Hollow Focus to statSet 2",
+            "test": "tests/test_v339_rules.py::test_v339_c10_cache_trap_pins_and_heavy_stun_filter"
           }
         },
         "parked": {
@@ -864,7 +872,7 @@
           "bell_shockwave_cooldown_ms"
         ],
         "patch": "poe2_1.0",
-        "scope": "Client build 27491293. HollowFocusPlayer effect 9183, stat sets 9095 and 9096, level 20, quality 0, no supports: three bells, hit limit 1, 2,050 ms repeat interval, 300 ms shockwave cooldown.",
+        "scope": "Client build 27643583 (PoE2 1.0.1). HollowFocusPlayer GE[9194], SS[9104/9105] (shifted +11 GE/+9 SS from 9183/9095-9096), Quality[467] (-0.2 dm/q spawn radius), level 20, no supports: three bells, hit limit 1, 2,050 ms repeat interval, 300 ms shockwave cooldown.",
         "validation": "Client parameter resolution only. Which strikes are eligible, the realised shockwave rate and the damage share are not separately evidenced."
       },
       "verification_questions": [
@@ -895,9 +903,9 @@
             {
               "kind": "client_stat",
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
-              "row": "GrantedEffectStatSets 9095",
+              "row": "GrantedEffectStatSets 9104",
               "stat_ids": [
                 "spectral_bells_maximum_active_bells",
                 "bell_hit_limit",
@@ -907,9 +915,9 @@
             {
               "kind": "client_stat",
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
-              "row": "GrantedEffectStatSets 9096",
+              "row": "GrantedEffectStatSets 9105",
               "stat_ids": [
                 "bell_shockwave_cooldown_ms"
               ]
@@ -961,8 +969,10 @@
         "next": "Nothing until a build uses it.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Fragmentation Rounds matched the destroy stat and one capped blast. The consumer lookup reads base skill stats, leaving support-granted shatter unresolved."
+            "state": "tested",
+            "note": "requires_crystal_break covers Frost Wall, Frozen Locus, and Glacial Bolt/Grim Pillars/Midnight Zenith ss>=2; secondary includeInFullDPS crystal spawners stripped; skill_profiles.py & optimizer.py pin Glacial Cascade/Glacial Bolt/Grim Pillars/Midnight Zenith to statSet 1; experimental proxy propagates Vruun support stats Gaps: Awaiting 1.0.1 clip counting Frost Wall crystal explosions reaching one boss Next: Count exact hits per Frost Wall shatter on a stationary boss",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_v339_c10_cache_trap_pins_and_heavy_stun_filter"
           },
           "pob2": {
             "state": "partial",
@@ -974,8 +984,10 @@
             "test": "tests/test_skill_geometry_sim.py::test_tier1_proxy_rotation_hook_enforces_strict_tier_gate"
           },
           "optimizer": {
-            "state": "partial",
-            "note": "Frost Wall is available as defensive utility. A matched destroyer and support-link round trip need comparison."
+            "state": "tested",
+            "note": "Closed 3.34x Glacial Cascade, 2.15x Glacial Bolt, 1.79x Grim Pillars cache traps and solo 1B Frost Wall",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_v339_c10_cache_trap_pins_and_heavy_stun_filter"
           },
           "combat_lab": {
             "state": "missing",
@@ -1007,7 +1019,7 @@
       "status": "unverified_hypothesis",
       "producer": {
         "kind": "skill",
-        "name": "Frost Wall|Glacial Bolt|Frozen Locus|Grim Pillars|Fangs of Agnar",
+        "name": "Frost Wall|Glacial Bolt|Frozen Locus|Grim Pillars|Fangs of Agnar|Midnight Zenith",
         "primitive": "spawns_destructible_object"
       },
       "consumer": {
@@ -1037,7 +1049,7 @@
           "support_warcries_explode_ice_crystals"
         ],
         "patch": "poe2_1.0",
-        "scope": "Client build 27491293. FrostWallPlayer set 48 (crystal life 12,714 at level 20), FangsOfAgnarDividePlayer set 781 (destroy_frost_wall_segment_on_hit), SupportVruunsAftermath set 9587 (support_warcries_explode_ice_crystals), quality 0.",
+        "scope": "Client build 27643583 (PoE2 1.0.1). FrostWallPlayer GE[43] SS[48] (crystal life 12,714 @ L20), Midnight Zenith GE[593] SS[774], FangsOfAgnarDividePlayer SS[781], SupportVruunsAftermath GE[9624] SS[9596] (shifted +9 SS from 9587), Fragmentation Rounds L20 Mana 42.",
         "validation": "Client parameter resolution only. Explicit destroyer stats are present on the named effects. Segment contact counts and realised explosion damage are not separately evidenced."
       },
       "verification_questions": [
@@ -1110,9 +1122,9 @@
             {
               "kind": "client_stat",
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
-              "row": "GrantedEffectStatSets 9587",
+              "row": "GrantedEffectStatSets 9596",
               "stat_ids": [
                 "support_warcries_explode_ice_crystals"
               ]
@@ -2133,9 +2145,10 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Crystal Decay is priced only in the isolated hypothesis path. Friendly eligibility remains unresolved.",
-            "test": "tests/test_mechanic_primitives.py::test_tier2_frost_wall_herald_of_chayula_gets_zero_credit_in_normal_mode"
+            "state": "tested",
+            "note": "Zero official proxy credit (allow_tier2=False); stripped heraldOfChayulaDecay/decayConsumed across engine_bridge.lua, verifier.py, audit.py, pob_optimizer.py; secondary includeInFullDPS Herald of Chayula stripped officially Gaps: Awaiting 1.0.1 clip testing whether friendly Ice Crystals receive Decay/Killing Blow; note PoB2 cherrypick SkillStatMap/ConfigOptions duplicate heraldOfChayulaDecay fix tracked in PoB2 branch Next: Test Herald of Chayula Decay on a friendly Frost Wall crystal",
+            "test": "tests/test_v339_rules.py::test_v339_c10_decay_xml_strips_and_ws2_one_button_essence_drain_guard",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -2174,14 +2187,15 @@
         "object_hp_stat": "frost_wall_maximum_life"
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite FrostWallPlayer + HeraldOfChayulaPlayer (server-unconfirmed)",
+        "source": "PoE2 1.0.1 game.sqlite (Steam 27643583) FrostWallPlayer GE[43] + HeraldOfChayulaPlayer GE[447] SS[559/562] + Dreamer's Wrath GE[448] SS[561] (KP[1073]/BD[3360] specify enemies/Slain Enemies)",
         "url": "",
         "stat_ids": [
           "frost_wall_maximum_life",
           "wall_maximum_length",
           "skill_grants_apply_X_decay_on_hit_with_non_herald_attacks",
           "skill_deal_X_chaos_damage_per_decay_consumed",
-          "snap_maximum_proliferation_depth"
+          "snap_maximum_proliferation_depth",
+          "herald_of_chayula_active_maximum_proliferation_depth"
         ]
       },
       "verification_questions": [
@@ -2419,8 +2433,10 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "State edges identify attack supply and DoT removal. Exploratory debuff pricing uses a generic hit proxy without a shared depletion ledger."
+            "state": "tested",
+            "note": "engine_bridge.lua guards PoB2 doDecay against disabled/inactive-WS2/1-button Essence Drain (+81.5% leak closed) and strips conditionEnemyAlwaysDecayed/decayInflictedPerSecond (11x XML leak closed) alongside verifier.py, audit.py, pob_optimizer.py Gaps: Rust poe2_calcs spell ChaosDot/doDecay parity tracked as dedicated follow-up; awaiting 1.0.1 boss clip confirming Herald Attack Decay feeds Soul Extraction/Soulrend Next: Film Herald of Chayula Attack Decay -> Soul Extraction on a lone boss",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_v339_c10_decay_xml_strips_and_ws2_one_button_essence_drain_guard"
           },
           "trainer": {
             "state": "partial",
@@ -2449,7 +2465,7 @@
         "name": "Soulrend|Soul Extraction",
         "primitive": "consumes_debuff"
       },
-      "summary": "Herald of Chayula applies Decay on non-Herald Attack hits (skill_grants_apply_X_decay_on_hit_with_non_herald_attacks), while Soulrend and Soul Extraction deal 10x Chaos DoT when consuming Decay (base_decay_to_consume_per_minute=17.6). Shared Decay pool across Attack Herald and Spell Chaos DoT is unconfirmed.",
+      "summary": "Herald of Chayula applies Decay on non-Herald Attack hits (108 Decay/hit @ L20), while Soulrend (GE[111]/SS[132]) and Soul Extraction (GE[109]/SS[128]) deal +10x extra (11x total) Chaos DoT when consuming Decay (L20 scaled drain 2,668.1 Decay/s on Soul Extraction and 1,778.75 Decay/s on Soulrend). Shared Decay pool across Attack Herald and Spell Chaos DoT is unconfirmed.",
       "pricing_constraints": {
         "interaction_mode": "debuff_feed",
         "friendly_hit_allowed": false,
@@ -2462,7 +2478,7 @@
         "default_segment_spacing_m": 1.0
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite HeraldOfChayulaPlayer + SoulrendPlayer + SoulExtractionPlayer",
+        "source": "PoE2 1.0.1 game.sqlite (Steam 27643583) HeraldOfChayulaPlayer GE[447] SS[559] + SoulrendPlayer GE[111] SS[131/132] + SoulExtractionPlayer GE[109] SS[128]",
         "url": "",
         "stat_ids": [
           "skill_grants_apply_X_decay_on_hit_with_non_herald_attacks",
@@ -2481,8 +2497,10 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The cap is 20 ailments. The bell has a per-ailment bonus and the anvil has a distinct ignite bonus. Object consumption is unresolved."
+            "state": "tested",
+            "note": "Zero official proxy credit; rotation_optimizer.py applies SUNDERING_BLASTS (14.29/5.72/5.10) element weighting, bills primer cast time/mana, and strips secondary includeInFullDPS Elemental Sundering; mechanic_primitives.py uses 1.6m explosion radius instead of 5.0m Pulse Gaps: Awaiting 1.0.1 clip testing whether Elemental Sundering consumes ailments off a Tempest Bell/Anvil Next: Test Elemental Sundering against an Ignited/Shocked Tempest Bell beside a clean boss",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_v339_c10_secondary_full_dps_bypasses_and_solo_frost_wall"
           },
           "pob2": {
             "state": "partial",
@@ -2525,7 +2543,7 @@
         "hit_limit_stat": "bell_hit_limit"
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite TempestBellPlayer + ElementalSunderingPlayer",
+        "source": "PoE2 1.0.1 game.sqlite (Steam 27643583) TempestBellPlayer GE[351] SS[427..429] + MoltenForgeAnvilPlayer GE[353] SS[431/432] + ElementalSunderingPlayer GE[479] SS[608..611]",
         "url": "",
         "stat_ids": [
           "spawned_object_ailment_threshold",
@@ -2545,8 +2563,10 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Verified periodic bell bounds do not establish cull rewards or a second shockwave. Current player reports favour Killing Palm only."
+            "state": "tested",
+            "note": "skill_profiles.py classifies conditional Shockwave parts; optimizer.py pins Boneshatter to statSet 1 (closing 5.75x cache trap) and filters raw conditionEnemyHeavyStunned; pob_optimizer.py filters raw conditionEnemyHeavyStunned & usePower/FrenzyCharges; synergy.py stops emitting unearned HeavyStun Gaps: Awaiting 1.0.1 lone-boss Martial Artist clip testing bell Culling Charges & Boneshatter shockwave Next: Film Killing Palm, Cull the Weak, and Boneshatter on ethereal bells",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_v339_c10_cache_trap_pins_and_heavy_stun_filter"
           },
           "trainer": {
             "state": "partial",
@@ -2555,6 +2575,12 @@
           "pob2": {
             "state": "partial",
             "note": "Bell text permits cull and primed interactions. Targetability defaults off and charge payoffs use monster rarity."
+          },
+          "optimizer": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Closed 5.75x Boneshatter statSet=2 cache trap & unfiltered HeavyStun/Charge partner config leaks",
+            "test": "tests/test_v339_rules.py::test_v339_c10_cache_trap_pins_and_heavy_stun_filter"
           }
         },
         "next": "Directly cull one targetable bell from zero charges with no Charged Staff, compare spear and palm separately. For Boneshatter subtract the bell's own shockwave and check Endurance gain. Repeat with targetability off and adjacent bells.",
@@ -2589,7 +2615,7 @@
         "hit_limit_stat": "bell_hit_limit"
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite HollowFocusPlayer + KillingPalmPlayer + CullTheWeakPlayer + BoneshatterPlayer",
+        "source": "PoE2 1.0.1 game.sqlite (Steam 27643583) HollowFocusPlayer GE[9194] SS[9104/9105] + KillingPalmPlayer GE[243] + CullTheWeakPlayer GE[465] + BoneshatterPlayer GE[138] SS[167/168]",
         "url": "",
         "stat_ids": [
           "spectral_bells_maximum_active_bells",
@@ -2610,8 +2636,10 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Primary Lightning Arrow cannot chain, secondary beams have two chains. Geometry labels Exsanguinate as utility despite two chains. Cross-object repeats remain unproven."
+            "state": "tested",
+            "note": "Zero official bounce credit; skill_geometry.py & sim.py classify Exsanguinate non-projectile Chains tendrils properly (6.55 vs old 3.25 utility_buff); skill_profiles.py & optimizer.py pin Lightning Arrow & Ice Shot to statSet 1 Gaps: KP[66] rules out single-Chain Boss->Object->Boss repeat; awaiting 1.0.1 clip for Fork/Split/secondary AoE bounce off friendly objects Next: Test Arc/Fork/Ice Shot against a friendly Frost Wall/Bell beside a lone boss",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_v339_c10_cache_trap_pins_and_heavy_stun_filter"
           },
           "trainer": {
             "state": "partial",
@@ -2648,7 +2676,7 @@
         "default_segment_spacing_m": 1.0
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite number_of_chains / projectiles_fork / projectile_number_to_split + destructible objects",
+        "source": "PoE2 1.0.1 game.sqlite (Steam 27643583) GE[55, 60, 134, 169, 899..902, 9083] + destructible objects; KP[66] (Chain) explicitly states enemies cannot be targeted more than once in the same Chain",
         "url": "",
         "stat_ids": [
           "number_of_chains",
@@ -2669,8 +2697,10 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Friendly attachment is an unverified proxy. Living Bomb and physical Untether have different thresholds and infusion behaviour."
+            "state": "tested",
+            "note": "Zero official object-attachment credit; rotation_optimizer.py strips secondary includeInFullDPS Living Bomb/Untether and covers Untether (100% threshold, 6s dur) across boss & sim/trainer map clear Gaps: PoB2 Preview still omits skills['AbyssalLivingBomb'] (tracked for PoB2 PR); awaiting 1.0.1 clip testing whether Living Bomb/Untether can attach to friendly Ice Crystals/Bells Next: Attempt casting Living Bomb and Untether onto a friendly Frost Wall/Tempest Bell",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_v339_c10_secondary_full_dps_bypasses_and_solo_frost_wall"
           },
           "pob2": {
             "state": "partial",
@@ -2715,7 +2745,7 @@
         "default_segment_spacing_m": 1.0
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite LivingBombPlayer + AbyssalLivingBomb",
+        "source": "PoE2 1.0.1 game.sqlite (Steam 27643583) LivingBombPlayer GE[9030] SS[8892] Quality[168] (+30% MORE Ignite Mag @ 20q) + AbyssalLivingBomb (Untether) GE[9031] SS[8893] Quality[169] Mods[5210] (The Master's Reach)",
         "url": "",
         "stat_ids": [
           "living_bomb_base_number_of_bombs_allowed",
@@ -4165,16 +4195,21 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Kelari has a separate player Command cost. Removing Deception eliminated the selected minion hit in both controls. Command cost mapping does not resolve hits per paid command."
+            "state": "tested",
+            "note": "engine_bridge.lua bills Kelari Command Mana (37/58/39.52s^-1), blocks 1-button Command skills; rotation_optimizer.py bills 400ms Command cast window & blocks 1B; Rust poe2_calcs caps 5.0s CD Gaps: Awaiting 1.0.1 boss footage of knife+eruption overlap, Deception clone recast, and Judgement stages Next: Capture 1.0.1 boss clip before any promotion",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_v339_c10_djinn_command_mana_short_fuse_clamp_and_one_button_block"
           },
           "pob2": {
             "state": "partial",
-            "note": "Command and minion stat sets are separate. Aggregate damage cannot establish target overlap or hits per paid command."
+            "note": "Preview other.lua omits CommandSandDjinnExplosiveTeleportPlayer & CommandSandDjinnHandSlamPlayer; minion.lua:2872 duplicates SS[2] base damage; engine compensates Command Mana ratios",
+            "patch": "poe2_1.0"
           },
           "optimizer": {
-            "state": "partial",
-            "note": "Other groups retained damage in one of two missing-grant controls. Isolate the selected minion hit and prove command affordability before attributing aggregate damage."
+            "state": "tested",
+            "note": "synergy.py excludes Command-only Kelari from 1-button mode; tree_optimizer.py fixes judgement spelling",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_v339_c10_djinn_command_mana_short_fuse_clamp_and_one_button_block"
           },
           "combat_lab": {
             "state": "partial",
@@ -4206,11 +4241,11 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client and local Preview audit",
+        "source": "PoE2 1.0.1 client (Steam 27643583: GE[160, 337..339, 8899..8901], SS[190, 410..412, 8735..8739], Quality[427..429], PS[6961, 6966 gid=23265, 6967]) and local Preview audit",
         "stat_ids": [],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "PoE2 1.0 ExplosiveTeleportSandDjinn 8889 sets 8728/8729. Removing grant 23265 in two Preview imports removed minion hit DPS in both but left aggregate damage in one. This does not measure frequency or overlap."
+        "validation": "PoE2 1.0.1 ExplosiveTeleportSandDjinn GE[8900] sets SS[8737/8738] (shifted +11 GE/+9 SS from 8889/8728-8729). Removing grant 23265 removed minion hit DPS in Preview. Engine v3.39 bills real Command Mana (37/58/39.52s^-1 @ L20), 400ms player cast time, blocks 1-button Kelari, and caps SandDjinn 5.0s CD in Rust poe2_calcs. Frequency/overlap remain unverified."
       },
       "verification_questions": [
         "Compare idle and commanded attacks on a stationary target. Log timestamps, target count and hits per paid command."
@@ -4222,9 +4257,10 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Beetle command rate and cost are mapped. The parameter map has the cap but lacks beetles per corpse and the separate consumption interval.",
-            "test": "tests/test_combat_mechanics.py::test_measured_commands_and_percent_costs"
+            "state": "tested",
+            "note": "rotation_optimizer.py strips secondary includeInFullDPS corpse consumers on lone bosses; sim.py caps map beetle rate to 2/0.9s; engine_bridge.lua bills 78 Command Mana; synergy.py blocks 1B and matches consume corpses Gaps: Awaiting 1.0.1 corpse-arena timing footage (0/1/2 corpses in 4m Presence) Next: Measure corpse consumption cadence on 1.0.1 footage",
+            "test": "tests/test_v339_rules.py::test_v339_c10_secondary_full_dps_bypasses_and_solo_frost_wall",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -4239,9 +4275,10 @@
             "note": "Inventory, command cost and estimated burst are visible. Display the consumption interval separately from command cooldown."
           },
           "trainer": {
-            "state": "partial",
-            "note": "Earns nothing on a boss, because new beetles need Corpses. See corpse_skills_need_corpses.",
-            "test": "tests/test_audited_prices.py::test_a_lone_boss_leaves_no_corpse"
+            "state": "tested",
+            "note": "trainer.py applies first_corpse_seconds and sim.py enforces 2.22/s beetle cap",
+            "test": "tests/test_v339_rules.py::test_v339_c10_djinn_command_mana_short_fuse_clamp_and_one_button_block",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Test zero, one and two consumable corpses in Presence, two beetles per corpse up to cap, recovery speed versus duration, then paid command with moving targets.",
@@ -4265,11 +4302,11 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client and local Preview audit",
+        "source": "PoE2 1.0.1 client (Steam 27643583: GE[161, 340, 8902], SS[191, 413, 8740], Quality[322], PS[6968]) and local Preview audit",
         "stat_ids": [],
         "scope": "comet",
         "patch": "poe2_1.0",
-        "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
+        "validation": "1.0.1 CorpseBeetlesPlayer consumes 1 corpse per 900ms (2 beetles/corpse, cap 8 + 4 @ 20q = 12), Command GE[340] costs 78 Mana / 400ms. Engine v3.39 blocks secondary includeInFullDPS Kelari's Malediction on lone bosses, caps map-clear rate at 2/0.9s = 2.22/s, bills 78 Mana, and blocks 1-button mode."
       },
       "verification_questions": [
         "Compare zero, one and two corpses. Count beetles created, spent and hits after each command."
@@ -7421,13 +7458,13 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: GrantedEffects 8893 and GrantedEffectStatSets 8733.",
+        "source": "PoE2 1.0.1 client, Steam 27643583: GrantedEffects 8904 (plus 159, 341..344, 8905..8908) and GrantedEffectStatSets 8742 (shifted +11 GE/+9 SS from 8893/8733).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "base_skill_detonation_time",
           "living_bomb_base_number_of_bombs_allowed"
         ],
-        "validation": "Three Brands and 3 seconds are client values. The rate is Brands divided by detonation time, 5.1 seconds with Long Fuse II. Saved leaders keep 0.26 to 0.48 of their damage."
+        "validation": "Three Brands and 3.0s base detonation time are client values (Quality[430] +1%/q vs burning). Engine v3.39 clamps LivingBombFireDjinn DetonationTime >= 3.0s officially (blocking unverified Short Fuse II >1.0/s exploit while preserving Long Fuse slowdown), bills real Command Mana (29/47/68/41 @ L20) & 400ms cast time, blocks 1B, and mirrors 3/3.0s cap in Rust poe2_calcs."
       },
       "verification_questions": [
         "Does a fourth Brand replace the oldest one or fail while three are active?"
@@ -7437,8 +7474,8 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "The bridge caps his rate at the Brand limit.",
-            "test": "tests/test_audited_prices.py::test_ruzhan_keeps_three_brands",
+            "note": "engine_bridge.lua clamps Short Fuse II DetonationTime >= 3.0s officially (gated by ENGINE_RUZHAN_BRAND_LIMIT), bills Command Mana, blocks 1B; Rust poe2_calcs enforces 3/3.0s cap Gaps: Awaiting 1.0.1 boss clip testing whether a 4th Brand overwrites Brand #1 before detonation or fails cleanly Next: Test 5x rapid Brand casts within 3s on a lone boss",
+            "test": "tests/test_v339_rules.py::test_v339_c10_djinn_command_mana_short_fuse_clamp_and_one_button_block",
             "patch": "poe2_1.0"
           },
           "pob2": {
@@ -7446,8 +7483,10 @@
             "note": "Preview knows the detonation time but multiplies damage by the cast rate."
           },
           "trainer": {
-            "state": "partial",
-            "note": "The mana of his Command is still free. It is 29 at level 20."
+            "state": "tested",
+            "note": "Zero Short Fuse II >1.0/s speed exploit and zero 1-button Ruzhan credit officially",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_v339_c10_djinn_command_mana_short_fuse_clamp_and_one_button_block"
           }
         },
         "next": "Offer the limit to PoB2 as a fix and charge the Command's mana.",

@@ -1955,6 +1955,13 @@ impl PatchData {
                 let limit_stat = gmni.map_or(STAT_UNSET, |g| g.limit_stat_id);
                 let spirit_cost = gmni.map_or(0.0, |g| g.spirit_reservation_flat as f64);
 
+                let m_key = self.str_by_id(md.key_str_id);
+                let (fallback_cd, fallback_det_time, fallback_det_lim) = match m_key {
+                    "SandDjinn" => (5.0, 0.0, 0.0),
+                    "FireDjinn" => (0.0, 3.0, 3.0),
+                    _ => (0.0, 0.0, 0.0),
+                };
+
                 Some(MinionConfig {
                     minion_name: String::from(self.str_by_id(md.name_str_id)),
                     resolved: true,
@@ -1989,6 +1996,9 @@ impl PatchData {
                     dps_multiplier: 1.0,
                     hidden_damage_fixup: hidden_fixup,
                     minion_level: m_level as u32,
+                    cooldown: fallback_cd,
+                    detonation_time: fallback_det_time,
+                    detonation_limit: fallback_det_lim,
                 })
             })
         } else {

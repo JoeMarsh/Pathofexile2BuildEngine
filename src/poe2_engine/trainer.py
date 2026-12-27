@@ -1362,6 +1362,7 @@ def _build_pack_clear_options(
 
     from .rotation_optimizer import (
         evaluate_paid_boss_cycle,
+        is_living_bomb_skill,
         is_pure_multi_ailment_consumer,
         requires_corpse,
         requires_crystal_break,
@@ -1386,7 +1387,7 @@ def _build_pack_clear_options(
             main_first_corpse = first_corpse_seconds(map_eval.stats) if requires_corpse(main_gem) else 0.0
             main_rot_mult = (
                 float(combo_rotation_mult or 0.0)
-                if (is_pure_multi_ailment_consumer(main_gem, map_eval.stats) or main_gem.name == "Living Bomb")
+                if (is_pure_multi_ailment_consumer(main_gem, map_eval.stats) or is_living_bomb_skill(main_gem))
                 else 1.0
             )
             options.append(PackClearOption(
@@ -1402,7 +1403,7 @@ def _build_pack_clear_options(
         main_first_corpse = first_corpse_seconds(boss_eval.stats) if requires_corpse(main_gem) else 0.0
         main_rot_mult = (
             float(combo_rotation_mult or 0.0)
-            if (is_pure_multi_ailment_consumer(main_gem, boss_eval.stats) or main_gem.name == "Living Bomb")
+            if (is_pure_multi_ailment_consumer(main_gem, boss_eval.stats) or is_living_bomb_skill(main_gem))
             else 1.0
         )
         options.append(PackClearOption(

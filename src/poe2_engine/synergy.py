@@ -281,7 +281,7 @@ class ProducerConsumerGraph:
         # Corpses
         if name_low == "unearth" or "bone construct" in desc_low or ("create" in desc_low and "corpse" in desc_low):
             produces.add("corpse")
-        if "consume a corpse" in desc_low or "cause a corpse to" in desc_low or "consumes corpses" in desc_low or "detonate a corpse" in desc_low:
+        if "consume a corpse" in desc_low or "cause a corpse to" in desc_low or "consume corpses" in desc_low or "consumes corpses" in desc_low or "detonate a corpse" in desc_low:
             consumes.add("corpse")
 
         # Ball Lightning -> Lightning Warp
@@ -895,7 +895,7 @@ class ProducerConsumerGraph:
                     rot_mult = 0.88
             elif mech == "heavy_stun":
                 rot_mult = 0.85
-                earned["conditionEnemyHeavyStunned"] = True
+                # Do NOT emit unearned permanent `conditionEnemyHeavyStunned = True` (boss Heavy Stun is brief & unverified).
             elif mech == "bleed_payoff":
                 rot_mult = 0.86
                 earned["conditionEnemyBleeding"] = True
@@ -1170,11 +1170,28 @@ def is_one_button_skill(gem: GemInfo, game_data: GameData | None = None) -> tupl
     auto-trigger Meta skills (Cast on Critical / Cast on Elemental Ailment).
     """
     from poe2_engine.data_extractor import requires_mana_fuel_spending, requires_runic_ward_pool
-    from poe2_engine.rotation_optimizer import requires_wall_shatter
+    from poe2_engine.rotation_optimizer import (
+        _COMMAND_ONLY_DJINN_EFFECT_IDS,
+        is_living_bomb_skill,
+        requires_corpse,
+        requires_crystal_break,
+        requires_wall_shatter,
+    )
 
     if requires_wall_shatter(gem):
         return False, "requires a witnessed shatter for repeatable clear"
+    if requires_crystal_break(gem):
+        return False, "requires an explicit crystal breaker"
+    if is_living_bomb_skill(gem):
+        return False, "requires a hitting partner to detonate threshold seed"
+    if requires_corpse(gem):
+        return False, "requires corpse generator"
     name_low = gem.name.lower()
+    if (
+        getattr(gem, "granted_effect_id", "") in _COMMAND_ONLY_DJINN_EFFECT_IDS
+        or name_low in ("kelari, the tainted sands", "ruzhan, the blazing sword", "navira, the last mirage", "kelari's malediction")
+    ):
+        return False, "requires manual Command casts (no idle attack)"
     tags = set(gem.tags)
     desc_low = (gem.description or "").lower()
 

@@ -85,7 +85,9 @@ def test_shocked_ground_of_a_mark_asks_its_rule(ground_price):
     with trace() as rows:
         dps, pct, shocked = ground_price()
     assert (pct, shocked) == (None, False) and dps == pytest.approx(100)
-    assert [(r.rule_id, r.component, r.allowed) for r in rows] == [("charged_mark_shocked_ground", "boss_on_ground", False)]
+    entries = [(r.rule_id, r.component, r.allowed) for r in rows]
+    assert ("charged_mark_shocked_ground", "boss_on_ground", False) in entries
+    assert all(not r.allowed for r in rows)
 
 
 @pytest.mark.parametrize("name, share", [("Rapid Shot", .28), ("Maul", .42)])

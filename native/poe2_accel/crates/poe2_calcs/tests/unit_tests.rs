@@ -1186,3 +1186,125 @@ fn test_rain_max_hit_rate_clamp_and_unbound_all_damage_ignite() {
     let out_cold_blocked = run_full_calc(&mut env_cold_blocked);
     assert_eq!(out_cold_blocked.ignite_dps, 0.0);
 }
+
+#[test]
+fn test_minion_cooldown_and_detonation_limit_parity() {
+    let mut names = make_names();
+    names.push("Cooldown".to_string());
+    names.push("CooldownRecovery".to_string());
+    names.push("DetonationTime".to_string());
+    names.push("ActiveEarthquakeLimit".to_string());
+
+    // 1. Kelari (SandDjinn): base_time = 0.8s (1.25/s uncapped), cooldown = 5.0s -> 0.20/s (closes 6.25x Rust overpay!).
+    let mut mc_kelari = poe2_calcs::MinionConfig::default();
+    mc_kelari.resolved = true;
+    mc_kelari.is_spell = true;
+    mc_kelari.is_attack = false;
+    mc_kelari.base_min[0] = 100.0;
+    mc_kelari.base_max[0] = 100.0;
+    mc_kelari.base_crit = 0.0;
+    mc_kelari.base_time = 0.8;
+    mc_kelari.cooldown = 5.0;
+    mc_kelari.active_count = 1;
+    let mut sk_k = ActiveSkillConfig::default();
+    sk_k.flags.is_minion = true;
+    sk_k.minion = Some(mc_kelari);
+    let mut env_k = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk_k,
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_k = run_full_calc(&mut env_k);
+    assert!(
+        (out_k.speed - 0.20).abs() < 1e-4,
+        "expected SandDjinn cooldown cap 0.20/s (not 1.25/s), got {}",
+        out_k.speed
+    );
+
+    // 2. Ruzhan (FireDjinn): base_time = 0.6s (1.667/s uncapped), 3 brands / 3.0s = 1.0/s,
+    //    Long Fuse (+50% DetonationTime -> 4.5s -> 0.667/s), Short Fuse (-40% -> clamped to 3.0s -> 1.0/s officially!).
+    let mut mc_ruz = poe2_calcs::MinionConfig::default();
+    mc_ruz.resolved = true;
+    mc_ruz.is_spell = true;
+    mc_ruz.is_attack = false;
+    mc_ruz.base_min[3] = 100.0;
+    mc_ruz.base_max[3] = 100.0;
+    mc_ruz.base_crit = 0.0;
+    mc_ruz.base_time = 0.6;
+    mc_ruz.detonation_time = 3.0;
+    mc_ruz.detonation_limit = 3.0;
+    mc_ruz.active_count = 1;
+    let mut sk_r = ActiveSkillConfig::default();
+    sk_r.flags.is_minion = true;
+    sk_r.minion = Some(mc_ruz);
+
+    let mut env_r_plain = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk_r.clone(),
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_r_plain = run_full_calc(&mut env_r_plain);
+    assert!(
+        (out_r_plain.speed - 1.0).abs() < 1e-4,
+        "expected FireDjinn 3/3.0s = 1.0/s cap (not 1.667/s), got {}",
+        out_r_plain.speed
+    );
+
+    let mut env_r_long = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk_r.clone(),
+        RawEnvInputs::default(),
+        vec![],
+    );
+    env_r_long.minion_db = ModDB::from_mods(
+        names.len(),
+        vec![Mod::new(sid(&names, "DetonationTime"), ModType::More, 50.0, 0, 0, 0)],
+        vec![],
+        vec![],
+        vec![],
+    );
+    let out_r_long = run_full_calc(&mut env_r_long);
+    assert!(
+        (out_r_long.speed - (3.0 / 4.5)).abs() < 1e-4,
+        "expected Long Fuse FireDjinn 3/4.5s = 0.667/s, got {}",
+        out_r_long.speed
+    );
+
+    let mut env_r_short = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk_r,
+        RawEnvInputs::default(),
+        vec![],
+    );
+    env_r_short.minion_db = ModDB::from_mods(
+        names.len(),
+        vec![Mod::new(sid(&names, "DetonationTime"), ModType::More, -40.0, 0, 0, 0)],
+        vec![],
+        vec![],
+        vec![],
+    );
+    let out_r_short = run_full_calc(&mut env_r_short);
+    assert!(
+        (out_r_short.speed - 1.0).abs() < 1e-4,
+        "expected Short Fuse FireDjinn clamped to 1.0/s officially, got {}",
+        out_r_short.speed
+    );
+}

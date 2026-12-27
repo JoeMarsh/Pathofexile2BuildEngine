@@ -828,6 +828,7 @@ def _extract_player_skills_from_sqlite(
     _level_notes: dict[str, list[tuple[bool, bool, int | None]]] = {}
 
     seen_destructible_names: set[str] = set()
+    fall_delay_by_name: dict[str, float] = {}
 
     for rid, label, ds in ge_rows:
         ge = json.loads(ds)
@@ -914,6 +915,15 @@ def _extract_player_skills_from_sqlite(
         cooldown_s = float(lvl_data.get("Cooldown") or 0) / 1000.0
 
         stat_keys = set(all_stats.keys())
+        _fall_ms = _stat_val(all_stats, "skill_unscalable_fall_time_ms") or 0.0
+        if _fall_ms > 0.0:
+            fall_delay_by_name[display_name] = max(fall_delay_by_name.get(display_name, 0.0), _fall_ms)
+            if display_name in destructibles and destructibles[display_name].expand_delay_s <= 0.0:
+                from dataclasses import replace as _dc_replace
+
+                destructibles[display_name] = _dc_replace(
+                    destructibles[display_name], expand_delay_s=round(_fall_ms / 1000.0, 3)
+                )
         skill_stats_index.setdefault(display_name, set()).update(stat_keys)
         for ss_rid, ss_map in zip(ss_ids, per_ss_stats):
             skill_stat_sets_index.setdefault(display_name, {})[f"{ge_id}:{ss_rid}"] = frozenset(ss_map)
@@ -973,7 +983,10 @@ def _extract_player_skills_from_sqlite(
                 blast_r_dm = radii_dm[-1] if radii_dm else 0.0
                 sec_r_dm = _stat_val(all_stats, "active_skill_base_secondary_area_of_effect_radius") or 0.0
                 dur_ms = _stat_val(all_stats, "base_skill_effect_duration", "base_secondary_skill_effect_duration") or 0.0
-                exp_delay_ms = _stat_val(all_stats, "wall_expand_delay_ms") or 0.0
+                exp_delay_ms = (
+                    _stat_val(all_stats, "wall_expand_delay_ms", "skill_unscalable_fall_time_ms")
+                    or fall_delay_by_name.get(display_name, 0.0)
+                )
                 rep_ms = _stat_val(all_stats, "base_cooldown_modifiable_repeat_interval_ms") or 0.0
                 bolt_ms = _stat_val(all_stats, "orb_of_storms_base_bolt_frequency_ms") or 0.0
                 req_combo = int(round(_stat_val(all_stats, "active_skill_required_number_of_combo_stacks") or 0.0))
@@ -1065,7 +1078,16 @@ def _extract_player_skills_from_sqlite(
         # ------------------------------------------------------------------
         # 3) `per_target_aoe_payoff` / `consumes_debuff`
         # ------------------------------------------------------------------
-        blast_r_m = round((_stat_val(all_stats, "active_skill_base_area_of_effect_radius") or 0.0) / 10.0, 2)
+        # Prefer explosion statSet radius over Pulse/base radius for multi-part AoE payoffs (e.g. Elemental Sundering 1.6 m vs 5.0 m Pulse).
+        _payoff_radii_dm = [
+            float(m["active_skill_base_area_of_effect_radius"])
+            for m in per_ss_stats
+            if m.get("active_skill_base_area_of_effect_radius") is not None
+        ]
+        if "elemental_sundering_number_of_explosion_allowed" in all_stats and len(_payoff_radii_dm) >= 2:
+            blast_r_m = round(_payoff_radii_dm[-1] / 10.0, 2)
+        else:
+            blast_r_m = round((_stat_val(all_stats, "active_skill_base_area_of_effect_radius") or 0.0) / 10.0, 2)
         prolif = int(
             round(
                 _stat_val(

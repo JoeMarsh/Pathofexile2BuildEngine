@@ -57,6 +57,11 @@ pub struct MinionConfig {
     /// Hidden level-scaling fixup (e.g., `SpectreBeastDamageFixup` for Tamed Companion).
     pub hidden_damage_fixup: f64,
     pub minion_level: u32,
+    /// Primary minion skill cooldown in seconds (e.g. `5.0` for SandDjinn Kelari's Brutality).
+    pub cooldown: f64,
+    /// Detonation-limited brand/bomb base time & active cap (e.g. `3.0 s` / `3` for FireDjinn Ruzhan's Brand).
+    pub detonation_time: f64,
+    pub detonation_limit: f64,
 }
 
 impl Default for MinionConfig {
@@ -91,6 +96,9 @@ impl Default for MinionConfig {
             dps_multiplier: 1.0,
             hidden_damage_fixup: 0.0,
             minion_level: 1,
+            cooldown: 0.0,
+            detonation_time: 0.0,
+            detonation_limit: 0.0,
         }
     }
 }

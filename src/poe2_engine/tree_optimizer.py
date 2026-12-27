@@ -330,7 +330,7 @@ def _keywords_for_skill(
                 ("right hand of darkness", 7.0),
             ])
         if "kelari" in g_low:
-            kws.extend([("kelari", 6.0), ("deception", 4.0), ("judgment", 4.0), ("command", 3.0)])
+            kws.extend([("kelari", 6.0), ("deception", 4.0), ("judgement", 4.0), ("command", 3.0)])
         elif "navira" in g_low:
             kws.extend([("navira", 6.0), ("fracturing", 4.0), ("command", 3.0)])
         elif "ruzhan" in g_low:

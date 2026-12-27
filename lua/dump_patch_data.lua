@@ -1229,6 +1229,14 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 		local castTime = cleanNumOrNil(mgl1.castTime) or cleanNumOrNil(mge and mge.castTime) or 1.0
 		local atkSpdFinal = cleanNumOrNil(mgl1.attackSpeedMultiplier) or cleanNumOrNil(msl1.attackSpeedMultiplier) or 0.0
 		local skillCrit = cleanNumOrNil(mgl1.critChance) or cleanNumOrNil(msl1.critChance) or cleanNumOrNil(md.critChance) or 5.0
+		local skillCd = cleanNumOrNil(mgl1.cooldown) or cleanNumOrNil(msl1.cooldown) or 0.0
+		if skillCd > 0 then
+			innateList[#innateList + 1] = modLib.createMod("Cooldown", "BASE", skillCd, "MinionSkill:" .. pSkillId)
+		end
+		if pSkillId == "LivingBombFireDjinn" then
+			innateList[#innateList + 1] = modLib.createMod("DetonationTime", "BASE", 3.0, "MinionSkill:" .. pSkillId)
+			innateList[#innateList + 1] = modLib.createMod("ActiveEarthquakeLimit", "BASE", 3, "MinionSkill:" .. pSkillId)
+		end
 
 		local mLvlStart = 0
 		local mLvlCount = 0

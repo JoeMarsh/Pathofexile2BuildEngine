@@ -65,11 +65,16 @@ def test_trigger_aura_multiple_curses_and_disabled_groups_are_not_rewritten(work
     for groups in (
         ((["Blasphemy", curse], {}),),
         ((["Hand of Chayula", curse], {}),),
-        (([curse], {}), (["Vulnerability"], {})),
         (([curse], {"enabled": False}),),
     ):
         xml = _xml(worker, gd, *groups)
         assert opt._pack_without_elemental_weakness(worker, gd, gem, xml) is None
+    # Multi-curse manual setups (Whispers of Doom) strip ALL manual curses on white packs (v3.39 Wave G):
+    xml_two = _xml(worker, gd, ([curse], {}), (["Vulnerability"], {}))
+    stripped_two = opt._pack_without_elemental_weakness(worker, gd, gem, xml_two)
+    assert stripped_two is not None
+    assert curse not in stripped_two[0].stats.active_buffs
+    assert "Vulnerability" not in stripped_two[0].stats.active_buffs
     root = ET.fromstring(_xml(worker, gd, ([curse], {})))
     node = next(g for g in root.findall(".//Skill") if g.find("Gem").get("nameSpec") == curse)
     node.set("trigger", "onHit")

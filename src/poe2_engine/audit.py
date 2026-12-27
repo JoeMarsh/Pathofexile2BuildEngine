@@ -28,6 +28,9 @@ from poe2_engine.trainer import archive_path_for_budget, MAPElitesArchive
 # Config checkboxes commonly used for paper stat-padding on ladder PoBs unless backed by equipped skills/gear
 POTENTIAL_PADDING_KEYS = {
     "decayConsumed",
+    "conditionEnemyAlwaysDecayed",
+    "decayInflictedPerSecond",
+    "heraldOfChayulaDecay",
     "hazardTriggersPerSecond",
     "conditionEnemyFullLife",
     "conditionEnemyLowLife",

@@ -277,9 +277,10 @@ def test_synergy_graph_ascendancy_skills_affinity_and_one_button(tmp_path: Path,
     assert compute_skill_ascendancy_affinity(gd.find_gem("Kelari, the Tainted Sands"), deadeye, ranger, gd) == -100.0
 
     # 4. One-Button / Lazy Build mode strips manual active buttons & uses passive Blasphemy aura
-    for bad_1b in ("Hexblast", "Detonate Dead", "Lightning Warp", "Living Bomb", "Tempest Bell"):
+    #    (Command-only Djinn like Kelari have 0 idle attack and require manual Command casts — Wave T).
+    for bad_1b in ("Hexblast", "Detonate Dead", "Lightning Warp", "Living Bomb", "Tempest Bell", "Kelari, the Tainted Sands"):
         assert is_one_button_skill(gd.find_gem(bad_1b))[0] is False
-    for good_1b in ("Ice Shot", "Bone Cage", "Skeletal Arsonist", "Cast on Critical", "Kelari, the Tainted Sands"):
+    for good_1b in ("Ice Shot", "Bone Cage", "Skeletal Arsonist", "Cast on Critical"):
         assert is_one_button_skill(gd.find_gem(good_1b))[0] is True
 
     twister = gd.find_gem("Twister")

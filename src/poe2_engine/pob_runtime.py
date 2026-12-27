@@ -1391,6 +1391,8 @@ class PoBWorker:
         self._conditional_triggered_open = False
         self._rain_bolt_spread_open = False
         self._covenant_buff_open = False
+        self._hollow_focus_bell_open = False
+        self._ruzhan_brand_limit_open = False
         self._has_export_xml_fast: bool | None = None
         self._boot()
 
@@ -1577,6 +1579,24 @@ class PoBWorker:
             self._covenant_buff_open = open_flag
             self._call_json("ENGINE_COVENANT_BUFF", "1" if open_flag else "0")
 
+    def _set_hollow_focus_bell(self) -> None:
+        """Gate Hollow Focus statSet 2 (Shockwave) behind `hollow_focus_bell_strike`."""
+        from .official_credit import allowed
+
+        open_flag = bool(allowed("hollow_focus_bell_strike", "", actor="Hollow Focus", source="pob_runtime"))
+        if open_flag != self._hollow_focus_bell_open:
+            self._hollow_focus_bell_open = open_flag
+            self._call_json("ENGINE_HOLLOW_FOCUS_BELL", "1" if open_flag else "0")
+
+    def _set_ruzhan_brand_limit(self) -> None:
+        """Gate shortened Ruzhan's Brand DetonationTime (< 3.0s, e.g. Short Fuse) behind `ruzhan_brand_limit`."""
+        from .official_credit import allowed
+
+        open_flag = bool(allowed("ruzhan_brand_limit", "", actor="Ruzhan, the Blazing Sword", source="pob_runtime"))
+        if open_flag != self._ruzhan_brand_limit_open:
+            self._ruzhan_brand_limit_open = open_flag
+            self._call_json("ENGINE_RUZHAN_BRAND_LIMIT", "1" if open_flag else "0")
+
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
         if arg and any(name in arg for name in STRIKES_PER_USE):
             self._open_strikes()
@@ -1629,6 +1649,16 @@ class PoBWorker:
             or (arg and any(tok in arg for tok in ("Covenant", "18158", "60556", "60557", "60558", "Infernalist")))
         ):
             self._set_covenant_buff()
+        if fn_name != "ENGINE_HOLLOW_FOCUS_BELL" and (
+            self._hollow_focus_bell_open
+            or (arg and any(tok in arg for tok in ("Hollow Focus", "HollowFocus", "19370")))
+        ):
+            self._set_hollow_focus_bell()
+        if fn_name != "ENGINE_RUZHAN_BRAND_LIMIT" and (
+            self._ruzhan_brand_limit_open
+            or (arg and any(tok in arg for tok in ("Ruzhan", "FireDjinn", "LivingBombFireDjinn")))
+        ):
+            self._set_ruzhan_brand_limit()
         if self._use_wasm:
             if _WASM_BRIDGE is None:
                 raise PoBRuntimeError("WASM Lua bridge is not registered")

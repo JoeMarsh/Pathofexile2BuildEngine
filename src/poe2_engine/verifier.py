@@ -1646,8 +1646,16 @@ def verify_build_spec(
 
     # Check if caller's requested spec["config"] claimed unearned conditions that PoB2 did NOT witness!
     orig_cfg = spec.get("config") or {}
-    for key in ("ascDetonatedByDetonator", "decayConsumed", "hazardTriggersPerSecond", "conditionUsedSkillFromReadyStanceRecently",
-                "conditionEnemySunderedArmour"):
+    for key in (
+        "ascDetonatedByDetonator",
+        "decayConsumed",
+        "conditionEnemyAlwaysDecayed",
+        "decayInflictedPerSecond",
+        "heraldOfChayulaDecay",
+        "hazardTriggersPerSecond",
+        "conditionUsedSkillFromReadyStanceRecently",
+        "conditionEnemySunderedArmour",
+    ):
         if orig_cfg.get(key) and not witnessed_cfg.get(key):
             _add_violation(f"unearned_condition:{key}", "clear_unearned_condition")
     if orig_cfg.get("conditionEnemyShocked") and not witnessed_cfg.get("conditionEnemyShocked"):

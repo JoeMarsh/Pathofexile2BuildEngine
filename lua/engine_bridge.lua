@@ -716,6 +716,73 @@ local allowKurgalsLeash = false
 local allowGasCloudDetonation = false
 local allowConditionalTriggeredParts = false
 local condTrigBaseMods = {}
+local allowRuzhanBrandLimit = false
+local allowHollowFocusBell = false
+local hollowFocusBellMod = nil
+
+local COMMAND_ONLY_MINION_HOSTS = {
+	SummonSandDjinnPlayer = true,
+	SummonFireDjinnPlayer = true,
+	SummonWaterDjinnPlayer = true,
+	CorpseBeetlesPlayer = true,
+}
+
+local COMMAND_ONLY_MINION_SKILLS = {
+	KnifeThrowSandDjinn = true,
+	ExplosiveTeleportSandDjinn = true,
+	HandSlamSandDjinn = true,
+	LivingBombFireDjinn = true,
+	FireRuneFireDjinn = true,
+	MeteorFireDjinn = true,
+	MassFusilladeFireDjinn = true,
+	CorpseBeetleExplode = true,
+}
+
+-- Resolve real client Command Mana cost for Disciple of Varashta Command-only minions whose
+-- persistent summon gem reports ManaCost = 0 in PoB2 (and whose 5 sibling Command skills are omitted
+-- from PoB2 Preview Data/Skills/other.lua). Returns (perUseManaCost, perSecondManaCost).
+local function djinnCommandManaCost(mainSkill)
+	local ge = mainSkill and mainSkill.activeEffect and mainSkill.activeEffect.grantedEffect
+	local geId = ge and ge.id
+	if not (geId and COMMAND_ONLY_MINION_HOSTS[geId] and data and data.skills) then
+		return 0, 0
+	end
+	local lvl = tonumber(mainSkill.activeEffect and mainSkill.activeEffect.level) or 20
+	local cmdId = (geId == "SummonSandDjinnPlayer" and "CommandSandDjinnKnifeThrowPlayer")
+		or (geId == "SummonFireDjinnPlayer" and "CommandFireDjinnLivingBombPlayer")
+		or (geId == "CorpseBeetlesPlayer" and "CommandCorpseBeetleExplodePlayer")
+		or nil
+	local cmdGe = cmdId and data.skills[cmdId]
+	local lvlData = cmdGe and cmdGe.levels and (cmdGe.levels[lvl] or cmdGe.levels[#cmdGe.levels] or cmdGe.levels[1])
+	local baseMana = safeNum(lvlData and lvlData.cost and lvlData.cost.Mana)
+	if baseMana <= 0 then
+		baseMana = (geId == "SummonSandDjinnPlayer" and 37)
+			or (geId == "SummonFireDjinnPlayer" and 29)
+			or (geId == "CorpseBeetlesPlayer" and 78)
+			or 0
+	end
+	if baseMana <= 0 then return 0, 0 end
+	local manaMult = (calcLib and mainSkill.skillModList)
+		and safeNum(calcLib.mod(mainSkill.skillModList, mainSkill.skillCfg, "ManaCost")) or 1
+	if manaMult <= 0 then manaMult = 1 end
+	local minSk = mainSkill.minion and mainSkill.minion.mainSkill
+	local minId = minSk and minSk.activeEffect and minSk.activeEffect.grantedEffect and minSk.activeEffect.grantedEffect.id or ""
+	if minId == "HandSlamSandDjinn" then
+		-- Kelari's Judgement (`GE[339]`): channelled 39.52 Mana/s @ L20 (vs 37 Mana Brutality).
+		return 0, baseMana * (39.52 / 37.0) * manaMult
+	end
+	local ratio = 1.0
+	if minId == "ExplosiveTeleportSandDjinn" then
+		ratio = 58.0 / 37.0
+	elseif minId == "FireRuneFireDjinn" then
+		ratio = 47.0 / 29.0
+	elseif minId == "MeteorFireDjinn" then
+		ratio = 68.0 / 29.0
+	elseif minId == "MassFusilladeFireDjinn" then
+		ratio = 41.0 / 29.0
+	end
+	return baseMana * ratio * manaMult, 0
+end
 
 -- Non-viable, suicidal, or prerequisite-gated Commands that a lone boss fight cannot sustain for Kurgal's Leash.
 local KURGAL_BLOCKED_MINIONS = {
@@ -896,6 +963,39 @@ function ENGINE_COVENANT_BUFF(on)
 	return '{"ok":true}'
 end
 
+local function applyHollowFocusBellRule(on)
+	if not (data and data.skills and modLib and modLib.createMod) then return end
+	local hfGe = data.skills["HollowFocusPlayer"]
+	local hfSet = hfGe and hfGe.statSets and hfGe.statSets[2]
+	if not hfSet then return end
+	hfSet.baseMods = hfSet.baseMods or {}
+	if on then
+		if hollowFocusBellMod then
+			for i = #hfSet.baseMods, 1, -1 do
+				if hfSet.baseMods[i] == hollowFocusBellMod then table.remove(hfSet.baseMods, i) end
+			end
+			hollowFocusBellMod = nil
+		end
+	elseif not hollowFocusBellMod then
+		local m = modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0)
+		table.insert(hfSet.baseMods, m)
+		hollowFocusBellMod = m
+	end
+end
+
+function ENGINE_HOLLOW_FOCUS_BELL(on)
+	allowHollowFocusBell = (on == true or on == "true" or on == "1")
+	pcall(applyHollowFocusBellRule, allowHollowFocusBell)
+	wipeGlobalCache()
+	return '{"ok":true}'
+end
+
+function ENGINE_RUZHAN_BRAND_LIMIT(on)
+	allowRuzhanBrandLimit = (on == true or on == "true" or on == "1")
+	wipeGlobalCache()
+	return '{"ok":true}'
+end
+
 function ENGINE_SPECTRE_SPIRIT_DISCOUNT(on)
 	allowSpectreSpiritDiscount = (on == true or on == "true" or on == "1")
 	if data and data.spectres then
@@ -994,6 +1094,61 @@ local function compoundIgnites()
 						end
 					end
 					env.player.modDB.conditions["HasGrenadeDetonator"] = hasDet
+					-- Guard PoB2 `CalcPerform.lua:318` (`doDecay`) which sums `decayPerSecond` across EVERY skill
+					-- in `activeSkillList` regardless of disabled/inactive weapon set or 1-button mode (closes
+					-- +81.5% free WS2 / 1-button Essence Drain Decay leak onto Soul Extraction / Soulrend!).
+					local decaySaved = {}
+					for _, sk in ipairs(env.player.activeSkillList or {}) do
+						if sk and sk ~= mainSk then
+							local sg = sk.socketGroup
+							local skFlags = sk.skillFlags or {}
+							local skWs = sg and (sg.usingSkillSet or activeWs) or activeWs
+							local wsBad = (skWs ~= activeWs)
+								or (sg and activeWs == 1 and sg.set1 == false)
+								or (sg and activeWs == 2 and sg.set2 == false)
+							local disabledSk = (skFlags.disable == true) or (sk.disableReason ~= nil)
+							local skTypes = sk.skillTypes or {}
+							local isPassiveBuff = (SkillType and (
+								skTypes[SkillType.HasReservation] or skTypes[SkillType.Persistent]
+								or skTypes[SkillType.Aura] or skTypes[SkillType.Herald] or skTypes[SkillType.Triggered]
+							)) or false
+							local uncastOneBtn = isOneBtn and sg ~= mainGrp and not isPassiveBuff
+							if disabledSk or wsBad or uncastOneBtn then
+								local sd = sk.skillData
+								local prevCache = sk.decaySkillDataCache
+								local prevDps = sd and sd.decayPerSecond
+								local prevGrant = sd and sd.grantDecayOnAttackHit
+								if sd then
+									sd.decayPerSecond = nil
+									if disabledSk or wsBad then
+										sd.grantDecayOnAttackHit = nil
+									end
+								end
+								local ae = sk.activeEffect
+								if ae then
+									sk.decaySkillDataCache = { level = ae.level, quality = ae.quality, skillData = {} }
+								end
+								table.insert(decaySaved, {
+									sk = sk, prevCache = prevCache, prevDps = prevDps, prevGrant = prevGrant,
+									clearGrant = (disabledSk or wsBad),
+								})
+							end
+						end
+					end
+					if #decaySaved > 0 then
+						local okP, r1, r2, r3 = pcall(origPerform, env, ...)
+						for _, rec in ipairs(decaySaved) do
+							rec.sk.decaySkillDataCache = rec.prevCache
+							if rec.sk.skillData then
+								rec.sk.skillData.decayPerSecond = rec.prevDps
+								if rec.clearGrant then
+									rec.sk.skillData.grantDecayOnAttackHit = rec.prevGrant
+								end
+							end
+						end
+						if not okP then error(r1, 0) end
+						return r1, r2, r3
+					end
 				end
 				return origPerform(env, ...)
 			end
@@ -1071,7 +1226,30 @@ local function compoundIgnites()
 				mods:ReplaceMod("NeverCrit", "FLAG", true, "No Hit")
 			end
 			if not mods:Flag(cfg, "CompoundingIgnites") then
+				-- Official `ruzhan_brand_limit` guard: never let Short Fuse / reduced DetonationTime shorten
+				-- LivingBombFireDjinn below base 3.0s to gain unverified >1.0/s brand rate while keeping
+				-- Long Fuse's conservative >3.0s slowdown intact.
+				local ruzhanDetClamp = nil
+				if not allowRuzhanBrandLimit and effect and effect.grantedEffect
+					and effect.grantedEffect.id == "LivingBombFireDjinn" and calcLib
+				then
+					local baseDet = safeNum(mods:Sum("BASE", cfg, "DetonationTime"))
+					if baseDet > 0 then
+						local incDet, moreDet = calcLib.mods(mods, cfg, "DetonationTime")
+						local effScale = (incDet or 1) * (moreDet or 1)
+						if effScale > 0 and effScale < 0.9999 then
+							ruzhanDetClamp = modLib.createMod("DetonationTime", "MORE", (1.0 / effScale - 1.0) * 100.0, "RuzhanBrandLimitOfficial")
+							mods:AddMod(ruzhanDetClamp)
+						end
+					end
+				end
 				offence(env, actor, activeSkill)
+				if ruzhanDetClamp and mods.mods and mods.mods["DetonationTime"] then
+					local dlist = mods.mods["DetonationTime"]
+					for ri = #dlist, 1, -1 do
+						if dlist[ri] == ruzhanDetClamp then table.remove(dlist, ri); break end
+					end
+				end
 				-- "Channelling ends after one group of Projectiles", so the ordinary barrage pays its cost for each group.
 				-- The cost per second belongs to the Empowered one. A group takes 5.5 attack times (scoring.OIL_BARRAGE_USE).
 				local set = effect and effect.statSet and effect.statSet.statSet
@@ -2337,6 +2515,7 @@ function ENGINE_INIT()
 			end
 		end
 		applyConditionalTriggeredPartsRule(allowConditionalTriggeredParts)
+		applyHollowFocusBellRule(allowHollowFocusBell)
 	end)
 	-- Long Fuse and Planned Fuse: "Detonations from supported Skills deal 35% more Damage". Preview raises every part. The
 	-- first hit of a spear, stake, knife, pustule or slam lands before the detonation, a trap is set off by an enemy, and
@@ -3450,14 +3629,21 @@ end
 local UNEARNED_DEFAULTS = {
 	"multiplierDarkWhisper", "multiplierLeviathanScale", "multiplierSacrificialFlame",
 	"demonFormStacks", "multiplierSwarmsAdvance",
+	"decayInflictedPerSecond", "decayConsumed", "heraldOfChayulaDecay",
 }
 local UNVERIFIED_XML_FLAGS = {
 	"Unbound", "conditionInfusionConsumedRecently", "conditionHaveFireInfusion",
 	"conditionCollectedFireInfusionInPast8Sec", "firestormFireInfused",
+	"conditionEnemyAlwaysDecayed",
 }
 local function dropUnearnedDefaults(explicitInput)
 	local set = build.configTab.configSets[build.configTab.activeConfigSetId]
-	for _, name in ipairs(UNEARNED_DEFAULTS) do set.placeholder[name] = 0 end
+	for _, name in ipairs(UNEARNED_DEFAULTS) do
+		set.placeholder[name] = 0
+		if explicitInput == nil and (name == "decayInflictedPerSecond" or name == "heraldOfChayulaDecay") then
+			set.input[name] = 0
+		end
+	end
 	-- PoB2 defaults inDemonForm=true at 0 Demonflame stacks (free +25-35% Cast Speed & Condition:Shapeshifted with 0 degen).
 	-- Clear it unless explicitly requested in spec.config / patch.config.
 	if not (explicitInput and explicitInput["inDemonForm"] == true) then
@@ -4117,6 +4303,11 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	end
 	manaCost = safeNum(out.ManaCost)
 	local manaPerSecondCost = safeNum(costPerSecond(out, "Mana"))
+	if manaCost <= 0 and manaPerSecondCost <= 0 and mainSkill then
+		local cmdMana, cmdManaPs = djinnCommandManaCost(mainSkill)
+		if cmdMana > 0 then manaCost = cmdMana end
+		if cmdManaPs > 0 then manaPerSecondCost = cmdManaPs end
+	end
 
 	local rawPassives, usedAsc, _, _, ws1Used, ws2Used, ws3Used = build.spec:CountAllocNodes()
 	ws1Used = ws1Used or 0
@@ -4151,6 +4342,10 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	-- Block incompatible-weapon FullDPS fallback (e.g. Null Trap + Dagger where main skill cannot fire:
 	-- Speed == 0 and direct combined/total/dot DPS == 0, or mainSkill is weapon-disabled).
 	local mainGe = mainSkill and mainSkill.activeEffect and mainSkill.activeEffect.grantedEffect
+	local mainGrpCur = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
+	if mainGrpCur and mainGrpCur._oneButton == true and mainGe and COMMAND_ONLY_MINION_HOSTS[mainGe.id] then
+		minCombDps = 0
+	end
 	local mainDisabled = (mainSkill and (mainSkill.disableReason ~= nil or (mainSkill.skillFlags and mainSkill.skillFlags.disable == true)))
 	local mainWeaponRestricted = mainGe and type(mainGe.weaponTypes) == "table" and next(mainGe.weaponTypes) ~= nil
 	local mainCannotExecute = mainDisabled or (mainWeaponRestricted and safeNum(out.Speed) <= 0 and combinedDps <= 0 and (totalDps + totalDotDps) <= 0)
@@ -5485,7 +5680,7 @@ local function collectGroupWitnesses(targetIndices)
 			local mirageDur, mirageCd = 0, 0
 			if gIdx == savedMainGrp then
 				gOut = build.calcsTab and build.calcsTab.mainOutput
-			elseif (witherPeriod > 0 or (not isReservation) or isMinion or isMeta or (isHerald and grp.source)) then
+			elseif (witherPeriod > 0 or (not isReservation) or isMinion or isMeta or (isHerald and grp.source) or grp.includeInFullDPS or (ge and ge.id == "HollowFocusPlayer")) then
 				local savedActive, savedCalcs = grp.mainActiveSkill, grp.mainActiveSkillCalcs
 				local hostName = (gd and gd.name) or g1.nameSpec or ""
 				local hostId = (ge and ge.id) or (gd and gd.grantedEffectId) or ""
@@ -6572,7 +6767,7 @@ local function resolveAutoBestMinionSkill()
 		if allowed and (isSuicideMinionSkill(mSk, mGe, mId, mName) or isUnsupplied(mGe)) then
 			allowed = false
 		end
-		if allowed and isOneButton and i > 1 and isCommandOrCooldownMinionSkill(mGe) then
+		if allowed and isOneButton and ((i > 1 and isCommandOrCooldownMinionSkill(mGe)) or (mGe and COMMAND_ONLY_MINION_SKILLS[mGe.id])) then
 			allowed = false
 		end
 		if allowed then
