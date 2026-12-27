@@ -1974,7 +1974,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "Client metadata/characters/character.ot, patch notes of 0.3.0 and four films of patch 1.0.",
+        "source": "PoE2 1.0.1 build 27643583: Stats[16929, 19290, 21648], KeywordPopups[512] (WeaponSets), PoB2 Data/Misc.lua:340 (base_weapon_swap_duration_ms = 0), 0.3.0 patch notes, and 4 films of patch 1.0.",
         "url": "https://www.pathofexile.com/forum/view-thread/3826682",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -2111,8 +2111,8 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "One shared constant is 0. The charges stay in the cycles, so a later value needs one edit.",
-            "test": "tests/test_paid_debuff.py::test_a_change_of_weapon_set_or_skill_costs_no_time",
+            "note": "v3.39: Fixed stale pre-0.3.0 aux_e = 0.25 phantom swap penalty in native_funnel.py (ARCHETYPE_GREENTUSK_SPENDER now uses WEAPON_OR_SKILL_SWAP_SECONDS = 0.0 matching Python, verified in search_tests.rs). parts.melee_and_channelled remains unresolved pending 60-fps melee/channelled & Set-2 curse return timing.",
+            "test": "tests/test_v339_rules.py::test_v339_c7_weapon_swap_rust_funnel_greentusk_aux_e_parity",
             "patch": "poe2_1.0"
           },
           "optimizer": {
@@ -5094,7 +5094,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 L20 Q0 unlinked BlasphemyPlayer 9000 sets 8861. Preview act_int.lua:950",
+        "source": "PoE2 1.0.1 build 27643583: L20 Q0 unlinked BlasphemyPlayer GE[9011] SS[8870] (shifted from 1.0.0 GE[9000]/SS[8861]), SupportBlasphemyPlayer GE[910] SS[1142] (shifted from SS[1141], -41% less Curse Effect at L20, +1.0 m radius), KP[142]. Preview act_int.lua:950.",
         "url": "https://poe2db.tw/us/Blasphemy",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -5120,8 +5120,9 @@
           },
           "engine": {
             "state": "partial",
-            "note": "The manual pack counterfactual excludes linked aura groups. Empty and inactive aura controls still match disabled paid DPS. A separate manual defensive curse can inherit an unrelated aura delivery rate.",
-            "test": "tests/test_manual_curse_pack.py::test_unpaid_protects_other_sources"
+            "note": "v3.39: Replaced global 'blasphemy' in buffs_low checks across scoring.py, sim.py, _sim_kernel.c, and sim_native.py with per-curse stats.blasphemy_curses so manual offensive/defensive curses under Whispers of Doom never inherit Blasphemy delivery; applied SupportBlasphemyPlayer's -41% less Curse Effect (0.59x) to Blasphemy Enfeeble/TC and gated Blasphemy Temporal Chains on blasphemy_aura_exit. Kept unverified_hypothesis pending 2+ melee & base-radius ranged clips.",
+            "test": "tests/test_v339_rules.py::test_v339_c7_blasphemy_per_curse_and_curse_effect_cut",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -7022,7 +7023,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 ActiveSkills 721 and 1351 descriptions, StatSet 965 cannot_poison, RollingMagmaPlayer weapon types.",
+        "source": "PoE2 1.0.1 build 27643583: ActiveSkills[721, 1351, 711, 725, 750, 708, 882, 1313, 1314 (Release Toxins)], SS[965] cannot_poison, SS[390] 2000 ms fuse, GC[213], KP[42, 194].",
         "url": "https://poe2db.tw/us/Gas_Arrow",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -7038,9 +7039,10 @@
         "next": "Only stacking clouds would make the cycle with Explosive Demise worth pricing.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The explosion needs a usable Detonator and, for Pestilent Volley, a poisoned enemy.",
-            "test": "tests/test_paid_triggers.py::test_gas_arrow_explodes_only_with_a_detonator_the_weapon_allows"
+            "state": "tested",
+            "note": "v3.39: Closed verifier.py label-mismatch bypass (now enforces paid_detonation & official_credit.allowed('gas_cloud_detonation') on EVERY build selecting Explosion statSet regardless of label), gated Skeletal Sniper hasUsableDetonator() behind ENGINE_GAS_DETONATION + active weapon set + non-oneButton + non-Spirit-hosted checks, stopped auto-adding unpaid Rolling Magma to Official Snipers, and billed Gas Grenade (2.0s) & Pestilent Volley (0.6s) fuses.",
+            "test": "tests/test_v339_rules.py::test_v339_c7_gas_cloud_detonation_label_bypass_fuse_and_sniper_guards",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -7530,7 +7532,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: BuffDefinitions 2348 and 3486. Boss hits from src/poe2_engine/pinnacle.py against minion life from Preview for twelve saved leaders. Footage of six 1.0 fights.",
+        "source": "PoE2 1.0.1 build 27643583: BuffDefinitions[2348, 3486], KeywordPopups[189] (Reviving states 8s vs PoB2 Data/Misc.lua:352 7.5s/15s — needs 1.0.1 timer check), KP[435] (Companion), boss hits from pinnacle.py.",
         "patch": "poe2_1.0",
         "stat_ids": [],
         "validation": "Four Spectres stood 87% of the time against the Arbiter of Divinity (https://www.youtube.com/watch?v=cEZX8kBqRc4, 0:34 to 3:36) and hardly died to Sevira, Xesht and the quest Arbiter of Ash. A pool per minion with half of all hits landing gives the twelve leaders 0.73 to 1.00 of their damage. The chance that a hit reaches the army is a guess and decides the result, so no price was changed. A filmed Brute has 47,801 life and 9,895 recovery per second (https://www.youtube.com/watch?v=simovQndX4U, 5:44), saved ones 7,515 to 18,266 and none. The same player's Brutes lose nobody in two phases of the Arbiter of Divinity (https://www.youtube.com/watch?v=simovQndX4U, 0:00 to 0:16). Melee Minions that have to walk after the boss may lose 4 to 13% of their hits, an estimate from assumed distances. In another fight with the Arbiter of Ash (https://www.youtube.com/watch?v=THVVc5cyzR0) a fire beam killed about five of 14 minions at once, and 0.92 of the army stood over the fight. Eight searches found no long ladder boss fight of Skeletons with known life. Eleven of fifteen saved armies keep at least 0.98 of their Minions at every ladder boss if each boss attack hits a tenth of them. Four more 1.0 films (two T15 maps with 159 and 69 samples, https://www.youtube.com/watch?v=LpA7IMMdG_U and https://www.youtube.com/watch?v=KNQ2_l0TU3E) show full armies apart from the Warriors an Offering uses up."
@@ -7557,6 +7559,12 @@
             "state": "partial",
             "note": "All swarms of Ravenous Swarm share one reservation, so its free Spirit goes to an army as beside a Djinn. Deaths of that army are not priced.",
             "test": "tests/test_minion_conditions.py::test_ravenous_swarm_spends_the_free_spirit_on_an_army"
+          },
+          "engine": {
+            "state": "partial",
+            "patch": "poe2_1.0",
+            "note": "v3.39: Excluded untargetable minions (Ravenous Swarm, Mist Raven, MinionsAreUndamagable), single stationary non-taunting totems (Dark Effigy, Mortar Cannon, Spell Totem), and lone count<=1 Companions from meatshield avoidance in both boss and map sims, and gated boss kite_avoid_p above standard ranged kiting behind official_credit.allowed('minion_deaths_in_boss_fights', 'boss_target_share'). Minion HP/death revival downtime remains unmodeled.",
+            "test": "tests/test_v339_rules.py::test_v339_c7_minion_boss_kite_avoid_gate_and_untargetable_exclusion"
           }
         },
         "next": "Source the share of attacks an army draws away from the player. A lone Companion in hardcore maps is open.",
@@ -8149,7 +8157,7 @@
         "interaction_mode": "ailment_consume"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: PassiveSkills 42959.",
+        "source": "PoE2 1.0.1 build 27643583: PassiveSkills[2429] Low Tolerance (GraphId 42959, Stats[18755]=60), PassiveSkills[6300] First Sting (GraphId 6088, Stats[18755]=30, Stats[19069]=50), Mods[16105] UniqueMutatedVaalPoisonEffectOnNonPoisoned (30..60%), GameConstants[78] BasePoisonDuration=4s.",
         "url": "https://poe2db.tw/us/Low_Tolerance",
         "patch": "poe2_1.0",
         "stat_ids": [],
@@ -8163,16 +8171,18 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "The bonus ends once the boss is marked as poisoned.",
-            "test": "tests/test_audited_prices.py::test_a_bonus_against_unpoisoned_targets_does_not_help_against_a_poisoned_boss",
+            "note": "v3.39: Updated BasePoisonDuration 2.0s -> 4.0s (GC[78]) in verifier.py/optimizer.py, added First Sting final-pass recheck so 0%-base-poison builds cannot self-bootstrap permanent conditionEnemyPoisoned=True, passed conditionEnemyPoisoned=True during Rust native_funnel Poison screening, and emitted EnemyPoisoned into patch_data conds.",
+            "test": "tests/test_v339_rules.py::test_v339_c7_unpoisoned_target_4s_duration_first_sting_and_rust_cond",
             "patch": "poe2_1.0"
           },
           "pob2": {
-            "state": "partial",
-            "note": "Preview keeps the bonus unless the user types a poison count."
+            "state": "tested",
+            "note": "v3.39: PoB2 PR #3059 is already merged in both cherrypick (775f24321) and vendor (a6f0d01c8) — ModParser.lua and ModCache.lua already tag non-poisoned bonuses with ActorCondition(enemy, Poisoned, neg=true).",
+            "patch": "poe2_1.0",
+            "test": "tests/test_audited_prices.py::test_a_bonus_against_unpoisoned_targets_does_not_help_against_a_poisoned_boss"
           }
         },
-        "next": "Offer the condition to PoB2 as a fix.",
+        "next": "Test whether two Poisons applied on the exact same tick both receive Low Tolerance (+60%).",
         "parked": {
           "effect": "None on the builds that count today, because none of them names it.",
           "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
@@ -8416,7 +8426,7 @@
         "interaction_mode": "debuff_feed"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: Ember Fusillade stats.",
+        "source": "PoE2 1.0.1 build 27643583: EmberFusilladePlayer AS[863]/GE[9036]/SS[8900..8902]/GEQS[141] (+0.1%/Q on sets 1-2 only), plus sibling hover-cap skills UniqueDuskVigilTriggeredBlazingClusterPlayer GE[9038]/SS[8905], ScatteringCalamityPlayer SS[8903] (10%/ember), ShardOfWinterPlayer SS[861], ArohonguiBloodMoonPlayer SS[863].",
         "url": "https://poe2db.tw/us/Ember_Fusillade",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -8442,6 +8452,12 @@
             "state": "partial",
             "note": "Preview lets every Ember launch at once and does not map the bonus. The bridge adds the pause and the bonus.",
             "test": "tests/test_audited_prices.py::test_embers_wait_until_the_player_stops_casting"
+          },
+          "engine": {
+            "state": "partial",
+            "patch": "poe2_1.0",
+            "note": "v3.39: Broadened holdEmbers() in engine_bridge.lua and fuse_s in skill_geometry.py to cover non-selfCast (Spell Totem / Triggered) Ember Fusillade plus Dusk Vigil, His Scattering Calamity, ShardOfWinter, and ArohonguiBloodMoon, restricted +0.1%/Q to statSets {1,2} (excluding Beam statSet=3), and factored RepeatCount into per-cast embers. Rust poe2_calcs holdEmbers parity remains a follow-up.",
+            "test": "tests/test_v339_rules.py::test_v339_c7_ember_fusillade_totem_beam_and_sibling_geometry"
           }
         },
         "next": "Watch what an eleventh Ember does. The engine never casts beyond the limit.",
@@ -8610,7 +8626,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: skill text of ViperStrikePlayer and KeywordPopups 1099.",
+        "source": "PoE2 1.0.1 build 27643583: ViperStrikePlayer GE[236]/AS[61]/SS[290,291], TriggeredViperStrikeNovaPlayer GE[237]/AS[62]/SS[292], KeywordPopups[1103] (Ambushing, shifted +4 from 1.0.0 KP[1099]; Stealth KP[1102]).",
         "patch": "poe2_1.0",
         "stat_ids": [],
         "validation": "Preview pays the burst on every stab. Without it the saved leaders keep 0.94 and 0.98 of their damage. One burst is worth 0.18 to 0.30 of the Hit of the stab and 0.24 to 0.41 of its Poison. An offline count on 150 packs of the engine gives about one dash for each pack, with an assumed distance. With it one saved Pathfinder would gain 2 to 10 points and five other builds 1 or less. None of the priced builds has a source of Stealth, though nearly all players of the skill use Shroud. The burst earns nothing."
@@ -8624,7 +8640,7 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "The burst deals no damage.",
+            "note": "v3.39: Confirmed 0 live Official leaks (engine_bridge.lua sets DealNoDamage on TriggeredViperStrikeNovaPlayer across evaluate_spec and ENGINE_EVAL_XML, matching Rust poe2_calcs) and refreshed 1.0.1 shifted KeywordPopups[1103] (Ambushing). Awaiting uncut 1.0.1 map footage without Herald of Plague.",
             "test": "tests/test_audited_prices.py::test_viper_strike_beside_a_boss_triggers_no_virulent_burst",
             "patch": "poe2_1.0"
           },
@@ -8671,7 +8687,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: stat set 106 of Essence Drain and KeywordPopups 253. Preview for four saved builds.",
+        "source": "PoE2 1.0.1 build 27643583: SoulExtractionPlayer GE[109]/AS[849]/SS[128], EssenceDrainDotPlayer SS[106], SupportDerangePlayer GE[1188]/SS[1413], KeywordPopups[253] (ESRecharge) & [1073] (Decay).",
         "patch": "poe2_1.0",
         "stat_ids": [],
         "validation": "Keyword 253 of the client and the 0.3.0 notes (https://www.pathofexile.com/forum/view-thread/3826682) say that paying a cost interrupts recharge. With the best pauses 71% to 86% of a minute is left for four saved builds. The price takes that share and boss fights pay from the live shield, which also protects less. The errors with Essence Drain nearly cancel, within 0.04. Maps charge the same since rules v3.16. Every pack ends with the recharge delay, which costs six saved builds 7 to 33 points."
@@ -8689,8 +8705,9 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Boss fights drain the shield, restart its delay and rest until it has recharged. Maps drain it for each pack and rare and restart the delay.",
-            "test": "tests/test_audited_prices.py::test_an_energy_shield_cost_is_paid_from_the_pool_and_its_recharge"
+            "note": "v3.39: Excluded continuous channelling skills from is_passive_dmg/is_passive_tick/is_refresh_cadence in sim.py and scoring.py (closing +11.9% free boss uptime on Soul Extraction), stopped putting Essence Drain statSet=1 Hit into FullDPS in synergy.py, aligned effective_es_drain_per_sec() for channelled ES costs, and added bit-exact Python/C/Rust map Rare zero-ES throttling under Derange.",
+            "test": "tests/test_v339_rules.py::test_v339_c7_soul_extraction_not_passive_tick_and_map_es_throttle",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Charge time for partners of a channelled skill and price stat set 2 of Essence Drain in the same change.",
@@ -9041,7 +9058,7 @@
         "interaction_mode": "debuff_feed"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: DarkEffigyPlayer, DarkEffigyProjectilePlayer and EssenceDrainPlayer stat sets. Eldritch Empowerment: sacrifice \"when you Cast a Spell\".",
+        "source": "PoE2 1.0.1 build 27643583: DarkEffigyPlayer GE[393]/AS[827]/SS[494], DarkEffigyProjectilePlayer GE[394]/AS[828]/SS[495], EssenceDrainPlayer GE[91]/AS[234]/SS[105,106], Eldritch Empowerment PS[6896] (GraphId 58932).",
         "url": "https://poe2db.tw/us/Dark_Effigy",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -9061,8 +9078,9 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "One schedule pays the placement, the curse, the debuff and the remaining casts of the partner.",
-            "test": "tests/test_paid_debuff.py::test_a_totem_that_feeds_on_a_debuff_pays_its_partner_and_every_placement"
+            "note": "v3.39: Excluded gw.index == 1 (Dark Effigy itself) from Chaos DoT Poison opener scans in verifier.py so Dark Effigy + Snakebite/Poison cannot self-bootstrap conditionEnemyPoisoned; divided out totem.debuff_multiplier in paid_debuff_cycle when Dark Effigy is main and scaled totem placement cast/mana by active_totem_limit; restricted EldritchEmpowermentSacrifice in lua/engine_bridge.lua with neg UsedByTotem so Co-DPS Dark Effigy never receives player +30% MORE Spell Damage.",
+            "test": "tests/test_v339_rules.py::test_v339_c7_dark_effigy_no_self_bootstrap_no_clear_mult_and_no_ee_leak",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -10942,7 +10960,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: support text and stats of SupportBurgeonPlayer and SupportBurgeonPlayerTwo. PoB counts whole seconds.",
+        "source": "PoE2 1.0.1 build 27643583: SupportBurgeonPlayer GemEffects[821]/GE[1193]/SS[1418] (10%/s, 40% cap) and SupportBurgeonPlayerTwo GemEffects[822]/GE[1194]/SS[1419] (20%/s, 40% cap); KP[170]. PoB counts whole seconds.",
         "url": "https://poe2db.tw/us/Burgeon_II",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -10961,8 +10979,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "The verifier derives the seconds from stages and stage rate.",
-            "test": "tests/test_audited_prices.py::test_burgeon_counts_the_full_seconds_of_a_release"
+            "note": "v3.39: Gated multiplierChannelling in verifier.py and optimizer.py behind official_credit.allowed('burgeon_channel_seconds', 'whole_seconds') (0 unverified Official credit), cleared stale multiplierChannelling=3 on sustained channels (Incinerate/Soul Extraction/Fury of the Mountain), and added multiplierChannelling to audit.POTENTIAL_PADDING_KEYS. Kept unverified_hypothesis pending 0.8s vs 1.8s Flameblast clip.",
+            "test": "tests/test_v339_rules.py::test_v339_c7_burgeon_official_gate_sustained_pop_and_audit"
           },
           "pob2": {
             "state": "tested",
@@ -14101,7 +14119,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "Official 1.0.0 and 1.0.0b notes, client Steam 27491293.",
+        "source": "PoE2 1.0.1 build 27643583: Stats[29985] active_skill_aftershock_damage_+%_final = -40 on 5 stat sets (VolcanicFissurePlayer SS[245], BearFuryOfTheMountainPlayer SS[638], MoltenCrashFissurePlayer SS[36], ForgeHammerFissurePlayer SS[656], StarbornOnslaughtPlayer SS[9486]); KP[144, 631].",
         "url": "https://pathofexile2.com/community/post/683",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -14120,12 +14138,13 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Corrected in the bridge for every build.",
+            "note": "v3.39: Added AftershockChance + AftershockDamage MORE (AftershockEffect = 1 + chance/100 * more) to Rust poe2_calcs and lua/dump_patch_data.lua (closing Rust screening parity gap), catalogued ForgeHammerFissurePlayer SS[656] and StarbornOnslaughtPlayer SS[9486], and confirmed 0 favorable Official leaks.",
             "test": "tests/test_fissure_aftershocks.py::test_an_aftershock_of_a_molten_fissure_deals_70_percent_less"
           },
           "pob2": {
-            "state": "missing",
-            "note": "Preview and Official pay a full hit."
+            "state": "partial",
+            "note": "v3.39: Fixed upstream in pob2-redux-cherrypick (775f24321: Data/SkillStatMap.lua:1185-1186, CalcOffence.lua:4794); still relies on lua/engine_bridge.lua on vendor a6f0d01c8. Minor upstream bug: StarbornOnslaughtPlayer statSets[2] (Star Fall) copies -40 despite client SS[9487] lacking Stats[29985].",
+            "patch": "poe2_1.0"
           },
           "website": {
             "state": "partial",
@@ -15898,7 +15917,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client build 27491293: GrantedEffectStatSets 51, GrantedEffectStatSetsPerLevel 1947 to 1986, Mods MonsterMagic12, MonsterMagic13, MonsterRare13, MonsterRare15, MonsterUnique11 and MonsterUnique13, KeywordPopups 97.",
+        "source": "PoE2 1.0.1 build 27643583: AS[64], GE[45], SS[51], SSPL[1947..1986], Stats[3096, 18316, 23554] (shifted +1 from 1.0.0 work-tc 3095/18315/23553), Mods MonsterMagic12/13, MonsterRare13/15, MonsterUnique11/13, Mods[5341, 8282, 8283] (shifted from 5336/8273/8275), KP[97].",
         "url": "https://poe2db.tw/us/Temporal_Chains",
         "patch": "poe2_1.0",
         "stat_ids": [],
@@ -15914,8 +15933,9 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Fewer boss actions and less damage from packs are behind the gate. More effective Life and a better chance to dodge had no evidence and are gone.",
-            "test": "tests/test_combat_mechanics.py::test_temporal_chains_earns_nothing_without_a_rule"
+            "note": "v3.39: Removed ungated Blasphemy QoL score bonus for unverified Temporal Chains in scoring.py, sim.py, and trainer.py (0 combat AND 0 QoL credit while unverified), applied -41% Blasphemy Curse-Effect cut (0.59x) and blasphemy_aura_exit gating in experimental mode across Python/C/Rust, and refreshed 6 shifted 1.0.1 work-tc RIDs.",
+            "test": "tests/test_v339_rules.py::test_v339_c7_temporal_chains_no_blasphemy_qol_and_41pct_cut",
+            "patch": "poe2_1.0"
           },
           "optimizer": {
             "state": "partial",

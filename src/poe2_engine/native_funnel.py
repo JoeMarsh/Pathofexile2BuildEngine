@@ -310,13 +310,14 @@ def build_verified_skill_meta(
         if proj_count <= 1.0:
             proj_count = 8.0
     elif "greentusk" in item_raws_low:
+        from .rotation_optimizer import WEAPON_OR_SKILL_SWAP_SECONDS
         archetype = na.ARCHETYPE_GREENTUSK_SPENDER
         prereq_flags |= na.PREREQ_GREENTUSK_PARRY_SOURCE
         aux_a = 1.0
         aux_b = 1.0
         aux_c = 2.0
         aux_d = 95.0
-        aux_e = 0.25
+        aux_e = float(WEAPON_OR_SKILL_SWAP_SECONDS)
         aux_f = 15.0
         aux_g = 1.0
     elif "attack" in tags_low:
@@ -1276,7 +1277,16 @@ def optimize_supports_zero_lua(
     if not pool:
         return []
 
-    base_comp = pdm.compile_build_spec(patch_data, base_spec, label="sup_base")
+    # For Poison builds, ensure Rust screening sees `conditionEnemyPoisoned=True` so Low Tolerance / First Sting
+    # are not overvalued as always-on during early support/tree screening before Lua verification.
+    _sup_spec = base_spec
+    _gem_tags_low = {str(t).lower() for t in (getattr(gem, "tags", None) or ())}
+    if "poison" in str(offense_profile or "").lower() or "poison" in _gem_tags_low:
+        _scfg = dict(base_spec.get("config") or {})
+        if not _scfg.get("conditionEnemyPoisoned"):
+            _scfg["conditionEnemyPoisoned"] = True
+            _sup_spec = {**base_spec, "config": _scfg}
+    base_comp = pdm.compile_build_spec(patch_data, _sup_spec, label="sup_base")
     bare_comp = copy.copy(base_comp)
     bare_comp.supports = []
 
@@ -1526,7 +1536,26 @@ def build_coupled_search_space(
     eff_tier = tier if tier is not None else BUDGET_TIERS["endgame"]
     rules = na.build_verified_rules_config(experimental_rules=experimental_rules)
     vmeta = build_verified_skill_meta(base_spec, game_data, gem, baseline_stats=baseline_stats, gear=gear)
-    base_compiled = pdm.compile_build_spec(patch_data, base_spec, label="base")
+    _cs_spec = base_spec
+    _cs_off = str(getattr(gear, "offense_profile", "") or "").lower()
+    _cs_tags = {str(t).lower() for t in (getattr(gem, "tags", None) or ())}
+    _cs_poison = (
+        "poison" in _cs_off
+        or "poison" in _cs_tags
+        or (
+            baseline_stats is not None
+            and (
+                float(getattr(baseline_stats, "poison_dps", 0.0) or 0.0) > 100.0
+                or float(getattr(baseline_stats, "poison_chance", 0.0) or 0.0) >= 50.0
+            )
+        )
+    )
+    if _cs_poison:
+        _cscfg = dict(base_spec.get("config") or {})
+        if not _cscfg.get("conditionEnemyPoisoned"):
+            _cscfg["conditionEnemyPoisoned"] = True
+            _cs_spec = {**base_spec, "config": _cscfg}
+    base_compiled = pdm.compile_build_spec(patch_data, _cs_spec, label="base")
 
     # Identify base nodes split into main vs ascendancy
     asc_graph = game_data.ascendancy_graphs.get(asc.name, set())

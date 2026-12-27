@@ -942,7 +942,7 @@ mod win_dll_parity {
         let abi: FnAbi = load_proc(lib, "sim_kernel_abi_version");
         let abi_ver = abi();
         assert!(
-            (1..=5).contains(&abi_ver),
+            (1..=6).contains(&abi_ver),
             "unexpected _sim_kernel.dll ABI version: {abi_ver}"
         );
         let sizes_fn: FnSizes = load_proc(lib, "sim_kernel_struct_sizes");

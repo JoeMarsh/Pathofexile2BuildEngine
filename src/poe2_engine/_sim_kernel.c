@@ -3594,6 +3594,23 @@ static int32_t map_run_packs_and_rares_impl(
                     t_rare = est_rare / throttle;
                 }
             }
+            if (p->rare_pays_es && p->max_es > 0.0 && p->rare_es_drain > 0.1) {
+                double es_need = p->rare_es_drain * est_rare;
+                double es_avail = st.es + (p->es_regen + p->es_leech) * p->sc_rec * est_rare;
+                if (es_need > es_avail + 1e-6) {
+                    double es_short = es_need - es_avail;
+                    double es_rech_rate = p->es_recharge_map_ps * p->sc_rec;
+                    double t_es;
+                    if (es_rech_rate > 1.0) {
+                        t_es = est_rare + p->es_delay_cfg + es_short / es_rech_rate;
+                    } else {
+                        double ethr = es_avail / es_need;
+                        if (ethr < 0.28) ethr = 0.28;
+                        t_es = est_rare / ethr;
+                    }
+                    if (t_es > t_rare) t_rare = t_es;
+                }
+            }
             if (t_rare > p->boss_timeout_seconds) {
                 st.dead = 1;
                 if (!st.had_death) st.first_failure_code = 4;
@@ -3968,7 +3985,8 @@ typedef struct {
     double min_ele_res;
     double base_eff_dps;
     double base_pack_curse_factor;
-    double base_map_curse_up;
+    double base_tc_curse_up;
+    double base_enf_curse_up;
     double base_pack_min_clear_s;
     double cooldown_interval;
     double cooldown_floor_mult;
@@ -4225,19 +4243,18 @@ SIM_EXPORT int32_t run_map_suite_c(
         if (eff_dps < 1.0) eff_dps = 1.0;
 
         double pack_curse_factor = opt->base_pack_curse_factor;
-        double map_curse_up = opt->base_map_curse_up;
-        if (has_device) {
-            map_curse_up *= 1.0 - dev->dev_curse_loss;
-        }
+        double curse_loss_scale = has_device ? (1.0 - dev->dev_curse_loss) : 1.0;
+        double tc_curse_up = opt->base_tc_curse_up * curse_loss_scale;
+        double enf_curse_up = opt->base_enf_curse_up * curse_loss_scale;
         double pack_inc_dmg_mult = 1.0;
         double rare_inc_dmg_mult = 1.0;
-        if (opt->tc_active && map_curse_up > 0.0) {
-            pack_inc_dmg_mult *= (1.0 - 0.22 * map_curse_up);
-            rare_inc_dmg_mult *= (1.0 - 0.16 * map_curse_up);
+        if (opt->tc_active && tc_curse_up > 0.0) {
+            pack_inc_dmg_mult *= (1.0 - 0.22 * tc_curse_up);
+            rare_inc_dmg_mult *= (1.0 - 0.16 * tc_curse_up);
         }
-        if (opt->has_enfeeble_buff && map_curse_up > 0.0) {
-            pack_inc_dmg_mult *= (1.0 - 0.21 * map_curse_up);
-            rare_inc_dmg_mult *= (1.0 - 0.18 * map_curse_up);
+        if (opt->has_enfeeble_buff && enf_curse_up > 0.0) {
+            pack_inc_dmg_mult *= (1.0 - 0.21 * enf_curse_up);
+            rare_inc_dmg_mult *= (1.0 - 0.18 * enf_curse_up);
         }
 
         double pack_min_clear_s = opt->base_pack_min_clear_s;
@@ -4539,7 +4556,7 @@ SIM_EXPORT int32_t run_map_suite_c(
 }
 
 SIM_EXPORT int32_t sim_kernel_abi_version(void) {
-    return 5;
+    return 6;
 }
 
 SIM_EXPORT void sim_kernel_struct_sizes(int32_t out[7]) {

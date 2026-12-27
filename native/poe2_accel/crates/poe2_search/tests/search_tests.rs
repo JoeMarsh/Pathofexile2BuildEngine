@@ -1397,6 +1397,12 @@ fn test_verified_rules_zero_unverified_credit_and_exact_prereqs() {
     // attack=0.5s, setup=0.5s, swap=1.4s -> period=2.4s, uptime=0.5/2.4 -> net = 8 * 0.5/2.4 = 1.6667x
     assert!((gt_adj.dps - 100_000.0 * (8.0 * 0.5 / 2.4)).abs() < 1e-3);
     assert!((gt_adj.mana_cost - 35.0).abs() < 1e-6);
+    // And with PoE2 0.3.0+ zero weapon-swap latency (aux_e = 0.0, matching Python native_funnel.py):
+    // attack=0.5s, setup=0.5s, swap=0.9s -> period=1.9s, net = 8 * 0.5/1.9
+    let mut gt_zero_swap = gt_base.clone();
+    gt_zero_swap.verified_meta.aux_e = 0.0;
+    let gt_zero_adj = apply_verified_rules(&gt_zero_swap, &gt_on);
+    assert!((gt_zero_adj.dps - 100_000.0 * (8.0 * 0.5 / 1.9)).abs() < 1e-3);
 
     // 5. Herald of Chayula Decay — strictly Ethereal Knives (0.25 volley share), ZERO for Whirling Blades!
     let ek_base = EvalStats {

@@ -92,7 +92,7 @@ def test_a_depleted_pool_is_not_reported_as_a_fully_funded_refresh():
 
 def test_a_totem_that_feeds_on_a_debuff_pays_its_partner_and_every_placement():
     totem = GroupWitness(1, "Main", "Dark Effigy", speed=3, own_dps=60, mana_cost=5, included_in_full_dps=True,
-                         debuff_multiplier=2, totem_duration=8, totem_placement_time=.5)
+                         debuff_multiplier=1, totem_duration=8, totem_placement_time=.5)
     fuel = GroupWitness(2, "Co-DPS", "Essence Drain", speed=2, own_dps=80, mana_cost=10, included_in_full_dps=True,
                         debuff_dps=100, debuff_duration=4)
     rich = replace(stats(), effective_dps=140, mana_unreserved=10_000)
@@ -100,6 +100,9 @@ def test_a_totem_that_feeds_on_a_debuff_pays_its_partner_and_every_placement():
     full, poor = pay(rich, totem, fuel), pay(replace(rich, mana_unreserved=50, mana_regen=2), totem, fuel)
     # 0.5 s of placement in 8 s, and everything else goes into the partner: 60 + 100 + 80 at most.
     assert 215 < full.realized_paid_dps < 240 and full.setup_uses == 5
+    # Uncast Clear (Contagion) / Poison inflating PoB's debuff_multiplier to 2x MUST be divided out!
+    inflated = pay(rich, replace(totem, own_dps=120, debuff_multiplier=2), fuel)
+    assert inflated.realized_paid_dps == pytest.approx(full.realized_paid_dps)
     assert poor.realized_paid_dps < full.realized_paid_dps - 60, "130 mana buy few casts of 10"
     longer = pay(rich, totem, replace(fuel, debuff_dps=0))
     assert longer is None and pay(rich, totem) is None and pay(rich, totem, fuel, one_button=True) is None

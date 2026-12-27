@@ -618,6 +618,13 @@ def witness_earned_config(
     )
     spirit_names = {g.name.strip().lower() for g in (spirit_gems or ())}
     util_gem_names: set[str] = set()
+    # Passive Blasphemy aura curses apply in 1-button builds too (matches optimizer.py:3033-3043).
+    for grp in (utility_groups or ()):
+        if grp.get("enabled", True) is False:
+            continue
+        lead_name = str((grp.get("gems") or [{}])[0].get("name") or "").strip().lower()
+        if lead_name == "blasphemy":
+            util_gem_names.update(n.lower() for n in stats.blasphemy_curses)
     if not one_button:
         from .official_credit import allowed as _oc_allowed
         allow_magus: bool | None = None
@@ -626,7 +633,6 @@ def witness_earned_config(
                 continue
             lead_name = str((grp.get("gems") or [{}])[0].get("name") or "").strip().lower()
             if lead_name == "blasphemy":
-                util_gem_names.update(n.lower() for n in stats.blasphemy_curses)
                 continue
             if lead_name == "demon magus":
                 if allow_magus is None:
@@ -735,24 +741,26 @@ def witness_earned_config(
             cfg["conditionBleedAggravated"] = True
 
     # Dark Effigy totems cannot fire their first projectile unless the target ALREADY has a Chaos DoT debuff,
-    # so Dark Effigy's own on-hit Poison (e.g. Snakebite) cannot self-bootstrap conditionEnemyPoisoned!
+    # so Dark Effigy's own gw.index == 1 witness (e.g. Snakebite/Poison) MUST NEVER self-bootstrap conditionEnemyPoisoned!
+    # PoE2 1.0.1 BasePoisonDuration = 4.0s (GameConstants[78]).
+    non_main_witnesses = [gw for gw in active_witnesses if gw.index != 1]
     has_chaos_dot_opener = bool(
         equipped_names & {"essence drain", "contagion", "vine arrow", "toxic growth", "poison trap", "gas arrow", "gas grenade"}
     ) or any(
-        _probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 2.0) >= 0.70
-        for gw in active_witnesses
+        _probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 4.0) >= 0.70
+        for gw in non_main_witnesses
     )
     if mlow == "dark effigy":
         if has_chaos_dot_opener:
             poison_up_eff = max(
-                [_probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 2.0) for gw in active_witnesses] or [0.0]
+                [_probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 4.0) for gw in non_main_witnesses] or [0.0]
             )
             if poison_up_eff >= 0.70:
                 cfg["conditionEnemyPoisoned"] = True
     else:
-        poison_up = _probabilistic_uptime(stats.poison_chance, max(0.25, stats.speed), 2.0)
+        poison_up = _probabilistic_uptime(stats.poison_chance, max(0.25, stats.speed), 4.0)
         for gw in active_witnesses:
-            poison_up = max(poison_up, _probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 2.0))
+            poison_up = max(poison_up, _probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 4.0))
         if poison_up >= 0.70 or stats.poison_dps > 100.0:
             cfg["conditionEnemyPoisoned"] = True
 
@@ -787,9 +795,15 @@ def witness_earned_config(
     release = release_period(main_gem, main_group, stats.speed)
     release_cycle = (release + 0.60) if (release > 0 and mlow == "flameblast") else release
     hit_speed = 1 / release_cycle if release_cycle else max(0.25, stats.speed)
+    from .official_credit import allowed as _credit_allowed
     channelled = burgeon_seconds(sup_names, release)
-    if channelled is not None:
+    if channelled is not None and _credit_allowed(
+        "burgeon_channel_seconds", "whole_seconds",
+        actor=main_gem.name, action="Burgeon", source="verifier",
+    ):
         cfg["multiplierChannelling"] = channelled
+    else:
+        cfg.pop("multiplierChannelling", None)
     if above_ninety_mana(stats, tags, supports, active_witnesses, utility_groups):
         cfg["conditionAbove90Mana"] = True
 
@@ -804,7 +818,6 @@ def witness_earned_config(
     )
     can_electrocute = best_elec_rate >= MIN_PINNACLE_ELECTROCUTE_RATE_PCT_PER_SEC
     can_pin = best_pin_rate >= MIN_PINNACLE_PIN_RATE_PCT_PER_SEC
-    from .official_credit import allowed as _credit_allowed
     can_proc_cf = (
         "combat frenzy" in equipped_names
         and (freeze_dc.can_freeze_pinnacle or can_electrocute or can_pin)
@@ -1190,7 +1203,7 @@ def verify_build_spec(
                         main_gem,
                         offense_profile=spec.get("offenseProfile", ""),
                         **resolve_stat_set_conditions_from_groups(
-                            cfg_dict, groups, spirit_gems, one_button=one_button, game_data=game_data
+                            cfg_dict, groups, spirit_gems, one_button=one_button, game_data=game_data, main_gem=main_gem
                         ),
                     )
                     if ss:
@@ -1203,21 +1216,38 @@ def verify_build_spec(
         _sync_conditional_stat_set(main_grp, witnessed_cfg, util_groups)
     select_bell_shockwaves(util_groups)
 
-    # A paid detonation needs a separate usable skill. A trail or the cloud
-    # itself is insufficient to enable the ascendancy's Detonator modifier.
+    # A paid detonation needs a separate usable skill and `gas_cloud_detonation` credit.
+    # Enforce on EVERY build selecting the Explosion statSet (`parts[1]`), regardless of group label
+    # (closing the label-mismatch bypass when `active` was previously empty) or `one_button`.
     from .gas_rotation import gas_parts, has_ignited_trail, needs_poisoned_target, paid_ground_stats
+    from .official_credit import allowed as _det_allowed
     detonation = None
     parts = gas_parts(game_data, main_gem)
+    _gas_fuse_s = {"gas grenade": 2.0, "pestilent volley": 0.6}.get(main_gem.name.strip().lower(), 0.0)
     if (parts and needs_poisoned_target(main_gem) and main_grp["gems"][0].get("statSet") in parts
             and not witnessed_cfg.get("conditionEnemyPoisoned")):
         return VerificationReport(valid=False, hard_violations=["unpoisoned_gas_cloud"], witnessed_config=witnessed_cfg)
-    if parts and not one_button:
-        from .optimizer import is_usable_detonator
+    if parts and main_grp["gems"][0].get("statSet") == parts[1]:
+        from .optimizer import _spirit_hosted, is_usable_detonator
         from .rotation_optimizer import paid_detonation
-        active = {g["gems"][0].get("name") for g in util_groups if g.get("gems")
-                  and g.get("enabled", True) and g["gems"][0].get("enabled", True)
-                  and g.get("label", "").lower().startswith(("combo (", "detonator ("))}
-        if main_grp["gems"][0].get("statSet") == parts[1] and active:
+        if one_button or not _det_allowed("gas_cloud_detonation", "", actor=main_gem.name, source="verifier"):
+            return VerificationReport(valid=False, hard_violations=["unwitnessed_cloud_detonation"],
+                                      repair_hints=["replace_slow_detonator"], witnessed_config=witnessed_cfg)
+        active: set[str] = set()
+        for g in util_groups:
+            if not g.get("enabled", True):
+                continue
+            lbl_low = str(g.get("label") or "").strip().lower()
+            if lbl_low.startswith(("clear", "set-2 clear")) or _spirit_hosted(g, game_data):
+                continue
+            for gm in (g.get("gems") or ()):
+                if gm.get("enabled", True) is False:
+                    continue
+                gname = str(gm.get("name") or "").strip()
+                gobj = game_data.gems_by_name.get(gname)
+                if gname and is_usable_detonator(gobj):
+                    active.add(gname)
+        if active:
             probe = copy.deepcopy(work_spec)
             probe["skills"][main_idx]["gems"][0]["statSet"] = parts[0]
             cloud = _eval_work(probe, include_exports=False)
@@ -1227,14 +1257,14 @@ def verify_build_spec(
                 partner = game_data.gems_by_name.get(w.gem_name)
                 if (w.gem_name != main_gem.name and w.gem_name in active and w.average_damage > 0
                         and w.weapon_set == ev0.active_weapon_set and is_usable_detonator(partner)
-                        and paid_detonation(ev0.stats, w, partner, duration=duration)):
+                        and paid_detonation(ev0.stats, w, partner, duration=duration, fuse_delay=_gas_fuse_s)):
                     detonation = (w, partner)
                     break
-            if not detonation:
-                # The trainer can now compare the independently re-scored solo setup.
-                return VerificationReport(valid=False, hard_violations=["unwitnessed_cloud_detonation"],
-                                          repair_hints=["replace_slow_detonator"], witnessed_config=witnessed_cfg)
-            witnessed_cfg["ascDetonatedByDetonator"] = True
+        if not detonation:
+            # The trainer can now compare the independently re-scored solo setup.
+            return VerificationReport(valid=False, hard_violations=["unwitnessed_cloud_detonation"],
+                                      repair_hints=["replace_slow_detonator"], witnessed_config=witnessed_cfg)
+        witnessed_cfg["ascDetonatedByDetonator"] = True
 
     work_spec["includeExports"] = bool(inspect_roundtrip_xml)
     ev = _eval_work(work_spec, include_exports=False)
@@ -1288,8 +1318,27 @@ def verify_build_spec(
             _sync_conditional_stat_set(main_grp, witnessed_cfg, util_groups)
             loaded_matches_work_spec = False
 
+    # First Sting (PS[6300], +50% Poison Chance vs non-poisoned) fires on neutral pass ev0 (`conditionEnemyPoisoned=False`)
+    # and turns OFF once `conditionEnemyPoisoned=True`. Re-check actual sustained Poison on `ev` so 0%-base-poison builds
+    # cannot self-bootstrap permanent `conditionEnemyPoisoned=True`!
+    if witnessed_cfg.get("conditionEnemyPoisoned") and main_gem.name.strip().lower() != "dark effigy":
+        ev_wits = boss_witnesses(
+            [gw for gw in (ev.group_witnesses or ()) if not str(gw.label or "").strip().lower().startswith(("clear", "set-2 clear"))],
+            one_button,
+        )
+        sustained_p = _probabilistic_uptime(ev.stats.poison_chance, max(0.25, ev.stats.speed), 4.0)
+        for gw in ev_wits:
+            sustained_p = max(sustained_p, _probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 4.0))
+        if sustained_p < 0.70 and ev.stats.poison_dps <= 100.0:
+            witnessed_cfg.pop("conditionEnemyPoisoned", None)
+            _sync_conditional_stat_set(main_grp, witnessed_cfg, util_groups)
+            ev = _eval_work(work_spec, include_exports=False)
+            if not ev.ok:
+                return VerificationReport(valid=False, hard_violations=["pob_poison_recheck_failed"])
+            loaded_matches_work_spec = True
+
     # Recompute duty cycle against final witnessed Frozen/Unfrozen DPS
-    cycle = paid_detonation(ev.stats, *detonation) if detonation else None
+    cycle = paid_detonation(ev.stats, *detonation, fuse_delay=_gas_fuse_s) if detonation else None
     cycle_note = f"One release per cloud, {cycle.speed:.3f} explosions/s" if cycle else ""
     if (parts and not detonation and main_grp["gems"][0].get("statSet") == parts[0]
             and any(w.is_reservation and has_ignited_trail(game_data, game_data.gems_by_name.get(w.gem_name))

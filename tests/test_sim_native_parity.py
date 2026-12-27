@@ -163,16 +163,20 @@ def _run_boss_native_mirror(
     has_time_of_need = "time of need" in buffs_low
     has_alchemist_boon = "alchemist's boon" in buffs_low and allowed("alchemists_boon_passive_charge_income", "income")
     meta_dps_mult = honest_meta_dps_multiplier(main_gem, stats)
-    boss_curse_up = (
-        0.0
-        if getattr(stats, "cannot_apply_curses", False)
-        else (1.0 if "blasphemy" in buffs_low else (0.88 if "hand of chayula" in buffs_low else 0.72))
+    tc_boss_up, tc_via_blasp = sim._curse_effective_uptime(
+        stats, buffs_low, "temporal chains", aura_up=1.0, hoc_up=0.88, hand_up=0.72,
     )
-    has_temp_chains_boss = boss_curse_up > 0.0 and "temporal chains" in buffs_low and allowed(
-        "temporal_chains_slow", "share_by_hand_boss")
-    has_enfeeble_boss = boss_curse_up > 0.0 and "enfeeble" in buffs_low
-    boss_interval_mult = ((1.0 + 0.15 * boss_curse_up) if has_temp_chains_boss else 1.0) / mspd_m
-    enfeeble_boss_dmg_mult = ((1.0 - 0.11 * boss_curse_up) if has_enfeeble_boss else 1.0) * dmg_m
+    has_temp_chains_boss = (
+        tc_boss_up > 0.0
+        and allowed("temporal_chains_slow", "share_by_hand_boss")
+        and (not tc_via_blasp or allowed("blasphemy_aura_exit", "uptime"))
+    )
+    enf_boss_up, _ = sim._curse_effective_uptime(
+        stats, buffs_low, "enfeeble", aura_up=1.0, hoc_up=0.88, hand_up=0.72,
+    )
+    has_enfeeble_boss = enf_boss_up > 0.0
+    boss_interval_mult = ((1.0 + 0.15 * tc_boss_up) if has_temp_chains_boss else 1.0) / mspd_m
+    enfeeble_boss_dmg_mult = ((1.0 - 0.11 * enf_boss_up) if has_enfeeble_boss else 1.0) * dmg_m
 
     es_delay_cfg = max(0.5, min(10.0, stats.es_recharge_delay if stats.es_recharge_delay > 0 else base_es_delay))
     es_recharge_ps = (max(0.0, stats.es_recharge_rate) * rec_m) if getattr(stats, "es_recharge_applies_to_es", True) else 0.0
@@ -218,12 +222,21 @@ def _run_boss_native_mirror(
     is_passive_dmg = (
         ("minion" in mg_tags)
         or ("totem" in mg_tags)
-        or (working.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and stats.burn is None)
+        or (working.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and "channelling" not in mg_tags and stats.burn is None)
     )
     ms_bonus = max(0.0, stats.move_speed_mod - 1.0) * 0.35
+    boss_meatshield_ok = (
+        sim._is_eligible_meatshield(main_gem, stats, buffs_low, mg_tags)
+        and allowed(
+            "minion_deaths_in_boss_fights",
+            "boss_target_share",
+            actor=main_gem.name if main_gem is not None else "Minion",
+            source="sim",
+        )
+    )
     if "minion" in mg_tags or "totem" in mg_tags:
         is_melee_boss = False
-        kite_avoid_p = min(0.68, 0.50 + ms_bonus)
+        kite_avoid_p = min(0.68, 0.50 + ms_bonus) if boss_meatshield_ok else min(0.58, 0.38 + ms_bonus)
     elif ("melee" in mg_tags) and ("projectile" not in mg_tags):
         is_melee_boss = True
         kite_avoid_p = min(0.42, 0.22 + ms_bonus * 0.85)
@@ -254,7 +267,7 @@ def _run_boss_native_mirror(
     if is_passive_dmg:
         mob_up = max(mob_up, 0.96)
     is_passive_tick = ("totem" in mg_tags) or (
-        working.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and stats.burn is None
+        working.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and "channelling" not in mg_tags and stats.burn is None
     )
     eff_cast_spd = min(0.45, max(0.2, stats.speed)) if is_passive_tick and not stats.placement_share else max(0.2, stats.speed)
     es_sacrifice_ps = stats.es_sacrifice_per_sec(eff_cast_spd)

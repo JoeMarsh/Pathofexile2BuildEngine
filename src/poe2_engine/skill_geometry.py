@@ -913,8 +913,20 @@ class BaseSkillGeometry:
             wall_segments=eff_wall_segs,
             wall_limit=eff_wall_lim,
             fall_delay_s=round(self.fall_delay_s, 3),
-            # Embers hover for the whole duration of the skill before they fly off.
-            fuse_s=round(eff_dur if self.granted_effect_id == "EmberFusilladePlayer" else self.fuse_s, 3),
+            # Embers / hover-cap skills hover for the whole duration of the skill before they fly off.
+            fuse_s=round(
+                eff_dur
+                if self.granted_effect_id
+                in {
+                    "EmberFusilladePlayer",
+                    "UniqueDuskVigilTriggeredBlazingClusterPlayer",
+                    "ScatteringCalamityPlayer",
+                    "ShardOfWinterPlayer",
+                    "ArohonguiBloodMoonPlayer",
+                }
+                else self.fuse_s,
+                3,
+            ),
             cooldown_s=round(eff_cd, 3),
             duration_s=round(eff_dur, 2),
             min_channel_s=round(self.min_channel_s, 3),

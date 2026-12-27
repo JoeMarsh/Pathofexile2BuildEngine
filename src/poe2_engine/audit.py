@@ -72,6 +72,7 @@ POTENTIAL_PADDING_KEYS = {
     "conditionHaveTotem",
     "conditionImpaledRecently",
     "flameWallAddedDamage",
+    "multiplierChannelling",
     "conditionLeechingLife",
     "conditionLeechingMana",
     "conditionLeechingEnergyShield",
@@ -685,6 +686,14 @@ def audit_reference_pob(
         backed_earned.add("conditionHaveTotem")
     if "flame wall" in equipped_gems_low and sf_raw.get("projectile"):
         backed_earned.add("flameWallAddedDamage")
+    if (
+        cfg_in.get("multiplierChannelling")
+        and any("burgeon" in g for g in equipped_gems_low)
+        and sf_raw.get("channel")
+        and not sf_raw.get("sustained")
+        and _audit_allowed("burgeon_channel_seconds", "whole_seconds", actor=skill_name, source="audit")
+    ):
+        backed_earned.add("multiplierChannelling")
 
     padding = [
         k for k, v in cfg_in.items()

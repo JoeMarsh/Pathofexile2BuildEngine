@@ -1423,11 +1423,23 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
         total_hit_avg * (1.0 - cc_frac) + total_crit_avg * cc_frac
     };
     let average_damage = average_hit * (hit_chance * 0.01);
-    let dps_mult = if sk.dps_multiplier > 0.0 {
+    let mut aftershock_effect = 1.0;
+    if ex.aftershock_chance != STAT_UNSET {
+        let as_chance = pv.sum(ModType::Base, ex.aftershock_chance);
+        if as_chance > 0.0 {
+            let as_dmg_more = if ex.aftershock_damage != STAT_UNSET {
+                pv.more(ex.aftershock_damage)
+            } else {
+                1.0
+            };
+            aftershock_effect = 1.0 + (as_chance * 0.01) * as_dmg_more;
+        }
+    }
+    let dps_mult = (if sk.dps_multiplier > 0.0 {
         sk.dps_multiplier
     } else {
         1.0
-    };
+    }) * aftershock_effect;
     let qty_mult = if sk.quantity_multiplier > 0.0 {
         sk.quantity_multiplier
     } else {

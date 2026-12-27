@@ -57,7 +57,7 @@ from poe2_engine.pob_runtime import PoBWorker, PoBWorkerPool, _get_process_worke
 from poe2_engine.pob_xml import encode_pob_code
 from poe2_engine.rotation_payments import scored_evaluation
 from poe2_engine.scoring import normalize_playstyle, score_evaluation
-from poe2_engine.sim import PackClearOption, SimSuiteReport, simulate_build_suite
+from poe2_engine.sim import PackClearOption, SimSuiteReport, _has_credited_blasphemy_qol, simulate_build_suite
 from poe2_engine.synergy import (
     compute_skill_ascendancy_affinity,
     get_synergy_graph,
@@ -2444,7 +2444,8 @@ class PricedEncounter:
         buffs_low = delivery_buffs(map_s)
         ms_qol = min(50.0, max(0.0, (float(map_s.move_speed_mod or 1.0) - 0.90) * 90.0))
         cov_qol = min(40.0, max(0.0, (t15_map.coverage_factor - 1.5) * 6.0))
-        auto_qol = 10.0 if ("blasphemy" in buffs_low or "hand of chayula" in buffs_low) else 5.0
+        _blasp_qol = _has_credited_blasphemy_qol(map_s, buffs_low)
+        auto_qol = 10.0 if (_blasp_qol or "hand of chayula" in buffs_low) else 5.0
         qol_sim_score = min(100.0, ms_qol + cov_qol + auto_qol)
 
         bosser_sim = pinnacle.boss_score

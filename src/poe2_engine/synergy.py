@@ -675,6 +675,7 @@ class ProducerConsumerGraph:
                 )
 
         # 1.0 Chaos Decay Payoff -> Inflictor: Soulrend / Soul Extraction <- Essence Drain (PoB2 #2727 Decay uptime!)
+        # Never put Essence Drain's statSet=1 Hit into FullDPS alongside Soul Extraction's continuous channel.
         if main_gem.name.lower() in ("soulrend", "soul extraction"):
             ed = self.game_data.gems_by_name.get("Essence Drain")
             if ed:
@@ -683,7 +684,7 @@ class ProducerConsumerGraph:
                     partner_skill=ed.name,
                     mechanic="decay",
                     role="setup",
-                    include_partner_in_full_dps=True,
+                    include_partner_in_full_dps=False,
                     rotation_dps_mult=0.88,
                 )
 

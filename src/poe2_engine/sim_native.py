@@ -39,7 +39,7 @@ except Exception:  # pragma: no cover - Pyodide / restricted runtimes
     ctypes = None  # type: ignore[assignment]
     _HAS_CTYPES = False
 
-EXPECTED_ABI_VERSION = 5
+EXPECTED_ABI_VERSION = 6
 MT_N = 624
 MAX_SCRIPT_ACTIONS = 16
 MAX_ACTION_HITS = 10
@@ -808,7 +808,8 @@ if _HAS_CTYPES:
             ("min_ele_res", c_double),
             ("base_eff_dps", c_double),
             ("base_pack_curse_factor", c_double),
-            ("base_map_curse_up", c_double),
+            ("base_tc_curse_up", c_double),
+            ("base_enf_curse_up", c_double),
             ("base_pack_min_clear_s", c_double),
             ("cooldown_interval", c_double),
             ("cooldown_floor_mult", c_double),
@@ -3318,7 +3319,8 @@ def pack_map_option_template(
     tpl.min_ele_res = float(mprep.min_ele_res)
     tpl.base_eff_dps = float(mprep.base_eff_dps)
     tpl.base_pack_curse_factor = float(mprep.base_pack_curse_factor)
-    tpl.base_map_curse_up = float(mprep.base_map_curse_up)
+    tpl.base_tc_curse_up = float(mprep.base_tc_curse_up)
+    tpl.base_enf_curse_up = float(mprep.base_enf_curse_up)
     tpl.base_pack_min_clear_s = float(mprep.base_pack_min_clear_s)
     if mprep.needs_cooldown_check:
         spd = float(stats.speed)

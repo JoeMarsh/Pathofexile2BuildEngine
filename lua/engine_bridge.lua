@@ -443,10 +443,21 @@ end
 -- "Recasting this spell resets the duration for all active Embers", so they only launch once the player stops casting.
 -- Then they leave 0.1 seconds apart, each stronger than the one before. The pause is shared out over the casts that give
 -- the most damage per second. Preview lets every Ember launch at once and leaves out the bonus.
+-- Covers EmberFusilladePlayer (incl. Spell Totem / Trigger invocations), Dusk Vigil, His Scattering Calamity,
+-- ShardOfWinterPlayer, and ArohonguiBloodMoonPlayer so none can bypass the hover pause for 1.30x-1.64x free DPS.
+local EMBER_HOVER_SKILLS = {
+	EmberFusilladePlayer = { baseBonus = 0.05, qualBonus = 0.001, qualSets = { [1] = true, [2] = true } },
+	UniqueDuskVigilTriggeredBlazingClusterPlayer = { baseBonus = 0.05, qualBonus = 0.0 },
+	ScatteringCalamityPlayer = { baseBonus = 0.10, qualBonus = 0.001 },
+	ShardOfWinterPlayer = { baseBonus = 0.0, qualBonus = 0.0 },
+	ArohonguiBloodMoonPlayer = { baseBonus = 0.0, qualBonus = 0.0 },
+}
 local function holdEmbers(env, activeSkill)
 	local effect = activeSkill.activeEffect
-	local set = effect and effect.grantedEffect.id == "EmberFusilladePlayer" and effect.statSet and effect.statSet.statSet
-	if not set or not (effect.statSet.skillFlags or {}).selfCast then
+	local geId = effect and effect.grantedEffect and effect.grantedEffect.id
+	local spec = geId and EMBER_HOVER_SKILLS[geId]
+	local set = spec and effect.statSet and effect.statSet.statSet
+	if not set then
 		return
 	end
 	local mods, cfg = activeSkill.skillModList, activeSkill.skillCfg
@@ -456,8 +467,19 @@ local function holdEmbers(env, activeSkill)
 			limit = (set.levels[effect.level] or {})[i] or limit
 		end
 	end
-	local per = math.max(1, mods:Sum("BASE", cfg, "ProjectileCount") * mods:More(cfg, "ProjectileCount"))
-	local bonus = 0.05 + 0.001 * safeNum(effect.quality)
+	for _, cs in ipairs(set.constantStats or {}) do
+		if cs[1] == "blazing_cluster_maximum_number_of_projectiles_allowed" and tonumber(cs[2]) then
+			limit = tonumber(cs[2])
+		end
+	end
+	local repeats = 1 + math.max(0, safeNum(mods:Sum("BASE", cfg, "RepeatCount")))
+	local per = math.max(1, mods:Sum("BASE", cfg, "ProjectileCount") * mods:More(cfg, "ProjectileCount") * repeats)
+	local ssIdx = tonumber(effect.statSet and effect.statSet.index) or 1
+	local qRate = spec.qualBonus or 0
+	if spec.qualSets and not spec.qualSets[ssIdx] then
+		qRate = 0
+	end
+	local bonus = (spec.baseBonus or 0) + qRate * safeNum(effect.quality)
 	local hold = calcSkillDuration(mods, cfg, activeSkill.skillData, env, env.enemyDB)
 	local action = math.max(0.01, tonumber(env.player.output.ActionSpeedMod) or 1)
 	local cast = (effect.grantedEffect.castTime or 1) / math.max(0.01, calcLib.mod(mods, cfg, "Speed")) / action
@@ -473,7 +495,9 @@ local function holdEmbers(env, activeSkill)
 		end
 	end
 	mods:ReplaceMod("TotalCastTime", "BASE", extra * action, "Embers")
-	mods:ReplaceMod("Damage", "MORE", more * 100, "Embers")
+	if more ~= 0 then
+		mods:ReplaceMod("Damage", "MORE", more * 100, "Embers")
+	end
 end
 
 -- Mean total of the strongest `limit` out of `attempts` applications. Each one inflicts with its chance, rolls every
@@ -643,6 +667,7 @@ local manaTempestOrigBaseMods = {}
 local allowIceBiteBuff = false
 local iceBiteOrigStatMap = {}
 local allowKurgalsLeash = false
+local allowGasCloudDetonation = false
 
 -- Non-viable, suicidal, or prerequisite-gated Commands that a lone boss fight cannot sustain for Kurgal's Leash.
 local KURGAL_BLOCKED_MINIONS = {
@@ -754,6 +779,12 @@ end
 
 function ENGINE_KURGALS_LEASH(on)
 	allowKurgalsLeash = (on == true or on == "true" or on == "1")
+	wipeGlobalCache()
+	return '{"ok":true}'
+end
+
+function ENGINE_GAS_DETONATION(on)
+	allowGasCloudDetonation = (on == true or on == "true" or on == "1")
 	wipeGlobalCache()
 	return '{"ok":true}'
 end
@@ -1912,6 +1943,19 @@ function ENGINE_ADJUST_PARTIAL_CONDITIONS()
 			elseif tag.type == "MultiplierThreshold" and tag.actor == "enemy" and tag.var == "PoisonStacks"
 				and tag.upper and tag.threshold == 1 then
 				mod[i] = { type = "ActorCondition", actor = "enemy", var = "Poisoned", neg = true }
+			elseif tag.type == "Condition" and not tag.neg and tag.var == "EldritchEmpowermentSacrifice"
+				and SkillType and SkillType.UsedByTotem then
+				-- Eldritch Empowerment sacrifices player ES "when you Cast a Spell" — never boost Spell Totems (Dark Effigy)!
+				local hasTotemNeg = false
+				for _, t2 in ipairs(mod) do
+					if type(t2) == "table" and t2.type == "SkillType" and t2.skillType == SkillType.UsedByTotem and t2.neg then
+						hasTotemNeg = true
+						break
+					end
+				end
+				if not hasTotemNeg then
+					table.insert(mod, { type = "SkillType", skillType = SkillType.UsedByTotem, neg = true })
+				end
 			end
 		end
 	end
@@ -1920,17 +1964,27 @@ function ENGINE_ADJUST_PARTIAL_CONDITIONS()
 	local parse = modLib.parseMod
 	modLib.parseMod = function(line, ...)
 		local mods, extra = parse(line, ...)
-		if type(mods) == "table" and type(line) == "string" and line:lower():find("inflicted with this weapon", 1, true) then
-			for _, mod in ipairs(mods) do
-				if mod.name == "AilmentMagnitude" then
-					mod.flags = bit.band(mod.flags or 0, bit.bnot(ModFlag.Weapon))
+		if type(mods) == "table" and type(line) == "string" then
+			local low = line:lower()
+			if low:find("inflicted with this weapon", 1, true) then
+				for _, mod in ipairs(mods) do
+					if mod.name == "AilmentMagnitude" then
+						mod.flags = bit.band(mod.flags or 0, bit.bnot(ModFlag.Weapon))
+					end
 				end
+			end
+			if low:find("sacrifice was fully made", 1, true) then
+				for _, mod in ipairs(mods) do adjust(mod) end
 			end
 		end
 		return mods, extra
 	end
 	for line, entry in pairs(modLib.parseModCache or {}) do
-		if type(entry[1]) == "table" and (line:find("Open Weakness", 1, true) or line:find("not Poisoned", 1, true)) then
+		if type(entry[1]) == "table" and (
+			line:find("Open Weakness", 1, true)
+			or line:find("not Poisoned", 1, true)
+			or line:lower():find("sacrifice was fully made", 1, true)
+		) then
 			for _, mod in ipairs(entry[1]) do adjust(mod) end
 		end
 	end
@@ -6228,18 +6282,41 @@ local function resolveAutoBestMinionSkill()
 		return false
 	end
 
+	local isOneButton = grpObj._oneButton == true
+
 	-- "The cloud will explode if hit by a Detonator Skill." An ignite or another fire hit does not. The skill must work
-	-- with the equipped weapon and must not need a corpse, a dying Minion or a placed Trap, which a boss fight may lack.
+	-- with the equipped weapon on the active weapon set, must not be Spirit-hosted/triggered, and requires gas_cloud_detonation.
 	local NEEDS_MORE = { ["detonate dead"] = true, ["detonate minion"] = true, ["detonate"] = true }
 	local function hasUsableDetonator()
+		if not allowGasCloudDetonation or isOneButton then
+			return false
+		end
 		local env = build.calcsTab and build.calcsTab.mainEnv
+		local activeWs = (env and env.weaponSet) or tonumber(build.itemsTab and build.itemsTab.activeItemSetId) or 1
 		for _, sk in ipairs((env and env.player and env.player.activeSkillList) or {}) do
 			local ge = sk.activeEffect and sk.activeEffect.grantedEffect
 			local part = sk.activeEffect and sk.activeEffect.statSet
 			local flags = (part and part.skillFlags) or sk.skillFlags or {}
+			local sg = sk.socketGroup
+			local skWs = sg and (sg.usingSkillSet or activeWs) or activeWs
+			local wsOk = (skWs == activeWs)
+			if sg and activeWs == 1 and sg.set1 == false then wsOk = false end
+			if sg and activeWs == 2 and sg.set2 == false then wsOk = false end
+			local isTriggeredOrHosted = flags.triggered == true
+				or (sk.skillTypes and sk.skillTypes[SkillType.Triggered] == true)
+			if not isTriggeredOrHosted and sg and sg.gemList then
+				for _, gitem in ipairs(sg.gemList) do
+					local gge = gitem.gemData and gitem.gemData.grantedEffect
+					local gts = gge and gge.skillTypes
+					if gitem.enabled ~= false and gts and (gts[SkillType.Meta] or gts[SkillType.HasReservation]) then
+						isTriggeredOrHosted = true
+						break
+					end
+				end
+			end
 			-- PoB leaves a weapon skill enabled next to a sceptre or an empty hand, but then gives it no weapon to attack with.
 			local armed = not (ge and ge.weaponTypes) or flags.weapon1Attack or flags.weapon2Attack
-			if ge and armed and sk.socketGroup ~= grpObj and not flags.disable
+			if ge and armed and wsOk and not isTriggeredOrHosted and sg ~= grpObj and not flags.disable
 				and ge.skillTypes and ge.skillTypes[SkillType.Detonator] and not NEEDS_MORE[string.lower(ge.name or "")]
 				-- The gem of a Skeletal Arsonist carries the type, its ordinary bombs do not. Only Explosive Demise detonates.
 				and not ge.skillTypes[SkillType.CreatesMinion] then
@@ -6252,7 +6329,6 @@ local function resolveAutoBestMinionSkill()
 	local isUnsupplied = isUnsuppliedMinionSkill
 
 	local hasGasArrowDetonator = hasUsableDetonator()
-	local isOneButton = grpObj._oneButton == true
 	local mList = {}
 	for i, mSk in ipairs(mainSkill.minion.activeSkillList) do
 		local mGe = mSk.activeEffect and mSk.activeEffect.grantedEffect

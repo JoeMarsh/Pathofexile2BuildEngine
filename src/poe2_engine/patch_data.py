@@ -1359,6 +1359,9 @@ def compile_build_spec(
                 ec_id = patch_data.lookup_cond(cname[len("Enemy"):])
                 if ec_id >= 0:
                     econds.append(ec_id)
+                c_id = patch_data.lookup_cond(cname)
+                if c_id >= 0:
+                    conds.append(c_id)
             else:
                 c_id = patch_data.lookup_cond(cname)
                 if c_id >= 0:

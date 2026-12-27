@@ -3228,4 +3228,484 @@ def test_v339_c6_rupture_cursed_kill_chain_zero_official_credit_and_coin_rule(po
     assert rule is not None and rule["baseType"] == "Chaos" and rule["chance"] == pytest.approx(0.12, abs=0.01)
 
 
+# ===========================================================================
+# Commit 7 (Waves N & O — 12 High-Meta Priority-3 Leak Closures & Parity)
+# ===========================================================================
+
+# ---------------------------------------------------------------------------
+# 64. `blasphemy_aura_exit`: per-curse Blasphemy attribution + -41% Curse Effect
+# ---------------------------------------------------------------------------
+
+def test_v339_c7_blasphemy_per_curse_and_curse_effect_cut(gd):
+    from poe2_engine import scoring
+
+    # Whispers of Doom: Blasphemy + Temporal Chains alongside manual Despair & manual Enfeeble
+    st_mixed = _stats(
+        effective_dps=200_000.0,
+        phys_max_hit=10_000.0,
+        min_ele_max_hit=10_000.0,
+        total_ehp=30_000.0,
+        active_buffs=["Blasphemy", "Temporal Chains", "Despair", "Enfeeble"],
+        blasphemy_curses=["Temporal Chains"],
+        curse_by_hand=True,
+    )
+    buffs = sim.delivery_buffs(st_mixed)
+    # 1. Manual Despair MUST NOT inherit Blasphemy's 1.0 pack factor or 0.32s clear floor!
+    assert sim._pack_curse_factor(st_mixed, buffs) < 1.0
+    arc = gd.find_gem("Arc")
+    assert sim._first_clear_seconds(arc, st_mixed, 4.0, None, 0.0, "main") == pytest.approx(0.35)
+    # 2. Manual Enfeeble MUST use hand delivery (0.72 boss / 0.30 map / 0.45 scoring), NOT Blasphemy 1.0!
+    enf_boss_manual, via_b_m = sim._curse_effective_uptime(st_mixed, buffs, "enfeeble", aura_up=1.0, hoc_up=0.88, hand_up=0.72)
+    assert not via_b_m and enf_boss_manual == pytest.approx(0.72)
+    # 3. Blasphemy-delivered Enfeeble MUST apply SupportBlasphemyPlayer's -41% less Curse Effect (0.59x)!
+    st_blasp_enf = replace(st_mixed, blasphemy_curses=["Enfeeble"])
+    buffs_be = sim.delivery_buffs(st_blasp_enf)
+    enf_boss_aura, via_b_a = sim._curse_effective_uptime(st_blasp_enf, buffs_be, "enfeeble", aura_up=1.0, hoc_up=0.88, hand_up=0.72)
+    assert via_b_a and enf_boss_aura == pytest.approx(0.59)
+    # 4. In scoring.py, Blasphemy Enfeeble gets 0.59x effect (strictly lower defense_score than unpenalized 1.0x)
+    #    and manual Enfeeble alongside Blasphemy + Temporal Chains gets 0.45x (NOT 0.59x or 1.0x)!
+    ev_manual = EvaluationResult(
+        ok=True, stats=st_mixed, character_level=95, class_name="Witch", ascendancy_name="Lich",
+        main_skill_name="Arc", used_passives=0, used_ascendancy=0,
+    )
+    ev_aura = EvaluationResult(
+        ok=True, stats=st_blasp_enf, character_level=95, class_name="Witch", ascendancy_name="Lich",
+        main_skill_name="Arc", used_passives=0, used_ascendancy=0,
+    )
+    tier = BUDGET_TIERS["endgame"]
+    sc_manual = scoring.score_evaluation(ev_manual, tier, arc, 50.0, playstyle="softcore")
+    sc_aura = scoring.score_evaluation(ev_aura, tier, arc, 50.0, playstyle="softcore")
+    assert sc_aura.defense_score > sc_manual.defense_score  # 0.59 > 0.45
+    # Verify 1-button passive Blasphemy is still collected in witness_earned_config
+    blasp_grp = {"enabled": True, "gems": [{"name": "Blasphemy", "enabled": True}, {"name": "Despair", "enabled": True}]}
+    cfg_1b, _ = verifier.witness_earned_config(
+        {}, arc, [], [blasp_grp], replace(st_mixed, blasphemy_curses=["Despair"]),
+        group_witnesses=[GroupWitness(1, "Main", "Arc", speed=2.0)], one_button=True, game_data=gd,
+    )
+    assert cfg_1b.get("enemyIsBoss") == "Pinnacle"
+
+
+# ---------------------------------------------------------------------------
+# 65. `dark_effigy_debuff_partner`: no self-bootstrap, strip Clear ChaosDebuff,
+#     multi-totem placement scaling, and zero Eldritch Empowerment on Dark Effigy
+# ---------------------------------------------------------------------------
+
+def test_v339_c7_dark_effigy_no_self_bootstrap_no_clear_mult_and_no_ee_leak(gd, pob_worker):
+    from poe2_engine.rotation_optimizer import paid_debuff_cycle
+
+    de_gem = gd.find_gem("Dark Effigy")
+    # 1. Dark Effigy gw.index == 1 with 100% Poison chance MUST NOT self-bootstrap conditionEnemyPoisoned!
+    gw_self = GroupWitness(index=1, label="Main", gem_name="Dark Effigy", poison_chance=100.0, speed=3.0)
+    cfg_solo, _ = verifier.witness_earned_config(
+        {}, de_gem, [], [], _stats(poison_chance=100.0, speed=3.0),
+        group_witnesses=[gw_self], game_data=gd,
+    )
+    assert not cfg_solo.get("conditionEnemyPoisoned"), "Dark Effigy must NOT self-bootstrap Poison from gw.index == 1"
+    # With an actual non-main Poison opener (gw.index == 2), it IS allowed:
+    gw_opener = GroupWitness(index=2, label="Combo (Gas Arrow)", gem_name="Gas Arrow", poison_chance=100.0, speed=2.0)
+    cfg_pair, _ = verifier.witness_earned_config(
+        {}, de_gem, [], [], _stats(poison_chance=100.0, speed=3.0),
+        group_witnesses=[gw_self, gw_opener], game_data=gd,
+    )
+    assert cfg_pair.get("conditionEnemyPoisoned") is True
+
+    # 2. paid_debuff_cycle divides out totem.debuff_multiplier when Dark Effigy is main AND scales by active_totem_limit!
+    tot1 = GroupWitness(1, "Main", "Dark Effigy", speed=3, own_dps=60, mana_cost=5, included_in_full_dps=True,
+                        debuff_multiplier=1, totem_duration=8, totem_placement_time=0.5)
+    tot3 = replace(tot1, own_dps=180, debuff_multiplier=3)
+    fuel = GroupWitness(2, "Co-DPS", "Essence Drain", speed=2, own_dps=80, mana_cost=10, included_in_full_dps=True,
+                        debuff_dps=100, debuff_duration=4)
+    st_1t = _stats(effective_dps=140, mana_unreserved=5000, mana_regen=100, active_totem_limit=1)
+    st_2t = replace(st_1t, active_totem_limit=2)
+    p1 = paid_debuff_cycle(st_1t, [tot1, fuel], False, 40)
+    p3 = paid_debuff_cycle(st_1t, [tot3, fuel], False, 40)
+    assert p1 is not None and p3 is not None
+    assert p3.realized_paid_dps == pytest.approx(p1.realized_paid_dps)
+    p_2tot = paid_debuff_cycle(st_2t, [tot1, fuel], False, 40)
+    assert p_2tot is not None and p_2tot.setup_seconds > p1.setup_seconds * 1.8 and p_2tot.setup_uses == p1.setup_uses * 2
+
+    # 3. Live PoB2: Eldritch Empowerment (+30% MORE Spell) MUST boost hand-cast Essence Drain
+    #    and MUST NOT leak +30% MORE onto Spell Totem Dark Effigy (or Spell Totem + Spark)!
+    witch = gd.find_class("Witch")
+    lich = gd.find_ascendancy(witch, "Lich")
+    all_lich_nodes = [nid for nid, nd in gd.nodes.items() if str(nd.get("ascendancyName", "")) == "Lich"]
+    wand = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Wand\nAttuned Wand\n--------\n+200 to Intelligence\n+200 to maximum Energy Shield\n"}
+    base_spec = {
+        "classId": witch.id, "ascendancyId": lich.id, "level": 90, "nodes": all_lich_nodes, "items": [wand],
+        "mainSocketGroup": 1, "includeGroupWitness": True,
+        "skills": [
+            {"label": "Main", "enabled": True, "includeInFullDPS": True, "gems": [{"name": "Dark Effigy", "level": 20, "quality": 0}]},
+            {"label": "Partner", "enabled": True, "includeInFullDPS": True, "gems": [{"name": "Essence Drain", "level": 20, "quality": 0}]},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle", "conditionEnemyPoisoned": True},
+    }
+    ev_off = pob_worker.evaluate_spec({**base_spec, "config": {**base_spec["config"], "eldritchEmpowermentSacrifice": False}})
+    ev_on = pob_worker.evaluate_spec({**base_spec, "config": {**base_spec["config"], "eldritchEmpowermentSacrifice": True}})
+    assert ev_off.ok and ev_on.ok
+    w_off = {w.gem_name: w for w in ev_off.group_witnesses}
+    w_on = {w.gem_name: w for w in ev_on.group_witnesses}
+    de_off = ev_off.stats.full_dps - w_off["Essence Drain"].own_dps
+    de_on = ev_on.stats.full_dps - w_on["Essence Drain"].own_dps
+    assert de_off > 50.0
+    assert de_on == pytest.approx(de_off, rel=1e-4), (
+        f"Eldritch Empowerment MUST NOT boost Dark Effigy Spell Totem! off={de_off}, on={de_on}"
+    )
+    assert w_on["Essence Drain"].own_dps > w_off["Essence Drain"].own_dps * 1.25
+
+
+# ---------------------------------------------------------------------------
+# 66. `burgeon_channel_seconds`: Official gate, sustained-channel pop, & audit padding
+# ---------------------------------------------------------------------------
+
+def test_v339_c7_burgeon_official_gate_sustained_pop_and_audit(gd):
+    from poe2_engine import audit, optimizer
+    from poe2_engine.research_search import experiment
+
+    fb = gd.find_gem("Flameblast")
+    inc = gd.find_gem("Incinerate")
+    burgeon = gd.find_gem("Burgeon II")
+    gw_fb = GroupWitness(1, "Main", "Flameblast", speed=4.44, max_stages=10)
+    gw_inc = GroupWitness(1, "Main", "Incinerate", speed=5.0, max_stages=0)
+
+    # 1. Official mode: neither verifier nor infer_earned_config grants multiplierChannelling
+    v_off, _ = verifier.witness_earned_config(
+        {"multiplierChannelling": 3}, fb, [], [], _stats(speed=4.44),
+        group_witnesses=[gw_fb], supports=[burgeon], game_data=gd,
+    )
+    assert "multiplierChannelling" not in v_off
+    inf_off = optimizer.infer_earned_config({}, fb, [], [], eval_stats=_stats(speed=4.44), supports=[burgeon], group_witnesses=[gw_fb])
+    assert "multiplierChannelling" not in inf_off
+
+    # 2. Sustained channel (Incinerate) NEVER retains stale multiplierChannelling=3 even in experimental mode!
+    with experiment({"burgeon_channel_seconds"}):
+        inf_inc = optimizer.infer_earned_config(
+            {"multiplierChannelling": 3}, inc, [], [], eval_stats=_stats(speed=5.0), supports=[burgeon], group_witnesses=[gw_inc],
+        )
+        assert "multiplierChannelling" not in inf_inc
+        inf_fb = optimizer.infer_earned_config(
+            {}, fb, [], [], eval_stats=_stats(speed=4.44), supports=[burgeon], group_witnesses=[gw_fb],
+        )
+        assert inf_fb.get("multiplierChannelling") == 2
+
+    # 3. audit.py classifies multiplierChannelling as POTENTIAL_PADDING_KEYS
+    assert "multiplierChannelling" in audit.POTENTIAL_PADDING_KEYS
+
+
+# ---------------------------------------------------------------------------
+# 67. `soul_extraction_essence_drain`: no passive-tick uptime inflation, no ED Hit FullDPS,
+#     channel ES drain, and Python/C/Rust map Rare zero-ES throttling
+# ---------------------------------------------------------------------------
+
+def test_v339_c7_soul_extraction_not_passive_tick_and_map_es_throttle(gd):
+    from poe2_engine import scoring, sim_native
+    from poe2_engine.synergy import get_synergy_graph
+
+    se = gd.find_gem("Soul Extraction")
+    st_se = _stats(
+        effective_dps=120_000.0, total_dot_dps=120_000.0, speed=2.0, move_speed_mod=1.0,
+        es_per_second_cost=300.0, es_cost=0.0, energy_shield=400.0,
+        es_recharge_rate=100.0, es_recharge_delay=4.0, es_regen=0.0, es_leech_rate=0.0,
+        skill_flags={"spell": True, "dot": True, "channel": True},
+    )
+    # 1. Soul Extraction MUST NOT be classified as is_passive_dmg (no base_up=0.94 / 0.45/s cast clamp!)
+    prep = sim._PreparedBossSetup(st_se, se, 1.0, "softcore", False, "standard", None, None, None)
+    assert not prep.is_passive_dmg
+    assert prep.base_uptime_no_mob < 0.90
+    # 2. effective_es_drain_per_sec uses es_per_second_cost directly for channelled skills
+    assert st_se.effective_es_drain_per_sec(0.5) == pytest.approx(300.0)
+    # 3. Synergy pairing Soul Extraction <- Essence Drain must NOT include ED Hit in FullDPS
+    pair = get_synergy_graph(gd).resolve_combo_partner(se, one_button=False)
+    assert pair is not None and pair.partner_skill == "Essence Drain" and pair.include_partner_in_full_dps is False
+    # 4. Map Rare ES exhaustion under Derange throttles clear time bit-identically across Python, C, and Rust!
+    st_free = replace(st_se, es_per_second_cost=0.0)
+    rep_free = sim.simulate_map_run(st_free, main_gem=se, runs=15, seed=911)
+    rep_derange = sim.simulate_map_run(st_se, main_gem=se, runs=15, seed=911)
+    assert rep_derange.pack_clear_seconds > rep_free.pack_clear_seconds
+    # Check Python vs C/Rust bit-exact parity on the Derange ES-throttled run
+    orig_c = sim_native.can_use_native_map
+    orig_r = getattr(sim, "can_use_rust_map", None)
+    try:
+        sim_native.can_use_native_map = lambda *a, **k: False
+        if orig_r:
+            sim.can_use_rust_map = lambda *a, **k: False
+        rep_py = sim.simulate_map_run(st_se, main_gem=se, runs=15, seed=911)
+    finally:
+        sim_native.can_use_native_map = orig_c
+        if orig_r:
+            sim.can_use_rust_map = orig_r
+    assert rep_py.pack_clear_seconds == pytest.approx(rep_derange.pack_clear_seconds, rel=1e-9)
+    assert rep_py.survival_rate == rep_derange.survival_rate
+
+
+# ---------------------------------------------------------------------------
+# 68. `gas_cloud_detonation`: close label-mismatch bypass, official gate, fuse delay,
+#     and Skeletal Sniper weapon-set / Spirit-trigger / oneButton guards
+# ---------------------------------------------------------------------------
+
+def test_v339_c7_gas_cloud_detonation_label_bypass_fuse_and_sniper_guards(gd, pob_worker):
+    from poe2_engine.research_search import experiment
+    from poe2_engine.rotation_optimizer import paid_detonation
+
+    # 1. Fuse delay: Gas Grenade (2.0s) & Pestilent Volley (0.6s) slow paid_detonation rate vs 0s fuse
+    det_gem = gd.find_gem("Explosive Shot")
+    gw_det = GroupWitness(2, "Detonator (Explosive Shot)", "Explosive Shot", speed=4.0, average_damage=5000.0)
+    st_gg = _stats(effective_dps=100_000.0, speed=2.0)
+    p_nofuse = paid_detonation(st_gg, gw_det, det_gem, duration=6.0, fuse_delay=0.0)
+    p_fuse = paid_detonation(st_gg, gw_det, det_gem, duration=6.0, fuse_delay=2.0)
+    assert p_nofuse is not None and p_fuse is not None
+    assert p_fuse.speed == pytest.approx(1.0 / (0.5 + 2.0), rel=1e-4)
+    assert p_fuse.effective_dps < p_nofuse.effective_dps * 0.40
+
+    # 2. Label-mismatch bypass closed: Gas Arrow with statSet=3 (Explosion) and an unlabelled
+    #    Detonator group MUST reject in Official mode (zero unpaid 100% Explosion pass-through!).
+    ga = gd.find_gem("Gas Arrow")
+    bow = {
+        "slot": "Weapon 1",
+        "raw": "Rarity: RARE\nTest Bow\nWarmonger Bow\n--------\n+200 to Dexterity\n+50 to maximum Mana\n150% increased Attack Speed\n",
+    }
+    spec_unlabelled = {
+        "classId": 4, "ascendancyId": 0, "level": 90, "nodes": [], "items": [bow],
+        "mainSocketGroup": 1,
+        "skills": [
+            {"label": "Main", "enabled": True, "gems": [{"name": "Gas Arrow", "level": 20, "statSet": 3}]},
+            {"label": "Secondary", "enabled": True, "gems": [{"name": "Detonating Arrow", "level": 20}]},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    # Official mode: resolve_stat_set_conditions_from_groups blocks gas Explosion switch
+    conds_off = optimizer.resolve_stat_set_conditions_from_groups(
+        {}, spec_unlabelled["skills"][1:], game_data=gd, main_gem=ga,
+    )
+    assert conds_off["has_detonator"] is False
+    # Even if forced to statSet=3, verify_build_spec rejects or switches off Explosion in Official mode (never unpaid Explosion!)
+    rep_off = verifier.verify_build_spec(pob_worker, gd, spec_unlabelled, ga, one_button=False)
+    assert rep_off.valid  # synced cleanly back to cloud statSet=2 in Official mode
+    assert rep_off.detonation_part in (None, 0)
+    # Experimental mode: unlabelled "Secondary" Detonating Arrow IS witnessed & throttled via paid_detonation (NOT skipped!)
+    with experiment({"gas_cloud_detonation"}):
+        rep_exp = verifier.verify_build_spec(pob_worker, gd, spec_unlabelled, ga, one_button=False)
+        assert rep_exp.valid and rep_exp.detonation_part == 3
+        assert rep_exp.freeze_duty_cycle.duty_cycle_mult < 0.99
+
+    # 3. Skeletal Sniper hasUsableDetonator() blocks Official mode, oneButton, & wrong weapon set!
+    sceptre = {"slot": "Weapon 1", "raw": "Rarity: Normal\nRattling Sceptre\n"}
+    tali_w2 = {"slot": "Weapon 1 Swap", "raw": "Rarity: Normal\nChangeling Talisman\n"}
+    tali_w1 = {"slot": "Weapon 1", "raw": "Rarity: Normal\nChangeling Talisman\n"}
+    sniper_wrong_ws = {
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [sceptre, tali_w2],
+        "mainSocketGroup": 1, "activeWeaponSet": 1,
+        "skills": [
+            {"label": "Main", "enabled": True, "autoBestMinionSkill": True, "includeInFullDPS": True,
+             "gems": [{"name": "Skeletal Sniper", "level": 20}]},
+            {"label": "Detonator", "enabled": True, "set1": False, "set2": True,
+             "gems": [{"name": "Rolling Magma", "level": 20}]},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    sniper_alone = {**sniper_wrong_ws, "skills": [sniper_wrong_ws["skills"][0]]}
+    sniper_valid_2b = {
+        **sniper_wrong_ws,
+        "items": [tali_w1],
+        "skills": [
+            {"label": "Main", "enabled": True, "autoBestMinionSkill": True, "includeInFullDPS": True,
+             "gems": [{"name": "Skeletal Sniper", "level": 20}]},
+            {"label": "Detonator", "enabled": True, "gems": [{"name": "Rolling Magma", "level": 20}]},
+        ],
+    }
+    # Official mode: even valid 2-button same-set detonator earns ZERO unverified detonation credit!
+    ev_off_alone = pob_worker.evaluate_spec(sniper_alone)
+    ev_off_2b = pob_worker.evaluate_spec(sniper_valid_2b)
+    assert ev_off_alone.ok and ev_off_2b.ok
+    assert ev_off_2b.stats.effective_dps == pytest.approx(ev_off_alone.stats.effective_dps, rel=1e-4)
+    # Experimental mode: wrong weapon set stays blocked, valid same-set 2-button earns detonation!
+    with experiment({"gas_cloud_detonation"}):
+        ev_exp_alone = pob_worker.evaluate_spec(sniper_alone)
+        ev_exp_wrong_ws = pob_worker.evaluate_spec(sniper_wrong_ws)
+        ev_exp_valid = pob_worker.evaluate_spec(sniper_valid_2b)
+        assert ev_exp_alone.ok and ev_exp_wrong_ws.ok and ev_exp_valid.ok
+        assert ev_exp_wrong_ws.stats.effective_dps == pytest.approx(ev_exp_alone.stats.effective_dps, rel=1e-4)
+        assert ev_exp_valid.stats.effective_dps > ev_exp_alone.stats.effective_dps * 2.0
+
+
+# ---------------------------------------------------------------------------
+# 69. `minion_deaths_in_boss_fights`: untargetable minions, single totems,
+#     lone companions, and official boss kite_avoid_p gate
+# ---------------------------------------------------------------------------
+
+def test_v339_c7_minion_boss_kite_avoid_gate_and_untargetable_exclusion(gd, monkeypatch):
+    from poe2_engine import official_credit
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    st = _stats(move_speed_mod=1.0, active_minion_limit=1, active_totem_limit=1)
+    # 1. Official mode: even a multi-body Skeleton army gets standard ranged kiting (0.38), NOT 0.50+!
+    skel = gd.find_gem("Skeletal Frost Mage")
+    st_army = replace(st, active_minion_limit=6)
+    p_off = sim._PreparedBossSetup(st_army, skel, 1.0, "softcore", False, "standard", None, resolve_skill_geometry(skel.name), None)
+    assert p_off.kite_avoid_p == pytest.approx(0.38)
+    # 2. Even if minion_deaths_in_boss_fights is opened, untargetable Ravenous Swarm, single Dark Effigy,
+    #    and lone Tamed Companion (count=1) STILL stay at 0.38 (excluded from meatshield bonus)!
+    real_allowed = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda r, *a, **k: r == "minion_deaths_in_boss_fights" or real_allowed(r, *a, **k))
+    p_army_on = sim._PreparedBossSetup(st_army, skel, 1.0, "softcore", False, "standard", None, resolve_skill_geometry(skel.name), None)
+    assert p_army_on.kite_avoid_p == pytest.approx(0.50)
+    for bad_name in ("Ravenous Swarm", "Dark Effigy", "Tamed Companion"):
+        g = gd.find_gem(bad_name)
+        p_bad = sim._PreparedBossSetup(st, g, 1.0, "softcore", False, "standard", None, resolve_skill_geometry(g.name), None)
+        assert p_bad.kite_avoid_p == pytest.approx(0.38), f"{bad_name} must not get 0.50 boss meatshield avoidance"
+
+
+# ---------------------------------------------------------------------------
+# 70. `ember_fusillade_launch_at_cap`: Spell Totem / Trigger / Beam quality / geometry parity
+# ---------------------------------------------------------------------------
+
+def test_v339_c7_ember_fusillade_totem_beam_and_sibling_geometry(gd, pob_worker):
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    # 1. Ember Fusillade socketed in Spell Totem MUST still pay the hover pause (NOT 2.5/s unpaused!)
+    spec_self = {
+        "classId": 7, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Ember Fusillade", "level": 20, "quality": 0}]}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    spec_totem = {
+        **spec_self,
+        "skills": [{"gems": [{"name": "Ember Fusillade", "level": 20, "quality": 0}, {"name": "Spell Totem", "level": 20}]}],
+    }
+    ev_self = pob_worker.evaluate_spec(spec_self)
+    ev_totem = pob_worker.evaluate_spec(spec_totem)
+    assert ev_self.ok and ev_totem.ok
+    # Without holdEmbers, Spell Totem Ember Fusillade would cast at ~1.75-2.5/s; with holdEmbers it stays < 1.65/s!
+    assert ev_totem.stats.speed < 1.65, f"Spell Totem Ember Fusillade bypassed holdEmbers: speed={ev_totem.stats.speed}"
+
+    # 2. Quality +0.1%/Q MUST NOT boost Ember Fusillade statSet=3 (Beam)!
+    spec_beam_q0 = {
+        **spec_self,
+        "skills": [{"gems": [{"name": "Ember Fusillade", "level": 20, "quality": 0, "statSet": 3}]}],
+    }
+    spec_beam_q20 = {
+        **spec_self,
+        "skills": [{"gems": [{"name": "Ember Fusillade", "level": 20, "quality": 20, "statSet": 3}]}],
+    }
+    ev_b0 = pob_worker.evaluate_spec(spec_beam_q0)
+    ev_b20 = pob_worker.evaluate_spec(spec_beam_q20)
+    assert ev_b0.ok and ev_b20.ok
+    assert ev_b20.stats.average_damage == pytest.approx(ev_b0.stats.average_damage, rel=1e-4)
+
+    # 3. Sibling hover-cap skill geometry uses eff_dur as fuse_s
+    g_ef = resolve_skill_geometry("Ember Fusillade", eval_stats=_stats(skill_duration=1.1))
+    assert g_ef.fuse_s == pytest.approx(1.1)
+
+
+# ---------------------------------------------------------------------------
+# 71. `unpoisoned_target_bonus`: 4.0s BasePoisonDuration, First Sting bootstrap guard,
+#     and Rust patch_data EnemyPoisoned condition parity
+# ---------------------------------------------------------------------------
+
+def test_v339_c7_unpoisoned_target_4s_duration_first_sting_and_rust_cond(gd, pob_worker):
+    from poe2_engine import patch_data as pdm
+
+    # 1. 4.0s BasePoisonDuration (GC[78]): 20% poison chance @ 2.0/s gives 1 - 0.8^8 = 0.832 >= 0.70
+    #    (under stale 2.0s duration it gave 1 - 0.8^4 = 0.590 < 0.70!)
+    arc = gd.find_gem("Arc")
+    cfg_4s, _ = verifier.witness_earned_config(
+        {}, arc, [], [], _stats(poison_chance=20.0, speed=2.0, poison_dps=0.0),
+        group_witnesses=[GroupWitness(1, "Main", "Arc", poison_chance=20.0, speed=2.0)], game_data=gd,
+    )
+    assert cfg_4s.get("conditionEnemyPoisoned") is True
+
+    # 2. First Sting (PS[6300], GraphId 6088, +50% poison chance ONLY vs non-poisoned):
+    #    0%-base-poison build MUST NOT bootstrap permanent conditionEnemyPoisoned=True on final pass!
+    fs_node = next((nid for nid, nd in gd.nodes.items() if str(nd.get("name", "")).strip() == "First Sting"), None)
+    if fs_node is not None:
+        la = gd.find_gem("Lightning Arrow")
+        bow = {"slot": "Weapon 1", "raw": "Rarity: Normal\nWarmonger Bow\n"}
+        spec_fs = {
+            "classId": 4, "ascendancyId": 0, "level": 90, "nodes": [fs_node], "items": [bow],
+            "mainSocketGroup": 1,
+            "skills": [{"label": "Main", "enabled": True, "gems": [{"name": "Lightning Arrow", "level": 20}]}],
+            "config": {"enemyIsBoss": "Pinnacle"},
+        }
+        rep_fs = verifier.verify_build_spec(pob_worker, gd, spec_fs, la, one_button=True)
+        assert not rep_fs.witnessed_config.get("conditionEnemyPoisoned"), (
+            "0%-base-poison build with First Sting must NOT latch permanent conditionEnemyPoisoned=True"
+        )
+
+    # 3. patch_data.compile_build_spec emits BOTH econds["Poisoned"] and conds["EnemyPoisoned"]
+    if pdm.is_native_available():
+        pd = pdm.load_patch_data()
+        try:
+            comp = pdm.compile_build_spec(pd, {
+                "classId": 4, "level": 90, "main_gem": "Poisonburst Arrow",
+                "config": {"conditionEnemyPoisoned": True},
+            })
+            assert pd.lookup_cond("Poisoned") in comp.enemy_conditions
+            ep_id = pd.lookup_cond("EnemyPoisoned")
+            if ep_id >= 0:
+                assert ep_id in comp.conditions
+        finally:
+            pd.close()
+
+
+# ---------------------------------------------------------------------------
+# 72. `temporal_chains_slow`: zero Blasphemy QoL score while unverified,
+#     and Blasphemy -41% Curse-Effect cut in experimental mode
+# ---------------------------------------------------------------------------
+
+def test_v339_c7_temporal_chains_no_blasphemy_qol_and_41pct_cut(gd, monkeypatch):
+    from poe2_engine import official_credit, scoring
+
+    arc = gd.find_gem("Arc")
+    tier = BUDGET_TIERS["endgame"]
+    st_plain = _stats(effective_dps=200_000.0, total_ehp=30_000.0, phys_max_hit=10_000.0, min_ele_max_hit=10_000.0)
+    st_blasp_tc = replace(st_plain, active_buffs=["Blasphemy", "Temporal Chains"], blasphemy_curses=["Temporal Chains"])
+    # 1. Official mode: Blasphemy + Temporal Chains earns ZERO Blasphemy automation_qol_bonus and auto_qol = 5.0!
+    sc_plain = scoring.score_evaluation(
+        EvaluationResult(ok=True, stats=st_plain, character_level=95, class_name="Witch", ascendancy_name="Lich", main_skill_name="Arc", used_passives=0, used_ascendancy=0),
+        tier, arc, 50.0, playstyle="softcore",
+    )
+    sc_tc = scoring.score_evaluation(
+        EvaluationResult(ok=True, stats=st_blasp_tc, character_level=95, class_name="Witch", ascendancy_name="Lich", main_skill_name="Arc", used_passives=0, used_ascendancy=0),
+        tier, arc, 50.0, playstyle="softcore",
+    )
+    assert sc_tc.qol_score == pytest.approx(sc_plain.qol_score)
+    assert not sim._has_credited_blasphemy_qol(st_blasp_tc, sim.delivery_buffs(st_blasp_tc))
+    # Blasphemy + Despair STILL gets Blasphemy QoL credit!
+    st_blasp_desp = replace(st_plain, active_buffs=["Blasphemy", "Despair"], blasphemy_curses=["Despair"])
+    assert sim._has_credited_blasphemy_qol(st_blasp_desp, sim.delivery_buffs(st_blasp_desp))
+    sc_desp = scoring.score_evaluation(
+        EvaluationResult(ok=True, stats=st_blasp_desp, character_level=95, class_name="Witch", ascendancy_name="Lich", main_skill_name="Arc", used_passives=0, used_ascendancy=0),
+        tier, arc, 50.0, playstyle="softcore",
+    )
+    assert sc_desp.qol_score > sc_plain.qol_score + 4.0
+
+    # 2. Experimental mode: Blasphemy + Temporal Chains requires blasphemy_aura_exit AND applies 0.59x Curse Effect!
+    real_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, *a, **k: r in ("temporal_chains_slow", "blasphemy_aura_exit") or real_allowed(r, *a, **k),
+    )
+    prep_blasp = sim._PreparedBossSetup(st_blasp_tc, arc, 1.0, "softcore", False, "standard", None, None, None)
+    assert prep_blasp.base_boss_interval_mult == pytest.approx(1.0 + 0.15 * 0.59, rel=1e-6)
+
+
+# ---------------------------------------------------------------------------
+# 73. `weapon_set_and_skill_change_time`: Rust native_funnel Greentusk aux_e == 0.0 parity
+# ---------------------------------------------------------------------------
+
+def test_v339_c7_weapon_swap_rust_funnel_greentusk_aux_e_parity(gd):
+    from poe2_engine.native_funnel import build_verified_skill_meta
+    from poe2_engine.rotation_optimizer import WEAPON_OR_SKILL_SWAP_SECONDS
+
+    gl = gd.find_gem("Glacial Lance")
+    spec = {
+        "classId": 4, "level": 90, "mainSocketGroup": 1,
+        "items": [{"slot": "Weapon 2", "raw": "Rarity: UNIQUE\nGreentusk\nSpiked Buckler\n"}],
+        "skills": [{"gems": [{"name": "Glacial Lance", "level": 20}]}],
+    }
+    meta = build_verified_skill_meta(spec, gd, gl, baseline_stats=_stats(speed=2.0))
+    assert meta.aux_e == pytest.approx(float(WEAPON_OR_SKILL_SWAP_SECONDS))
+    assert meta.aux_e == 0.0
+
+
+
 

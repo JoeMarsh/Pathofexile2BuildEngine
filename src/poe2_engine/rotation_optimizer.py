@@ -681,19 +681,20 @@ def paid_debuff_cycle(
             return None
     if any(g.life_cost or g.cooldown for g in actions):
         return None
-    # Native Full DPS can include clear-only debuffs. Divide out the exact
-    # witnessed multiplier, then credit just one projectile with the DoT up.
+    # Native Full DPS can include clear-only debuffs (Contagion, Decaying Hex, Poison). Divide out the exact
+    # witnessed multiplier for BOTH Essence Drain-main and Dark Effigy-main, then credit one debuff with the DoT up.
     extra = 0.0
     if partner and main.included_in_full_dps and sum(g.included_in_full_dps for g in groups) == 2:
-        extra = max(0.0, stats.effective_dps - main.own_dps) / partner.debuff_multiplier
+        extra = max(0.0, stats.effective_dps - main.own_dps) / max(1.0, float(partner.debuff_multiplier or 1.0))
     if totem:
-        extra = totem.own_dps  # Preview counts the debuffs on this enemy
+        extra = totem.own_dps / max(1.0, float(totem.debuff_multiplier or 1.0))
 
     pool = mana = max(0.0, stats.mana_unreserved)
     regen = max(0.0, stats.mana_regen)
     active = {g.index: (0.0, 0.0) for g in actions}
     elapsed = damage = spend = waiting = setup = swaps = 0.0
     uses = casts = 0
+    totem_limit = max(1, int(getattr(stats, "active_totem_limit", 0) or 1))
 
     def advance(dt):
         nonlocal elapsed, damage, mana
@@ -712,28 +713,30 @@ def paid_debuff_cycle(
 
     while elapsed < seconds:
         g = min(actions, key=lambda x: active[x.index][1] - x.curse_delay)
-        cast = g.totem_placement_time or 1 / g.speed
+        t_mult = totem_limit if (g is totem or (g is partner and g.totem_placement_time)) else 1
+        cast = (g.totem_placement_time * t_mult) if g.totem_placement_time else (1 / g.speed)
+        g_mana = g.mana_cost * t_mult
         swap = WEAPON_OR_SKILL_SWAP_SECONDS if g.weapon_set == 2 else 0.0
         due = active[g.index][1] - cast - g.curse_delay
         advance(max(swap, due - elapsed))
-        if g.mana_cost > pool or (mana < g.mana_cost and not regen):
+        if g_mana > pool or (mana < g_mana and not regen):
             waiting += seconds - elapsed
             advance(seconds)
             break
-        if mana < g.mana_cost:
-            delay = min(seconds - elapsed, (g.mana_cost - mana) / regen)
+        if mana < g_mana:
+            delay = min(seconds - elapsed, (g_mana - mana) / regen)
             advance(delay)
             waiting += delay
         if elapsed >= seconds:
             break
-        mana -= g.mana_cost
-        spend += g.mana_cost
+        mana -= g_mana
+        spend += g_mana
         advance(cast + g.curse_delay)
         active[g.index] = (elapsed, elapsed + (g.totem_duration or g.duration))
         if g is main:
             casts += 1
         else:
-            uses += 1
+            uses += t_mult
             setup += cast
         advance(swap)
         swaps += 2 * swap
@@ -2089,8 +2092,11 @@ def score_pack_clear_capability(
 
 
 def paid_detonation(stats: BuildStats, witness: GroupWitness, detonator: GemInfo,
-                    *, duration: float = float("inf")) -> BuildStats | None:
-    """Alternate one cloud with one release, without crediting the detonator's hit."""
+                    *, duration: float = float("inf"), fuse_delay: float = 0.0) -> BuildStats | None:
+    """Alternate one cloud with one release, without crediting the detonator's hit.
+
+    Bills any grenade/volley fuse latency (`Gas Grenade` 2.0 s, `Pestilent Volley` 0.6 s) before detonation.
+    """
     from poe2_engine.scoring import realized_cycle_dps_multiplier
 
     if stats.speed <= 0 or witness.speed <= 0 or witness.gem_name != detonator.name:
@@ -2103,7 +2109,8 @@ def paid_detonation(stats: BuildStats, witness: GroupWitness, detonator: GemInfo
         charge = 1 / (witness.speed * realized_cycle_dps_multiplier(detonator, witness.speed))
     if not charge < duration:
         return None
-    rate = 1 / (1 / stats.speed + charge)
+    wait = max(charge, max(0.0, float(fuse_delay or 0.0)))
+    rate = 1 / (1 / stats.speed + wait)
     return replace(
         stats, effective_dps=stats.effective_dps * rate / stats.speed, speed=rate,
         mana_cost=stats.mana_cost + witness.mana_cost + charge * witness.mana_per_second_cost,
@@ -2358,7 +2365,13 @@ def optimize_clear_rotation(
                 cloud = _eval_pack(pair)
                 duration = next((w.duration for w in cloud.group_witnesses
                                  if w.gem_name == main_gem.name and w.weapon_set == paired.active_weapon_set), 0)
-                paid = paid_detonation(paired.stats, trigger, kept_partner_gem, duration=duration)
+                from poe2_engine.official_credit import allowed as _pack_det_allowed
+                _pack_fuse = {"gas grenade": 2.0, "pestilent volley": 0.6}.get(main_gem.name.strip().lower(), 0.0)
+                paid = (
+                    paid_detonation(paired.stats, trigger, kept_partner_gem, duration=duration, fuse_delay=_pack_fuse)
+                    if _pack_det_allowed("gas_cloud_detonation", "", actor=main_gem.name, source="rotation_optimizer")
+                    else None
+                )
                 if paid:
                     paired = replace(paired, stats=paid)
                     from poe2_engine.trigger_rotation import pack_copies

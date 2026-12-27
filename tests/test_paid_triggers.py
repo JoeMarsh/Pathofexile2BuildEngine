@@ -53,14 +53,22 @@ def test_every_crossbow_bolt_pays_the_skill_cost(worker):
 
 
 def test_gas_arrow_explodes_only_with_a_detonator_the_weapon_allows(worker):
-    dps = {(base, gems): probe(worker, base, *gems, autoBestMinionSkill=True, includeInFullDPS=True).effective_dps
-           for base in ("Rattling Sceptre", "Changeling Talisman")
-           for gems in (("Skeletal Sniper",), ("Skeletal Sniper", "Rolling Magma"), ("Skeletal Sniper", "Flame Wall"))}
+    from poe2_engine.research_search import experiment
+
     alone, magma, wall = (("Skeletal Sniper", *x) for x in ((), ("Rolling Magma",), ("Flame Wall",)))
-    assert dps["Rattling Sceptre", alone] > 0
-    assert dps["Rattling Sceptre", magma] == dps["Rattling Sceptre", alone], "Rolling Magma needs a Talisman"
-    assert dps["Rattling Sceptre", wall] == dps["Rattling Sceptre", alone], "Flame Wall is not a Detonator skill"
-    assert dps["Changeling Talisman", magma] > 1.5 * dps["Changeling Talisman", alone]
+    # Official mode: `gas_cloud_detonation` is unverified -> Skeletal Sniper cannot earn unpaid Rolling Magma Explosion.
+    off_alone = probe(worker, "Changeling Talisman", *alone, autoBestMinionSkill=True, includeInFullDPS=True).effective_dps
+    off_magma = probe(worker, "Changeling Talisman", *magma, autoBestMinionSkill=True, includeInFullDPS=True).effective_dps
+    assert off_alone > 0 and off_magma == pytest.approx(off_alone)
+    # Experimental mode: weapon-compatible Detonator unlocks Explosion, incompatible weapon / non-Detonator still blocked!
+    with experiment({"gas_cloud_detonation"}):
+        dps = {(base, gems): probe(worker, base, *gems, autoBestMinionSkill=True, includeInFullDPS=True).effective_dps
+               for base in ("Rattling Sceptre", "Changeling Talisman")
+               for gems in (alone, magma, wall)}
+        assert dps["Rattling Sceptre", alone] > 0
+        assert dps["Rattling Sceptre", magma] == dps["Rattling Sceptre", alone], "Rolling Magma needs a Talisman"
+        assert dps["Rattling Sceptre", wall] == dps["Rattling Sceptre", alone], "Flame Wall is not a Detonator skill"
+        assert dps["Changeling Talisman", magma] > 1.5 * dps["Changeling Talisman", alone]
 
 
 def test_a_detonator_in_a_mirage_does_not_set_off_every_bolt(gd):

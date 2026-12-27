@@ -419,6 +419,10 @@ class BuildStats:
     def effective_es_drain_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
         """Active Energy Shield drain/sec from ESCost, ESPerSecondCost (e.g. Derange), and Covenant of K'Tash (5%/s max ES)."""
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
+        buffs_low = {str(b).lower() for b in (self.active_buffs or ())}
+        cov_drain = (0.05 * max(0.0, self.energy_shield)) if "covenant of k'tash" in buffs_low else 0.0
+        if self.skill_flags.get("channel") and self.es_per_second_cost > 0:
+            return self.es_per_second_cost + cov_drain
         if self.es_per_second_cost > 0 and 0 < self.speed < 0.2:
             rate = min(rate, self.speed)
         hits_per_use = self.hits_per_use()
@@ -427,8 +431,6 @@ class BuildStats:
         if self.es_cost > 0.0 and hits_per_use > 1.0:
             eps = eps / hits_per_use
         ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.es_cost <= 0.0 and eps > 0.0) else 1.0
-        buffs_low = {str(b).lower() for b in (self.active_buffs or ())}
-        cov_drain = (0.05 * max(0.0, self.energy_shield)) if "covenant of k'tash" in buffs_low else 0.0
         return max(per_use, eps * ch_duty) * self.upkeep_share(rate, every_use) + cov_drain
 
     def es_loss_per_sec(self, cast_rate: float) -> float:
@@ -1375,6 +1377,7 @@ class PoBWorker:
         self._mana_tempest_open = False
         self._ice_bite_open = False
         self._kurgals_leash_open = False
+        self._gas_detonation_open = False
         self._has_export_xml_fast: bool | None = None
         self._boot()
 
@@ -1523,6 +1526,15 @@ class PoBWorker:
             self._kurgals_leash_open = open_flag
             self._call_json("ENGINE_KURGALS_LEASH", "1" if open_flag else "0")
 
+    def _set_gas_detonation(self) -> None:
+        """Gate Skeletal Sniper gas cloud Explosion auto-selection behind `gas_cloud_detonation`."""
+        from .official_credit import allowed
+
+        open_flag = bool(allowed("gas_cloud_detonation", "", actor="Gas Cloud Detonation", source="pob_runtime"))
+        if open_flag != self._gas_detonation_open:
+            self._gas_detonation_open = open_flag
+            self._call_json("ENGINE_GAS_DETONATION", "1" if open_flag else "0")
+
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
         if arg and any(name in arg for name in STRIKES_PER_USE):
             self._open_strikes()
@@ -1555,6 +1567,11 @@ class PoBWorker:
             or (arg and any(tok in arg for tok in ("Kurgal's Leash", "KurgalsLeash")))
         ):
             self._set_kurgals_leash()
+        if fn_name != "ENGINE_GAS_DETONATION" and (
+            self._gas_detonation_open
+            or (arg and any(tok in arg for tok in ("Skeletal Sniper", "GasShot", "Gas Arrow")))
+        ):
+            self._set_gas_detonation()
         if self._use_wasm:
             if _WASM_BRIDGE is None:
                 raise PoBRuntimeError("WASM Lua bridge is not registered")

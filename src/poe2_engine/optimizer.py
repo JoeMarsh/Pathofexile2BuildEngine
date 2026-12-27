@@ -1535,10 +1535,12 @@ def _pick_utility_skill_groups(
                         "gems": fb_gems,
                     })
                     added_gem_names.add("frost bomb")
+        from .official_credit import allowed as _sniper_det_allowed
         if (
             mlow == "skeletal sniper"
             and weapon_type.strip().lower() == "talisman"
             and "rolling magma" not in added_gem_names
+            and _sniper_det_allowed("gas_cloud_detonation", "", actor="Skeletal Sniper", source="optimizer")
         ):
             # Only a Detonator skill makes the gas explode. This one needs a Talisman, and no other fits a caster's hands.
             rm_gems = _attach_supports("Rolling Magma", ("Magnified Area II", "Rapid Casting II"), max_sups=2)
@@ -2638,6 +2640,12 @@ def resolve_stat_set_conditions_from_groups(
                 if game_data.gem_has_skill_type(gobj, "EntersReadiedStance"):
                     has_stance = True
     from .official_credit import allowed
+    if has_det and main_gem is not None and game_data is not None:
+        from .gas_rotation import gas_parts
+        if gas_parts(game_data, main_gem) and not allowed(
+            "gas_cloud_detonation", "", actor=main_gem.name, source="optimizer"
+        ):
+            has_det = False
     # Never unlock unthrottled 100%-infused statSets on map-clear pack specs or non-infusion main skills.
     has_infusion = False
     if not for_pack:
@@ -3182,13 +3190,18 @@ def infer_earned_config(
     has_culmination = any("culmination" in n for n in (support_names | equipped_names))
     if not one_button and (mname in ("whirling assault", "tempest flurry", "tempest bell") or has_culmination):
         cfg["multiplierCombo"] = 6
+    from .official_credit import allowed as _burgeon_allowed
     has_burgeon = any("burgeon" in n for n in (support_names | equipped_names))
-    if "channelling" in tags and mname != "oil barrage" and (
-        has_burgeon
-        or main_gem.max_stages > 1
-        or mname in ("plasma blast", "supercharged slam")
+    if (
+        "channelling" in tags
+        and "sustained" not in tags
+        and mname != "oil barrage"
+        and (has_burgeon or main_gem.max_stages > 1 or mname in ("plasma blast", "supercharged slam"))
+        and _burgeon_allowed("burgeon_channel_seconds", "whole_seconds", actor=main_gem.name, source="optimizer")
     ):
         cfg["multiplierChannelling"] = 3
+    else:
+        cfg.pop("multiplierChannelling", None)
     if "minion" in tags and main_count > 1:
         cfg["multiplierMinionsInPresence"] = main_count
 
@@ -3304,12 +3317,16 @@ def infer_earned_config(
         release = release_period(main_gem, next((g for g in group_witnesses if g.index == 1), None), eval_stats.speed)
         hit_speed = 1 / release if release else hit_speed  # one hit per release, not per stage
         channelled = burgeon_seconds(support_names | equipped_names, release)
-        if channelled is not None:
+        if channelled is not None and _burgeon_allowed(
+            "burgeon_channel_seconds", "whole_seconds", actor=main_gem.name, source="optimizer"
+        ):
             cfg["multiplierChannelling"] = channelled
+        else:
+            cfg.pop("multiplierChannelling", None)
     shock_up = _probabilistic_uptime(getattr(eval_stats, "shock_chance", 0.0), hit_speed, 8.0) if eval_stats else 0.0
     ignite_up = _probabilistic_uptime(getattr(eval_stats, "ignite_chance", 0.0), hit_speed, 4.0) if eval_stats else 0.0
     bleed_up = _probabilistic_uptime(getattr(eval_stats, "bleed_chance", 0.0), hit_speed, 5.0) if eval_stats else 0.0
-    poison_up = _probabilistic_uptime(getattr(eval_stats, "poison_chance", 0.0), hit_speed, 2.0) if eval_stats else 0.0
+    poison_up = _probabilistic_uptime(getattr(eval_stats, "poison_chance", 0.0), hit_speed, 4.0) if eval_stats else 0.0
 
     if non_main_shock or (not main_has_ele_focus and (shock_up >= 0.70 or ("lightning" in tags and not eval_stats and not _is_meta_trigger(main_gem)))):
         cfg["conditionEnemyShocked"] = True
@@ -4460,8 +4477,14 @@ def _build_spec_dict(
 
     # Earned channelling & culmination config during live support screening (exclude Oil Barrage and Flameblast,
     # whose real channel duration depends on live speed and is witnessed by `burgeon_seconds` in verifier.py).
-    if "channelling" in set(main_gem.tags) and main_gem.name.lower() not in ("oil barrage", "flameblast") and (
-        any("burgeon" in s.name.lower() for s in supports) or main_gem.max_stages > 1
+    from .official_credit import allowed as _spec_burgeon_allowed
+    _main_tags_low = set(main_gem.tags)
+    if (
+        "channelling" in _main_tags_low
+        and "sustained" not in _main_tags_low
+        and main_gem.name.lower() not in ("oil barrage", "flameblast")
+        and (any("burgeon" in s.name.lower() for s in supports) or main_gem.max_stages > 1)
+        and _spec_burgeon_allowed("burgeon_channel_seconds", "whole_seconds", actor=main_gem.name, source="optimizer")
     ):
         spec_cfg.setdefault("multiplierChannelling", 3)
     if not one_button and any("culmination" in s.name.lower() for s in supports):

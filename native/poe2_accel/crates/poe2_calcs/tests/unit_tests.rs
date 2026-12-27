@@ -93,6 +93,8 @@ fn make_names() -> Vec<String> {
         "PoisonChance",
         "PoisonCanStack",
         "PoisonStacks",
+        "AftershockChance",
+        "AftershockDamage",
         "PhysicalMin",
         "PhysicalMax",
         "FireMin",
@@ -902,5 +904,83 @@ fn test_fake_hit_poison_skills_produce_nonzero_noncrit_poison_dps() {
         "display_skill_poisons_without_hit must earn zero crit inflation: crit={} vs nocrit={}",
         out_burst_crit.poison_dps,
         out_burst_nocrit.poison_dps
+    );
+}
+
+#[test]
+fn test_aftershock_chance_and_fissure_aftershock_damage_more() {
+    let names = make_names();
+    let mut sk = ActiveSkillConfig::default();
+    sk.base_min[0] = 100.0;
+    sk.base_max[0] = 100.0;
+    sk.base_time = 1.0;
+    sk.base_crit = 0.0;
+    sk.flags.attack = true;
+    sk.flags.melee = true;
+    sk.flags.area = true;
+    sk.flags.hit = true;
+    sk.flags.cannot_be_evaded = true;
+
+    let mut env_base = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk.clone(),
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_base = run_full_calc(&mut env_base);
+
+    // 50% AftershockChance with 100% full Aftershock damage -> 1.50x DPS
+    let mut env_full = CalcEnv::new(
+        &names,
+        ModDB::from_mods(
+            names.len(),
+            vec![Mod::new(sid(&names, "AftershockChance"), ModType::Base, 50.0, 0, 0, 0)],
+            vec![],
+            vec![],
+            vec![],
+        ),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk.clone(),
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_full = run_full_calc(&mut env_full);
+    assert!(
+        (out_full.total_dps / out_base.total_dps - 1.50).abs() < 1e-6,
+        "expected 1.50x full aftershock DPS, got {}",
+        out_full.total_dps / out_base.total_dps
+    );
+
+    // 50% AftershockChance with Molten Fissure -40% MORE AftershockDamage -> 1 + 0.50 * 0.60 = 1.30x DPS
+    let mut env_fissure = CalcEnv::new(
+        &names,
+        ModDB::from_mods(
+            names.len(),
+            vec![
+                Mod::new(sid(&names, "AftershockChance"), ModType::Base, 50.0, 0, 0, 0),
+                Mod::new(sid(&names, "AftershockDamage"), ModType::More, -40.0, 0, 0, 0),
+            ],
+            vec![],
+            vec![],
+            vec![],
+        ),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk,
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_fissure = run_full_calc(&mut env_fissure);
+    assert!(
+        (out_fissure.total_dps / out_base.total_dps - 1.30).abs() < 1e-6,
+        "expected 1.30x fissure aftershock DPS, got {}",
+        out_fissure.total_dps / out_base.total_dps
     );
 }

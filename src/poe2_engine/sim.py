@@ -2314,6 +2314,92 @@ class ConvalescenceProbe:
                         for x in (self.mana_cost, self.cast_rate, self.duration, self.cooldown)))
 
 
+# SupportBlasphemyPlayer L20 applies -41% less Curse Effect (`Stats[16094] = -41` -> 0.59x magnitude).
+_BLASPHEMY_CURSE_EFFECT_MULT = 0.59
+_UNTARGETABLE_MINION_NAMES: frozenset[str] = frozenset({"ravenous swarm", "mist raven"})
+_SINGLE_STATIONARY_TOTEM_NAMES: frozenset[str] = frozenset({"dark effigy", "mortar cannon", "spell totem"})
+_LONE_COMPANION_NAMES: frozenset[str] = frozenset({"tamed companion", "wild protector"})
+
+
+def _curse_effective_uptime(
+    stats: BuildStats,
+    buffs_low: set[str] | frozenset[str],
+    curse_name: str,
+    *,
+    aura_up: float,
+    hoc_up: float,
+    hand_up: float,
+) -> tuple[float, bool]:
+    """Return `(effective_uptime_times_effect, via_blasphemy)` for one specific curse.
+
+    Checks `stats.blasphemy_curses` per-curse so an unrelated Blasphemy aura (e.g. Blasphemy +
+    Temporal Chains under Whispers of Doom) never inflates a manual curse, and multiplies
+    Blasphemy-delivered curses by SupportBlasphemyPlayer's L20 -41% less Curse Effect (`0.59x`).
+    """
+    if getattr(stats, "cannot_apply_curses", False) or curse_name not in buffs_low:
+        return 0.0, False
+    blasp_list = {
+        str(c).strip().lower() for c in (getattr(stats, "blasphemy_curses", None) or ()) if c
+    }
+    via_blasp = ("blasphemy" in buffs_low) and ((curse_name in blasp_list) or (not blasp_list))
+    if via_blasp:
+        return aura_up * _BLASPHEMY_CURSE_EFFECT_MULT, True
+    if "hand of chayula" in buffs_low:
+        return hoc_up, False
+    return hand_up, False
+
+
+def _has_credited_blasphemy_qol(stats: BuildStats, buffs_low: set[str] | frozenset[str]) -> bool:
+    """Return True when Blasphemy automates at least one credited curse (not unverified Temporal Chains alone)."""
+    if getattr(stats, "cannot_apply_curses", False) or "blasphemy" not in buffs_low:
+        return False
+    tc_ok = _official_credit.allowed("temporal_chains_slow", "share_packs")
+    credited = _ACTIVE_OFFENSIVE_CURSES | {"enfeeble"} | ({"temporal chains"} if tc_ok else set())
+    blasp_list = {
+        str(c).strip().lower() for c in (getattr(stats, "blasphemy_curses", None) or ()) if c
+    }
+    if blasp_list:
+        return bool(blasp_list & credited)
+    return bool(buffs_low & credited)
+
+
+def _is_eligible_meatshield(
+    gem: GemInfo | None,
+    stats: BuildStats,
+    buffs_low: set[str] | frozenset[str],
+    tags: set[str],
+) -> bool:
+    """Return True only for targetable multi-body minion armies or taunting/multi totems.
+
+    Excludes untargetable minions (`Ravenous Swarm`, `Mist Raven`, `MinionsAreUndamagable`),
+    single stationary non-taunting totems (`Dark Effigy`, `Mortar Cannon`, `Spell Totem`),
+    and lone `count <= 1` Companions (`Tamed Companion`, `Wild Protector`).
+    """
+    gem_name_low = str(getattr(gem, "name", "") or "").strip().lower() if gem is not None else ""
+    desc_low = str(getattr(gem, "description", "") or "").strip().lower() if gem is not None else ""
+    gem_stypes = set(getattr(gem, "skill_types", ()) or ()) if gem is not None else set()
+    is_untargetable = (
+        gem_name_low in _UNTARGETABLE_MINION_NAMES
+        or "MinionsAreUndamagable" in gem_stypes
+        or "untargetable" in desc_low
+        or "undamageable" in desc_low
+    )
+    is_lone_companion = (
+        (gem_name_low in _LONE_COMPANION_NAMES or "companion" in tags)
+        and int(getattr(stats, "active_minion_limit", 0) or 0) <= 1
+    )
+    has_totem_taunt = ("taunt" in desc_low) or any("taunt" in b for b in buffs_low)
+    is_single_non_taunting_totem = (
+        "totem" in tags
+        and not has_totem_taunt
+        and (gem_name_low in _SINGLE_STATIONARY_TOTEM_NAMES or float(getattr(stats, "active_totem_limit", 0.0) or 0.0) <= 1.0)
+    )
+    return (
+        (("minion" in tags) and not is_untargetable and not is_lone_companion)
+        or (("totem" in tags) and not is_single_non_taunting_totem)
+    )
+
+
 class _PreparedBossSetup:
     """Build-invariant boss encounter parameters shared across encounters in a single suite."""
 
@@ -2425,16 +2511,22 @@ class _PreparedBossSetup:
         self.has_time_of_need = "time of need" in buffs_low
         meta_dps_mult = honest_meta_dps_multiplier(main_gem, stats, group_witnesses=group_witnesses)
         self.meta_dps_mult = meta_dps_mult
-        boss_curse_up = (
-            0.0
-            if getattr(stats, "cannot_apply_curses", False)
-            else (1.0 if "blasphemy" in buffs_low else (0.88 if "hand of chayula" in buffs_low else 0.72))
+        tc_boss_eff, tc_boss_blasp = _curse_effective_uptime(
+            stats, buffs_low, "temporal chains", aura_up=1.0, hoc_up=0.88, hand_up=0.72
         )
-        has_temp_chains_boss = boss_curse_up > 0.0 and "temporal chains" in buffs_low and _official_credit.allowed(
-            "temporal_chains_slow", "share_by_hand_boss")
-        has_enfeeble_boss = boss_curse_up > 0.0 and "enfeeble" in buffs_low
-        self.base_boss_interval_mult = (1.0 + 0.15 * boss_curse_up) if has_temp_chains_boss else 1.0
-        self.base_enfeeble_dmg_mult = (1.0 - 0.11 * boss_curse_up) if has_enfeeble_boss else 1.0
+        has_temp_chains_boss = (
+            tc_boss_eff > 0.0
+            and _official_credit.allowed("temporal_chains_slow", "share_by_hand_boss")
+            and (
+                (not tc_boss_blasp)
+                or _official_credit.allowed("blasphemy_aura_exit", "ranged_uptime")
+            )
+        )
+        enf_boss_eff, _enf_boss_blasp = _curse_effective_uptime(
+            stats, buffs_low, "enfeeble", aura_up=1.0, hoc_up=0.88, hand_up=0.72
+        )
+        self.base_boss_interval_mult = (1.0 + 0.15 * tc_boss_eff) if has_temp_chains_boss else 1.0
+        self.base_enfeeble_dmg_mult = (1.0 - 0.11 * enf_boss_eff) if enf_boss_eff > 0.0 else 1.0
 
         self.es_delay_cfg = max(0.5, min(10.0, stats.es_recharge_delay if stats.es_recharge_delay > 0 else self.base_es_delay))
         self.es_recharge_base = max(0.0, stats.es_recharge_rate) if getattr(stats, "es_recharge_applies_to_es", True) else 0.0
@@ -2495,9 +2587,24 @@ class _PreparedBossSetup:
         self.is_passive_dmg = (
             ("minion" in mg_tags)
             or ("totem" in mg_tags)
-            or (working.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and stats.burn is None)
+            or (
+                working.total_dot_dps > stats.effective_dps * 0.55
+                and "duration" in mg_tags
+                and "channelling" not in mg_tags
+                and stats.burn is None
+            )
         )
         ms_bonus = max(0.0, stats.move_speed_mod - 1.0) * 0.35
+        boss_meatshield_ok = (
+            _is_eligible_meatshield(main_gem, stats, buffs_low, mg_tags)
+            and _official_credit.allowed(
+                "minion_deaths_in_boss_fights",
+                "boss_target_share",
+                actor=main_gem.name if main_gem is not None else "Minion",
+                source="sim",
+            )
+        )
+        ranged_kite_fallback = min(0.58, 0.38 + ms_bonus)
 
         def _boss_kite_and_melee(geo: Any, tags: set[str]) -> tuple[bool, float]:
             g_arch = str(getattr(geo, "archetype", "") or "")
@@ -2510,7 +2617,7 @@ class _PreparedBossSetup:
                 g_arch not in ("minion_pack", "totem_summon") and 0.0 < g_range <= 3.5
             )
             if g_arch in ("minion_pack", "totem_summon"):
-                return False, min(0.68, 0.50 + ms_bonus)
+                return False, (min(0.68, 0.50 + ms_bonus) if boss_meatshield_ok else ranged_kite_fallback)
             if g_off_travel:
                 return True, max(0.14, min(0.36, 0.18 + ms_bonus * 0.75))
             range_frac = max(0.0, min(1.0, (g_range - 2.0) / 7.0))
@@ -2525,13 +2632,13 @@ class _PreparedBossSetup:
             is_melee_boss, kite_avoid_p = _boss_kite_and_melee(main_geometry, mg_tags)
         elif "minion" in mg_tags or "totem" in mg_tags:
             is_melee_boss = False
-            kite_avoid_p = min(0.68, 0.50 + ms_bonus)
+            kite_avoid_p = min(0.68, 0.50 + ms_bonus) if boss_meatshield_ok else ranged_kite_fallback
         elif ("melee" in mg_tags) and ("projectile" not in mg_tags):
             is_melee_boss = True
             kite_avoid_p = min(0.42, 0.22 + ms_bonus * 0.85)
         else:
             is_melee_boss = False
-            kite_avoid_p = min(0.58, 0.38 + ms_bonus)
+            kite_avoid_p = ranged_kite_fallback
 
         if partner_geometry is not None and str(getattr(partner_geometry, "archetype", "") or ""):
             p_melee, p_kite = _boss_kite_and_melee(partner_geometry, set())
@@ -2572,7 +2679,11 @@ class _PreparedBossSetup:
         if stats.skill_flags.get("paid_contact_cycle"):
             sg_boss = cadence = 1.0
         is_passive_tick = ("totem" in mg_tags) or (
-            working.total_dot_dps > stats.effective_dps * 0.55 and "duration" in mg_tags and stats.burn is None)
+            working.total_dot_dps > stats.effective_dps * 0.55
+            and "duration" in mg_tags
+            and "channelling" not in mg_tags
+            and stats.burn is None
+        )
         eff_cast_spd = min(0.45, max(0.2, stats.speed)) if is_passive_tick and not stats.placement_share else max(0.2, stats.speed)
         self.casts_this_tick = eff_cast_spd * dt
         self.es_sacrifice_ps = stats.es_sacrifice_per_sec(eff_cast_spd)
@@ -5173,26 +5284,7 @@ def _compute_exposure_profile(
     if (not getattr(stats, "cannot_stun", False)) and float(getattr(stats, "heavy_stun_buildup_avg", 0.0) or 0.0) >= 15.0:
         cc_pack_layers.append(0.40)
         cc_rare_layers.append(0.22)
-    _untargetable_minions = frozenset({"ravenous swarm", "mist raven"})
-    _single_stationary_totems = frozenset({"dark effigy", "mortar cannon", "spell totem"})
-    gem_name_low = str(getattr(pack_gem, "name", "") or "").strip().lower() if pack_gem is not None else ""
-    gem_stypes = set(getattr(pack_gem, "skill_types", ()) or ()) if pack_gem is not None else set()
-    is_untargetable_minion = (
-        gem_name_low in _untargetable_minions
-        or "MinionsAreUndamagable" in gem_stypes
-        or "untargetable" in desc_low
-        or "undamageable" in desc_low
-    )
-    has_totem_taunt = ("taunt" in desc_low) or any("taunt" in b for b in buffs_low)
-    is_single_non_taunting_totem = (
-        "totem" in tags
-        and not has_totem_taunt
-        and (gem_name_low in _single_stationary_totems or float(getattr(stats, "active_totem_limit", 0.0) or 0.0) <= 1.0)
-    )
-    eligible_meatshield_army = (
-        (("minion" in tags) and not is_untargetable_minion)
-        or (("totem" in tags) and not is_single_non_taunting_totem)
-    )
+    eligible_meatshield_army = _is_eligible_meatshield(pack_gem, stats, buffs_low, tags)
     if eligible_meatshield_army and _official_credit.allowed("army_draws_pack_attacks", "share_of_attacks"):
         cc_pack_layers.append(0.50)
         cc_rare_layers.append(0.30)
@@ -5477,7 +5569,13 @@ def _first_clear_seconds(gem, stats: BuildStats, coverage: float, geometry, dela
     """Shortest time a skill needs on a pack: a curse has to expire, a charge has to fill, a setup has to be paid.
     Quick skills that cover the screen go down to 0.18 seconds."""
     buffs_low = delivery_buffs(stats)
-    seconds = 0.32 if "blasphemy" in buffs_low and not getattr(stats, "cannot_apply_curses", False) else 0.35
+    blasp_list = {str(c).strip().lower() for c in (getattr(stats, "blasphemy_curses", None) or ()) if c}
+    has_blasp_off = (
+        "blasphemy" in buffs_low
+        and not getattr(stats, "cannot_apply_curses", False)
+        and (bool(blasp_list & _ACTIVE_OFFENSIVE_CURSES) if blasp_list else bool(buffs_low & _ACTIVE_OFFENSIVE_CURSES))
+    )
+    seconds = 0.32 if has_blasp_off else 0.35
     if coverage >= 6.5 and stats.speed >= 2.0:
         seconds = max(0.18, 0.35 - min(0.17, (coverage - 5.5) * 0.025))
     if gem is not None:
@@ -5959,8 +6057,8 @@ class _PreparedMapOption:
         "life_recharge_map_ps", "es_cap", "meta_dps_mult",
         "phys_mh", "ele_mh", "chaos_mh", "phys_damage", "ele_damage", "chaos_damage", "life_only",
         "sg_pack", "pack_rot", "sk_up_pack", "sk_up_times_rot", "base_eff_dps",
-        "has_off_curse_map", "base_pack_curse_factor", "base_map_curse_up",
-        "has_temp_chains_buff", "temp_chains_allowed", "has_enfeeble_buff",
+        "has_off_curse_map", "base_pack_curse_factor", "base_tc_curse_up", "base_enf_curse_up",
+        "has_temp_chains_buff", "tc_via_blasphemy", "temp_chains_allowed", "has_enfeeble_buff",
         "base_pack_min_clear_s", "needs_cooldown_check",
         "exp_prof", "use_setup_s", "first_hit_s", "init_cov_frac", "base_cc_pack_frac",
         "range_buffer_base", "neutralize_rate",
@@ -6208,15 +6306,21 @@ class _PreparedMapOption:
         self.sk_up_times_rot = sk_up_pack * pack_rot
         self.base_eff_dps = base_eff_dps
 
-        has_blasphemy_map = "blasphemy" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
-        has_hoc_map = "hand of chayula" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
         has_off_curse_map = bool(buffs_low & _ACTIVE_OFFENSIVE_CURSES) and not getattr(stats, "cannot_apply_curses", False)
         self.has_off_curse_map = has_off_curse_map
         self.base_pack_curse_factor = _pack_curse_factor(stats, buffs_low)
-        self.base_map_curse_up = 0.0 if getattr(stats, "cannot_apply_curses", False) else (1.0 if has_blasphemy_map else (0.75 if has_hoc_map else 0.30))
-        self.has_temp_chains_buff = "temporal chains" in buffs_low
+        tc_map_eff, tc_map_blasp = _curse_effective_uptime(
+            stats, buffs_low, "temporal chains", aura_up=1.0, hoc_up=0.75, hand_up=0.30
+        )
+        enf_map_eff, _enf_map_blasp = _curse_effective_uptime(
+            stats, buffs_low, "enfeeble", aura_up=1.0, hoc_up=0.75, hand_up=0.30
+        )
+        self.base_tc_curse_up = tc_map_eff
+        self.base_enf_curse_up = enf_map_eff
+        self.has_temp_chains_buff = tc_map_eff > 0.0
+        self.tc_via_blasphemy = tc_map_blasp
         self.temp_chains_allowed: bool | None = None
-        self.has_enfeeble_buff = "enfeeble" in buffs_low
+        self.has_enfeeble_buff = enf_map_eff > 0.0
 
         self.base_pack_min_clear_s = _first_clear_seconds(pack_gem, stats, coverage, pack_geometry, pack_action_delay_s, selected_pack_mode)
         self.needs_cooldown_check = (
@@ -6522,22 +6626,25 @@ def simulate_map_run(
         eff_dps = 1.0
 
     pack_curse_factor = mprep.base_pack_curse_factor
-    map_curse_up = mprep.base_map_curse_up
-    if device:
-        map_curse_up *= 1 - device["curseLoss"]
+    curse_loss_scale = (1.0 - device["curseLoss"]) if device else 1.0
+    tc_curse_up = mprep.base_tc_curse_up * curse_loss_scale
+    enf_curse_up = mprep.base_enf_curse_up * curse_loss_scale
     pack_inc_dmg_mult = 1.0
     rare_inc_dmg_mult = 1.0
-    if mprep.has_temp_chains_buff and map_curse_up > 0.0:
+    if mprep.has_temp_chains_buff and tc_curse_up > 0.0:
         tc_ok = mprep.temp_chains_allowed
         if tc_ok is None:
-            tc_ok = _official_credit.allowed("temporal_chains_slow", "share_packs")
+            tc_ok = _official_credit.allowed("temporal_chains_slow", "share_packs") and (
+                (not mprep.tc_via_blasphemy)
+                or _official_credit.allowed("blasphemy_aura_exit", "ranged_uptime")
+            )
             mprep.temp_chains_allowed = tc_ok
         if tc_ok:
-            pack_inc_dmg_mult *= (1.0 - 0.22 * map_curse_up)
-            rare_inc_dmg_mult *= (1.0 - 0.16 * map_curse_up)
-    if mprep.has_enfeeble_buff and map_curse_up > 0.0:
-        pack_inc_dmg_mult *= (1.0 - 0.21 * map_curse_up)
-        rare_inc_dmg_mult *= (1.0 - 0.18 * map_curse_up)
+            pack_inc_dmg_mult *= (1.0 - 0.22 * tc_curse_up)
+            rare_inc_dmg_mult *= (1.0 - 0.16 * tc_curse_up)
+    if mprep.has_enfeeble_buff and enf_curse_up > 0.0:
+        pack_inc_dmg_mult *= (1.0 - 0.21 * enf_curse_up)
+        rare_inc_dmg_mult *= (1.0 - 0.18 * enf_curse_up)
 
     pack_min_clear_s = mprep.base_pack_min_clear_s
     if mprep.needs_cooldown_check:
@@ -7725,6 +7832,19 @@ def simulate_map_run(
                         total_mana_starved += 1
                         _rthr = available / need
                         t_rare = est_rare / (0.28 if _rthr < 0.28 else _rthr)
+                if rare_pays_es and max_es > 0.0 and rare_es_drain > 0.1:
+                    es_need = rare_es_drain * est_rare
+                    es_avail = es + (es_regen + es_leech) * sc_rec * est_rare
+                    if es_need > es_avail + 1e-6:
+                        es_short = es_need - es_avail
+                        es_rech_rate = es_recharge_map_ps * sc_rec
+                        if es_rech_rate > 1.0:
+                            t_es = est_rare + es_delay_cfg + es_short / es_rech_rate
+                        else:
+                            _ethr = es_avail / es_need
+                            t_es = est_rare / (0.28 if _ethr < 0.28 else _ethr)
+                        if t_es > t_rare:
+                            t_rare = t_es
                 if t_rare > boss_timeout_s:
                     pack_t += _give_up()
                     break
@@ -8363,10 +8483,13 @@ def _run_map_suite_native_batch(
             opt0_skill = mprep.selected_pack_skill
 
         tc_active = False
-        if mprep.has_temp_chains_buff and mprep.base_map_curse_up > 0.0:
+        if mprep.has_temp_chains_buff and mprep.base_tc_curse_up > 0.0:
             tc_ok = mprep.temp_chains_allowed
             if tc_ok is None:
-                tc_ok = _official_credit.allowed("temporal_chains_slow", "share_packs")
+                tc_ok = _official_credit.allowed("temporal_chains_slow", "share_packs") and (
+                    (not mprep.tc_via_blasphemy)
+                    or _official_credit.allowed("blasphemy_aura_exit", "ranged_uptime")
+                )
                 mprep.temp_chains_allowed = tc_ok
             tc_active = bool(tc_ok)
 
@@ -9042,7 +9165,7 @@ def simulate_build_suite(
     buffs_low = delivery_buffs(map_s)
     ms_qol = min(50.0, max(0.0, (float(map_s.move_speed_mod or 1.0) - 0.90) * 90.0))
     cov_qol = min(40.0, max(0.0, (t15_map.coverage_factor - 1.5) * 6.0))
-    auto_qol = 10.0 if ("blasphemy" in buffs_low or "hand of chayula" in buffs_low) else 5.0
+    auto_qol = 10.0 if (_has_credited_blasphemy_qol(map_s, buffs_low) or "hand of chayula" in buffs_low) else 5.0
     qol_sim_score = min(100.0, ms_qol + cov_qol + auto_qol)
 
     # Separate role ratings (always preserved so great mappers / bossers / tanks stay visible!)

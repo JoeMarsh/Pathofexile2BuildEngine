@@ -6,6 +6,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from poe2_engine import official_credit as _official_credit
 from poe2_engine.config import BudgetTier
 from poe2_engine.data_extractor import GemInfo, load_game_constants
 from poe2_engine.pob_runtime import EvaluationResult
@@ -645,15 +646,22 @@ def score_evaluation(
         eff_total_ehp *= ci_mom_strip
 
     # Enfeeble: PoB2 gives it nothing in TotalEHP or MaxHitTaken. Temporal Chains does not change the size of a hit.
-    # Credit honestly scaled by delivery reliability (100% Blasphemy aura, 75% Hand of Chayula dash, 45% manual delayed cast).
+    # Check per-curse `blasphemy_curses` so manual Enfeeble does NOT inherit unrelated Blasphemy delivery,
+    # and apply SupportBlasphemyPlayer's -41% less Curse Effect (0.59x @ L20) when Blasphemy-delivered.
     buffs_low_sc = delivery_buffs(s)
+    blasp_curses_sc = {
+        str(c).strip().lower() for c in (getattr(s, "blasphemy_curses", None) or ()) if c
+    }
     if not getattr(s, "cannot_apply_curses", False):
-        def_curse_up = (
-            1.0
-            if "blasphemy" in buffs_low_sc
-            else (0.75 if "hand of chayula" in buffs_low_sc else 0.45)
-        )
         if "enfeeble" in buffs_low_sc:
+            enf_via_blasp = ("blasphemy" in buffs_low_sc) and (
+                ("enfeeble" in blasp_curses_sc) or (not blasp_curses_sc)
+            )
+            def_curse_up = (
+                0.59
+                if enf_via_blasp
+                else (0.75 if "hand of chayula" in buffs_low_sc else 0.45)
+            )
             enf_mh_mult = 1.0 / max(0.75, 1.0 - 0.11 * def_curse_up)
             eff_phys_max_hit *= enf_mh_mult
             eff_ele_max_hit *= enf_mh_mult
@@ -725,7 +733,10 @@ def score_evaluation(
     )
     mana_recovery = max(0.0, s.mana_regen) + max(0.0, s.mana_leech_rate) + max(0.0, s.mana_on_hit_rate)
     # Duration Chaos DoTs refresh every ~3-4s; active PoE2 1.0 totems with placement_share pay every slam/cast cost (mirrors sim.py:2409).
-    is_refresh_cadence = ("totem" in tags) or (s.total_dot_dps > s.effective_dps * 0.55 and "duration" in tags)
+    # Continuous channelled DoT beams (e.g. Soul Extraction) are NOT passive refresh cadences!
+    is_refresh_cadence = ("totem" in tags) or (
+        s.total_dot_dps > s.effective_dps * 0.55 and "duration" in tags and "channelling" not in tags
+    )
     eff_cast_rate = (
         min(0.45, max(0.2, s.speed))
         if is_refresh_cadence and not float(getattr(s, "placement_share", 0.0) or 0.0)
@@ -835,16 +846,22 @@ def score_evaluation(
 
     # Action-Economy & QoL Automation incentive:
     # Self-cast curses suffer cast lock + 1.5s ground activation delay (3.0s with Whispers of Doom) and 0% white-pack uptime;
-    # Blasphemy (0-button 100% pack/boss aura) and Hand of Chayula (1-dash Curse + Mark)
-    # eliminate button bloat and pack setup friction.
+    # Blasphemy and Hand of Chayula eliminate button bloat and pack setup friction.
+    # Do NOT award Blasphemy QoL credit for unverified Temporal Chains while `temporal_chains_slow` is uncredited!
+    _tc_qol_ok = _official_credit.allowed("temporal_chains_slow", "share_packs")
     _known_curses_sc = {
         "despair", "elemental weakness", "vulnerability", "flammability",
-        "conductivity", "hypothermia", "temporal chains", "enfeeble",
-    }
+        "conductivity", "hypothermia", "enfeeble",
+    } | ({"temporal chains"} if _tc_qol_ok else set())
+    credited_blasp_curses = (
+        {c for c in blasp_curses_sc if c in _known_curses_sc}
+        if blasp_curses_sc
+        else (buffs_low_sc & _known_curses_sc)
+    )
     n_equipped_curses = 0 if s.cannot_apply_curses else len(buffs_low_sc & _known_curses_sc)
     automation_qol_bonus = 0.0
-    if "blasphemy" in buffs_low_sc and n_equipped_curses >= 1:
-        automation_qol_bonus += 7.5 if len(set(s.blasphemy_curses)) >= 2 else 5.5
+    if "blasphemy" in buffs_low_sc and credited_blasp_curses:
+        automation_qol_bonus += 7.5 if len(credited_blasp_curses) >= 2 else 5.5
     elif "hand of chayula" in buffs_low_sc:
         automation_qol_bonus += 4.5
     elif n_equipped_curses >= 1:

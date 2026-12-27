@@ -1215,6 +1215,26 @@ pub fn map_run_packs_and_rares(
                     t_rare = est_rare / throttle;
                 }
             }
+            if p.rare_pays_es != 0 && p.max_es > 0.0 && p.rare_es_drain > 0.1 {
+                let es_need = p.rare_es_drain * est_rare;
+                let es_avail = st.es + (p.es_regen + p.es_leech) * p.sc_rec * est_rare;
+                if es_need > es_avail + 1e-6 {
+                    let es_short = es_need - es_avail;
+                    let es_rech_rate = p.es_recharge_map_ps * p.sc_rec;
+                    let t_es = if es_rech_rate > 1.0 {
+                        est_rare + p.es_delay_cfg + es_short / es_rech_rate
+                    } else {
+                        let mut ethr = es_avail / es_need;
+                        if ethr < 0.28 {
+                            ethr = 0.28;
+                        }
+                        est_rare / ethr
+                    };
+                    if t_es > t_rare {
+                        t_rare = t_es;
+                    }
+                }
+            }
             if t_rare > p.boss_timeout_seconds {
                 st.dead = true;
                 if !st.had_death {

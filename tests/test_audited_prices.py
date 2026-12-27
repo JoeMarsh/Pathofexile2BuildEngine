@@ -708,11 +708,14 @@ def test_kurgals_leash_needs_a_command_that_a_lone_boss_allows(worker):
 
 
 def test_bombs_of_a_skeletal_arsonist_do_not_explode_gas_clouds(worker):
+    from poe2_engine.research_search import experiment
     gems = lambda name: dict(gems=[dict(name=name, level=20, quality=0)], includeInFullDPS=name == "Skeletal Sniper", autoBestMinionSkill=True)
     talisman = [{"slot": "Weapon 1", "raw": "Rarity: NORMAL\nChangeling Talisman\nImplicits: 0"}]
     sniper = lambda *others: price(worker, gems("Skeletal Sniper"), *map(gems, others), items=talisman).stats.effective_dps
     alone = sniper()
-    assert alone > 0 and sniper("Skeletal Arsonist") == alone and sniper("Rolling Magma") > 1.5 * alone
+    assert alone > 0 and sniper("Skeletal Arsonist") == alone and sniper("Rolling Magma") == alone
+    with experiment({"gas_cloud_detonation"}):
+        assert sniper("Skeletal Arsonist") == alone and sniper("Rolling Magma") > 1.5 * alone
 
 
 def test_hand_of_chayula_is_a_strike_that_breaks_the_crystal(gd):
@@ -1781,7 +1784,9 @@ def test_a_strong_life_flask_helps_to_pay_life_costs():
 
 
 def test_burgeon_counts_the_full_seconds_of_a_release(gd):
-    """The search assumed three seconds and the verifier dropped them, so the support paid nothing."""
+    """Official mode grants zero unverified Burgeon credit; experimental mode counts the full release seconds."""
+    from poe2_engine.research_search import experiment
+
     burgeon = gd.find_gem("Burgeon II")
 
     def seconds(skill, speed, stages, supports=(burgeon,)):
@@ -1789,9 +1794,12 @@ def test_burgeon_counts_the_full_seconds_of_a_release(gd):
         earned, _ = witness_earned_config({"multiplierChannelling": 3}, gd.find_gem(skill), [], [], stats(speed=speed),
                                           group_witnesses=[main], supports=list(supports), game_data=gd)
         return earned.get("multiplierChannelling")
-    assert seconds("Flameblast", 4.44, 10) == 2 and seconds("Flameblast", 8.8, 10) == 1
-    assert seconds("Flameblast", 11., 10) == 0, "released before the first second is over"
-    assert seconds("Flameblast", 4.44, 10, ()) is None and seconds("Fireball", 1., 0) is None
+    # Official mode: `burgeon_channel_seconds` is unverified -> never injects multiplierChannelling.
+    assert seconds("Flameblast", 4.44, 10) is None
+    with experiment({"burgeon_channel_seconds"}):
+        assert seconds("Flameblast", 4.44, 10) == 2 and seconds("Flameblast", 8.8, 10) == 1
+        assert seconds("Flameblast", 11., 10) == 0, "released before the first second is over"
+        assert seconds("Flameblast", 4.44, 10, ()) is None and seconds("Fireball", 1., 0) is None
 
 
 def test_burgeon_raises_the_damage_of_a_paid_channel(worker, gd):

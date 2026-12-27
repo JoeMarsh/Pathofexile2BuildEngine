@@ -403,10 +403,16 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 				end
 			end
 		end)
-		-- 2) Clear base_skill_show_average_damage_instead_of_dps display flag so DPS calculations match engine_bridge.
+		-- 2) Clear base_skill_show_average_damage_instead_of_dps display flag so DPS calculations match engine_bridge,
+		--    and map active_skill_aftershock_damage_+%_final -> AftershockDamage MORE (fissure_aftershock_damage parity).
 		pcall(function()
 			if data and data.skillStatMap then
 				data.skillStatMap["base_skill_show_average_damage_instead_of_dps"] = {}
+				if not data.skillStatMap["active_skill_aftershock_damage_+%_final"] and modLib and modLib.createMod then
+					data.skillStatMap["active_skill_aftershock_damage_+%_final"] = {
+						modLib.createMod("AftershockDamage", "MORE", nil, "", 0, 0),
+					}
+				end
 			end
 		end)
 		-- 3) Cold Exposure support duration is in ms (`div = 1000` -> 8 s, not 8000 s).
