@@ -150,7 +150,7 @@ def test_verified_rules_zero_unverified_credit_and_python_parity() -> None:
     expected_doom = min(2.5, 2.7) * cfg_on.doom_blast_rate * 100_000.0
     assert tb_toads[0]["effective_dps"] == pytest.approx(expected_base + expected_doom, rel=1e-5)
     assert tb_toads[1]["effective_dps"] == pytest.approx(expected_base, rel=1e-5)
-    assert tb_toads[2]["effective_dps"] == pytest.approx(400_000.0, rel=1e-9)
+    assert tb_toads[2]["effective_dps"] == pytest.approx(0.0, abs=1e-9)
 
     # 3. Herald of Chayula Decay: Ethereal Knives earns cautious 0.25 share; Whirling Blades earns ZERO!
     ek_st = _base_eval_stats(

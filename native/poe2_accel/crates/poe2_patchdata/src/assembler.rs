@@ -2087,6 +2087,44 @@ impl PatchData {
                 )
             };
 
+        let shots_per_reload = if is_crossbow {
+            let mut bolts = 0.0f64;
+            if let Some(bolt_sid) = self.find_stat_id("CrossbowBoltCount") {
+                for m in s_mods.iter() {
+                    if m.stat_id == bolt_sid && m.kind() == ModType::Base {
+                        bolts += m.value;
+                    }
+                }
+                if bolts <= 0.0 {
+                    // Older `patch_data.bin` stores `CrossbowBoltCount` on the sibling `<Name>AmmoPlayer` gem.
+                    let ge_id = self.str_by_id(gem.granted_id_str_id);
+                    if let Some(stem) = ge_id.strip_suffix("Player") {
+                        let ammo_id = alloc::format!("{stem}AmmoPlayer");
+                        if let Some(ammo_gem) = self
+                            .gems
+                            .iter()
+                            .find(|g| self.str_by_id(g.granted_id_str_id) == ammo_id)
+                        {
+                            let a_max = ammo_gem.level_count.max(1) as usize;
+                            let a_off = eff_level.saturating_sub(1).min(a_max - 1);
+                            if let Some(ammo_lvl) =
+                                self.gem_levels.get((ammo_gem.level_start as usize) + a_off)
+                            {
+                                for rm in self.mod_slice(ammo_lvl.mod_start, ammo_lvl.mod_len) {
+                                    if rm.stat_id == bolt_sid && rm.mod_type == ModType::Base as u8 {
+                                        bolts += rm.value as f64;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            f64_max(1.0, bolts)
+        } else {
+            0.0
+        };
+
         let cfg = ActiveSkillConfig {
             main_socket_group: 1,
             skill_name: String::from(self.str_by_id(gem.name_str_id)),
@@ -2173,7 +2211,7 @@ impl PatchData {
             max_hit_rate_per_enemy: 0.0,
             time_override: 0.0,
             reload_time: if is_crossbow { weapon1.reload_time } else { 0.0 },
-            shots_per_reload: if is_crossbow { 1.0 } else { 0.0 },
+            shots_per_reload,
             additional_attack_time: glvl.additional_attack_time as f64,
             attack_speed_multiplier: glvl.attack_speed_mult as f64,
             attack_speed_final: 0.0,

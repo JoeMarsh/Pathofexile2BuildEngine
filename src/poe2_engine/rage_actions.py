@@ -218,9 +218,11 @@ def rage_schedule(
         kind = "armour"
     elif stance:
         opener, uses, count, kind = stance, 1, 1, "stance"
-    else:
+    elif not (paid and getattr(paid, "is_consume_payoff", False) and not getattr(paid, "primer_group_index", 0)):
         opener = next((w for w in partners if w.label.lower().startswith("combo (")), None)
         uses, count, kind = 1, max(1, round(4 * scale / attack.duration)), "combo"
+    else:
+        opener = None
     if opener:
         dt = scale / opener.speed
         setup = _use(opener, dt, _contact(opener, dt))

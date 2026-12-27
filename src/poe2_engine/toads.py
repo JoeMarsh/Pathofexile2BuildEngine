@@ -44,7 +44,7 @@ CURSE_NAMES: frozenset[str] = frozenset({
     "temporal chains",
     "vulnerability",
     "flammability",
-    "frostbite",
+    "hypothermia",
     "conductivity",
 })
 

@@ -936,8 +936,12 @@ def witness_earned_config(
         "vulnerability", "enfeeble", "temporal chains", "elemental weakness",
     }
     if (equipped_names & curse_set) and not stats.cannot_apply_curses and "rakiata's flow" not in sup_set:
-        cfg["conditionEnemyCursed"] = True
-        cfg["conditionCursedEnemyRecently"] = True
+        _has_blasphemy_v = "blasphemy" in equipped_names or bool(getattr(stats, "blasphemy_curses", None))
+        if _has_blasphemy_v or _credit_allowed(
+            "manual_curse_boss_uptime", "uptime", actor="Curse", source="verifier"
+        ):
+            cfg["conditionEnemyCursed"] = True
+            cfg["conditionCursedEnemyRecently"] = True
     if has_manual_recent_mark(utility_groups, group_witnesses, one_button=one_button, game_data=game_data):
         cfg["conditionCastMarkRecently"] = True
     if bool(skill_flags.get("warcry")) or "warcry" in tags or any(n.endswith(" cry") for n in equipped_names):
@@ -994,9 +998,14 @@ def witness_earned_config(
     if requires_wall_shatter(main_gem) and freeze_dc.shatter_group_index > 1:
         cfg["conditionShieldWallSlammed"] = True
     if mlow == "incendiary shot":
-        cfg["incendiaryShotFragmentsHit"] = max(
-            1, int(round(shotgun_overlap_factor(stats.projectile_count, can_shotgun=True, spread_std_dev=9.0, target="pinnacle")))
-        )
+        from .official_credit import cautious_rate as _ver_cautious_rate
+
+        if _credit_allowed("overlap_single_ignite", "merged_hit", actor=main_gem.name, source="verifier"):
+            cfg["incendiaryShotFragmentsHit"] = max(
+                1, int(round(float(_ver_cautious_rate("overlap_single_ignite")) * float(stats.projectile_count or 1.0)))
+            )
+        else:
+            cfg["incendiaryShotFragmentsHit"] = 1
 
     if any(n in equipped_names for n in ("inexorable critical", "inexorable critical i", "inexorable critical ii")):
         cfg["SecondsSinceInevitableCrit"] = max(1, int(round(1.0 / hit_speed)))
@@ -1655,9 +1664,21 @@ def verify_build_spec(
         "hazardTriggersPerSecond",
         "conditionUsedSkillFromReadyStanceRecently",
         "conditionEnemySunderedArmour",
+        "pustuleDamageTaken",
+        "conditionEnemyHasOpenWeakness",
+        "conditionOpenWeaknessEnemyPresence",
+        "conditionEnemyFireExposure",
+        "conditionEnemyColdExposure",
+        "conditionEnemyLightningExposure",
     ):
         if orig_cfg.get(key) and not witnessed_cfg.get(key):
             _add_violation(f"unearned_condition:{key}", "clear_unearned_condition")
+    for num_key in ("configResonanceCount", "multiplierTailwind"):
+        req_num = orig_cfg.get(num_key)
+        if isinstance(req_num, (int, float)) and not isinstance(req_num, bool) and float(req_num) > 0.0:
+            wit_num = float(witnessed_cfg.get(num_key) or 0.0)
+            if float(req_num) > wit_num + 1e-6:
+                _add_violation(f"unearned_condition:{num_key}", "clear_unearned_condition")
     if orig_cfg.get("conditionEnemyShocked") and not witnessed_cfg.get("conditionEnemyShocked"):
         _add_violation("unearned_condition:conditionEnemyShocked", "clear_unearned_shock")
     if orig_cfg.get("conditionEnemyFrozen") and not witnessed_cfg.get("conditionEnemyFrozen"):

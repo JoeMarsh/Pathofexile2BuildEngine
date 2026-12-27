@@ -47,21 +47,28 @@ def test_wall_uses_the_selected_partner_and_defers_generation_until_shatter(gd):
 
 
 def test_delayed_contacts_keep_misses_and_obey_patch_capacity(gd):
+    from poe2_engine.research_search import experiment
+
     gem = gd.find_gem("Earthquake")
     group = GroupWitness(1, "", gem.name, speed=1, rage_on_hit=1, hit_chance=90,
                          rage_on_ignite=2, ignite_chance=50, detonation_time=4, detonation_limit=2)
-    seq = rage_schedule(gem, stats(), [group], gd)
-    assert seq.indices == (1,)
-    assert seq.weights == (1,)
-    assert [[h.offset for h in a.hits] for a in seq.actions] == [[1, 5]]
-    trace = simulate_rage(seq.rules, seq.actions, seconds=8)
-    # Impact on seconds one and two fills both slots until seconds five and six.
-    assert sum(p for _, p in trace.actions[0].detonation_probabilities) == pytest.approx(2/8)
-    for action in seq.actions:
-        for h in action.hits:
-            assert (h.gain, h.chance, h.ignite_gain, h.ignite_chance) == (1, 0.9, 2, 0.5)
-    no_limit = rage_schedule(gem, stats(), [replace(group, detonation_limit=0)], gd)
-    assert len(no_limit.actions[0].hits) == 1
+    seq_off = rage_schedule(gem, stats(), [group], gd)
+    assert seq_off.indices == (1,)
+    assert seq_off.weights == (1,)
+    assert [[h.offset for h in a.hits] for a in seq_off.actions] == [[1]]
+    with experiment({"own_second_part"}):
+        seq = rage_schedule(gem, stats(), [group], gd)
+        assert seq.indices == (1,)
+        assert seq.weights == (1,)
+        assert [[h.offset for h in a.hits] for a in seq.actions] == [[1, 5]]
+        trace = simulate_rage(seq.rules, seq.actions, seconds=8)
+        # Impact on seconds one and two fills both slots until seconds five and six.
+        assert sum(p for _, p in trace.actions[0].detonation_probabilities) == pytest.approx(2/8)
+        for action in seq.actions:
+            for h in action.hits:
+                assert (h.gain, h.chance, h.ignite_gain, h.ignite_chance) == (1, 0.9, 2, 0.5)
+        no_limit = rage_schedule(gem, stats(), [replace(group, detonation_limit=0)], gd)
+        assert len(no_limit.actions[0].hits) == 1
 
 
 def test_pay_once_for_twelve_contacts_and_honour_the_hit_lockout(gd):

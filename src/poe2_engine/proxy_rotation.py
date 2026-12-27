@@ -67,6 +67,7 @@ class ProxyActor:
     destroy_on_hit: bool = False
     tags: tuple[str, ...] = ()
     stat_ids: tuple[str, ...] = ()
+    weapon_types: tuple[str, ...] = ()
 
     @property
     def effective_action_s(self) -> float:
@@ -125,6 +126,7 @@ def proxy_actor_from_witness(
     destroy_on_hit: bool = False,
     unlimited_bell_hits: bool = False,
     chains: int | None = None,
+    weapon_types: tuple[str, ...] = (),
 ) -> ProxyActor:
     """Convert a PoB2 `GroupWitness` (and optional `ResolvedSkillGeometry`) into a `ProxyActor`.
 
@@ -189,6 +191,7 @@ def proxy_actor_from_witness(
         destroy_on_hit=destroy_on_hit,
         tags=tags,
         stat_ids=stat_ids,
+        weapon_types=tuple(weapon_types),
     )
 
 
@@ -393,6 +396,30 @@ def price_proxy_rotation(
             consumer.speed <= 0 or {"herald", "warcry"} & set(consumer.tags)):
         # Some Heralds and Warcries carry the tag "attack". Nobody swings anything with them.
         eligible, why = False, "consumer_never_strikes"
+    if eligible and (
+        rule.id == "tempest_bell_strike_shockwave"
+        or (
+            rule.pricing_constraints.interaction_mode == "shockwave_on_hit"
+            and (
+                obj.skill_name.strip().lower() == "tempest bell"
+                or "combo_only_stacks_from_hits_with_weapon_restriction" in set(obj.stat_ids)
+            )
+        )
+    ):
+        co_tags_low = {str(t).strip().lower() for t in (consumer.tags or ())}
+        co_wtypes_low = {str(w).strip().lower() for w in (consumer.weapon_types or ())}
+        if "strike" not in co_tags_low:
+            eligible, why = False, "consumer_requires_strike"
+        elif (
+            spawner.weapon_set > 0
+            and consumer.weapon_set > 0
+            and spawner.weapon_set != consumer.weapon_set
+        ):
+            eligible, why = False, "weapon_set_mismatch"
+        elif co_wtypes_low and not any(
+            w in ("staff", "quarterstaff", "warstaff") or "quarterstaff" in w for w in co_wtypes_low
+        ):
+            eligible, why = False, "weapon_restriction_mismatch"
     if not eligible or not _endpoints_match(rule, obj, consumer):
         why = why or "endpoint_mismatch"
         decisions.append(decision(rule, "eligibility", obj.skill_name, consumer.name, allowed=False,

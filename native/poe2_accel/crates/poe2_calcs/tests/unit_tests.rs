@@ -254,7 +254,28 @@ fn test_calc_triggers_tick_quantization_and_meta_energy() {
     assert!((coc.effective_trigger_rate - 2.0).abs() < 1e-9);
     assert!(!coc.mana_limited);
 
-    // Cast on Elemental Ailment (keep excess): 100/40 = 2.5 events/trigger -> 6 / 2.5 = 2.4/s
+    // Cast on Elemental Ailment (default keep_excess_energy=false matches PoB2 Preview CalcTriggers.lua:468!):
+    // 100/40 -> ceil(2.5) = 3 events/trigger -> raw_rate = 6 / 3 = 2.0/s (excess discarded!)
+    let coea_default = calc_meta_gem_trigger(&MetaTriggerInput {
+        kind: MetaTriggerKind::CastOnElementalAilment,
+        max_energy: 100.0,
+        invocation_capacity: 0.0,
+        invocation_cooldown: 0.0,
+        base_energy_per_event: 40.0,
+        event_rate: 6.0,
+        energy_mult: 1.0,
+        source_energy_mult: 1.0,
+        keep_excess_energy: false,
+        refund_chance_pct: 0.0,
+        consume_half_chance_pct: 0.0,
+        skill_cooldown: 0.0,
+        mana_regen_per_sec: 1000.0,
+        skill_mana_cost: 20.0,
+    });
+    assert!((coea_default.raw_trigger_rate - 2.0).abs() < 1e-9);
+    assert!((coea_default.effective_trigger_rate - 2.0).abs() < 1e-9);
+
+    // Explicit keep_excess_energy=true (e.g. Invocation): 100/40 = 2.5 events/trigger -> 6 / 2.5 = 2.4/s
     let coea = calc_meta_gem_trigger(&MetaTriggerInput {
         kind: MetaTriggerKind::CastOnElementalAilment,
         max_energy: 100.0,
@@ -1306,5 +1327,59 @@ fn test_minion_cooldown_and_detonation_limit_parity() {
         (out_r_short.speed - 1.0).abs() < 1e-4,
         "expected Short Fuse FireDjinn clamped to 1.0/s officially, got {}",
         out_r_short.speed
+    );
+}
+
+#[test]
+fn test_double_hits_when_dw_deals_both_hands_not_half() {
+    let names = make_names();
+    let mut sk_alt = ActiveSkillConfig::default();
+    sk_alt.flags.attack = true;
+    sk_alt.flags.melee = true;
+    sk_alt.flags.hit = true;
+    sk_alt.flags.dual_wielding = true;
+    sk_alt.flags.both_weapon_attack = true;
+    sk_alt.flags.weapon1_attack = true;
+    sk_alt.flags.weapon2_attack = true;
+    sk_alt.has_source_damage = true;
+    sk_alt.source_min[0] = 100.0;
+    sk_alt.source_max[0] = 100.0;
+    sk_alt.has_offhand_base = true;
+    sk_alt.offhand_base_min[0] = 100.0;
+    sk_alt.offhand_base_max[0] = 100.0;
+    sk_alt.base_time = 1.0;
+    sk_alt.base_crit = 0.0;
+    sk_alt.mod_flags = ModFlag::Attack | ModFlag::Melee | ModFlag::Hit;
+
+    let mut sk_double = sk_alt.clone();
+    sk_double.flags.double_hits_when_dw = true;
+
+    let mut env_alt = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk_alt,
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let mut env_dbl = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk_double,
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_alt = run_full_calc(&mut env_alt);
+    let out_dbl = run_full_calc(&mut env_dbl);
+    assert!(out_alt.total_dps > 0.0);
+    assert!(
+        (out_dbl.total_dps / out_alt.total_dps - 2.0).abs() < 1e-6,
+        "double_hits_when_dw must deal 2.0x single-hand average (MH+OH), got ratio {}",
+        out_dbl.total_dps / out_alt.total_dps
     );
 }

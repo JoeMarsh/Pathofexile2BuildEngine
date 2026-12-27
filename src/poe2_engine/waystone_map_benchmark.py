@@ -32,13 +32,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from poe2_engine.config import POB_SRC, PROJECT_ROOT
+from poe2_engine.config import DATA_DIR, POB_SRC, PROJECT_ROOT
 from poe2_engine.data_extractor import GameData, GemInfo, load_game_constants
 from poe2_engine.pob_runtime import BuildStats, PoBWorker
 from poe2_engine.sim import _mitigated_damage, _skill_coverage_factor
 
-DEFAULT_WAYSTONE_PACK_DIR = PROJECT_ROOT / "data" / "benchmarks" / "campaign_bosses_27379638"
+DEFAULT_WAYSTONE_PACK_DIR = DATA_DIR / "benchmarks" / "campaign_bosses_27379638"
 WAYSTONE_FALLBACK_ZIP_PATHS: tuple[Path, ...] = (
+    DATA_DIR / "output" / "Neon-PoE2-Acts-Maps-Xesht82-2026-12-15.zip",
     PROJECT_ROOT / "data" / "output" / "Neon-PoE2-Acts-Maps-Xesht82-2026-12-15.zip",
     PROJECT_ROOT.parent.parent / "data" / "output" / "Neon-PoE2-Acts-Maps-Xesht82-2026-12-15.zip",
 )

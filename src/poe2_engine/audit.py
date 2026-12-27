@@ -32,6 +32,11 @@ POTENTIAL_PADDING_KEYS = {
     "decayInflictedPerSecond",
     "heraldOfChayulaDecay",
     "hazardTriggersPerSecond",
+    "configResonanceCount",
+    "pustuleDamageTaken",
+    "conditionEnemyHasOpenWeakness",
+    "conditionOpenWeaknessEnemyPresence",
+    "multiplierTailwind",
     "conditionEnemyFullLife",
     "conditionEnemyLowLife",
     "conditionLowLife",
@@ -663,12 +668,57 @@ def audit_reference_pob(
             or any(w.get("rageOnHit") for w in raw.get("groupWitnesses", []))
             or equipped_gems_low.intersection({"eternal rage", "raging cry"})):
         backed_earned.add("multiplierRage")
-    if bool(stats.get("canApplyFireExposure", False)):
+    raw_wits_aud = raw.get("groupWitnesses") or ()
+    exp_lasts_ok = False
+    if any(bool(stats.get(f"canApply{e}Exposure", False)) for e in ("Fire", "Cold", "Lightning")):
+        from poe2_engine.boss_states import exposure_lasts
+        from poe2_engine.pob_runtime import GroupWitness
+
+        wits_exp = [GroupWitness.from_dict(w) for w in raw_wits_aud if isinstance(w, dict)]
+        has_native_exp = bool(stats.get("hasNativeExposure", False))
+        if wits_exp:
+            exp_lasts_ok = exposure_lasts(wits_exp, wits_exp, has_native_exposure=has_native_exp)
+        else:
+            has_exp_sup_only = any(
+                g in ("fire exposure", "cold exposure", "lightning exposure") for g in equipped_gems_low
+            )
+            exp_lasts_ok = has_native_exp or ("exposing cry" in equipped_gems_low) or (
+                not has_exp_sup_only
+                or _audit_allowed("exposure_support_ailment", "own_ailment_uptime", actor="Exposure", source="audit")
+            )
+    if exp_lasts_ok and bool(stats.get("canApplyFireExposure", False)):
         backed_earned.add("conditionEnemyFireExposure")
-    if bool(stats.get("canApplyColdExposure", False)):
+    if exp_lasts_ok and bool(stats.get("canApplyColdExposure", False)):
         backed_earned.add("conditionEnemyColdExposure")
-    if bool(stats.get("canApplyLightningExposure", False)):
+    if exp_lasts_ok and bool(stats.get("canApplyLightningExposure", False)):
         backed_earned.add("conditionEnemyLightningExposure")
+    asc_notables_aud = {str(x).strip().lower() for x in (stats.get("allocatedAscNotables") or ())}
+    if "predatory instinct" in asc_notables_aud and _audit_allowed(
+        "open_weakness_window", "share_of_life", actor="Predatory Instinct", source="audit"
+    ):
+        backed_earned.update(("conditionEnemyHasOpenWeakness", "conditionOpenWeaknessEnemyPresence"))
+    if "gathering winds" in asc_notables_aud and _audit_allowed(
+        "tailwind_between_hits", "stacks_held", actor="Gathering Winds", source="audit"
+    ):
+        from poe2_engine.official_credit import cautious_rate as _tw_cautious
+
+        req_tw = float(cfg_in.get("multiplierTailwind") or 0.0)
+        if 0.0 < req_tw <= float(_tw_cautious("tailwind_between_hits")):
+            backed_earned.add("multiplierTailwind")
+    if "trinity" in equipped_gems_low and cfg_in.get("configResonanceCount"):
+        from poe2_engine.combat_mechanics import paid_affinity
+        from poe2_engine.pob_runtime import BuildStats
+
+        max_aff = paid_affinity(BuildStats.from_dict(stats))
+        req_aff = float(cfg_in.get("configResonanceCount") or 0.0)
+        if max_aff > 0 and 0.0 < req_aff <= float(max_aff):
+            backed_earned.add("configResonanceCount")
+    if (
+        "toxic growth" in equipped_gems_low
+        and any(g in equipped_gems_low for g in ("gas arrow", "gas grenade", "decomposing arrow"))
+        and _audit_allowed("toxic_growth_outside_poison", "growth", actor="Toxic Growth", source="audit")
+    ):
+        backed_earned.add("pustuleDamageTaken")
     if bool(stats.get("canApplyCriticalWeakness", False)):
         backed_earned.add("conditionEnemyCriticalWeakness")
     if bool(stats.get("canImpale", False)):
@@ -1067,10 +1117,15 @@ def audit_site_exports(
                     violations["unverified_config_flag"].append(f"{bid}: Unbound on Invoker without verified Fury supply")
         if cfg.get("buffQuicksandHourglass") and asc != "Chronomancer":
             violations["wrong_ascendancy_config"].append(f"{bid}: QuicksandHourglass on {asc}")
-        if cfg.get("multiplierTailwind") and asc != "Deadeye":
-            violations["wrong_ascendancy_config"].append(f"{bid}: Tailwind on {asc}")
-        if cfg.get("conditionEnemyHasOpenWeakness") and asc != "Amazon":
-            violations["wrong_ascendancy_config"].append(f"{bid}: OpenWeakness on {asc}")
+        if cfg.get("multiplierTailwind"):
+            if asc != "Deadeye" or "gathering winds" not in alloc_node_names:
+                violations["wrong_ascendancy_config"].append(f"{bid}: Tailwind without Gathering Winds ({asc})")
+            elif float(cfg.get("multiplierTailwind") or 0) > 3:
+                violations["unverified_config_flag"].append(
+                    f"{bid}: multiplierTailwind={cfg.get('multiplierTailwind')} exceeds cautious cap 3"
+                )
+        if cfg.get("conditionEnemyHasOpenWeakness") and (asc != "Amazon" or "predatory instinct" not in alloc_node_names):
+            violations["wrong_ascendancy_config"].append(f"{bid}: OpenWeakness without Predatory Instinct ({asc})")
         if float(cfg.get("ShockStacks") or 0) >= 2 and asc != "Stormweaver":
             violations["wrong_ascendancy_config"].append(f"{bid}: 2x Shock on {asc}")
 

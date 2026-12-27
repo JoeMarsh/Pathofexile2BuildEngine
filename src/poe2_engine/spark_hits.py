@@ -82,15 +82,24 @@ def paid_spark_multiplier(
 
 
 def paid_spark_stats(gem, ev, st):
-    """Apply verified Spark bounded-arena repeat boss hits to hit DPS (leaving Ignite DoT and packs unchanged)."""
+    """Apply verified Spark bounded-arena repeat boss hits strictly to Spark's own hit DPS.
+
+    Leaves Ignite DoT, packs, and any secondary `includeInFullDPS=True` skills un-multiplied.
+    Excludes Cold-Infused Spark (`statSet == 2` 360° nova), Totem Spark (`Spell Totem`), and triggered Spark.
+    """
     if gem is None or str(gem.name or "").strip().lower() != "spark":
         return st, ""
     if st.effective_dps <= 0 or st.speed <= 0:
+        return st, ""
+    sf = getattr(st, "skill_flags", None) or {}
+    if sf.get("totem") or sf.get("triggered") or float(getattr(st, "skill_trigger_rate", 0.0) or 0.0) > 0.0:
         return st, ""
     main = next(
         (w for w in (ev.group_witnesses or ()) if w.gem_name == gem.name and w.weapon_set in (0, ev.active_weapon_set)),
         None,
     )
+    if main is not None and int(getattr(main, "stat_set", 0) or 0) == 2:
+        return st, ""
     duration_s = st.skill_duration or (main.duration if main else 0.0)
     proj_speed_mod = st.projectile_speed_mod if st.projectile_speed_mod > 0 else (
         main.projectile_speed_mod if main and main.projectile_speed_mod > 0 else 1.0
@@ -101,9 +110,12 @@ def paid_spark_stats(gem, ev, st):
     mult = paid_spark_multiplier(gem.name, duration_s, proj_speed_mod, proj_count, action="Spark")
     if mult <= 1.0 + 1e-6:
         return st, ""
-    ignite = max(0.0, min(st.effective_dps, float(st.ignite_dps or 0.0)))
-    hit_dps = max(0.0, st.effective_dps - ignite)
-    new_dps = hit_dps * mult + ignite
+    # Scale ONLY Spark's own DPS (never unrelated secondary `includeInFullDPS=True` skills!).
+    own_dps = min(st.effective_dps, main.own_dps) if (main is not None and main.own_dps > 0.0) else st.effective_dps
+    other_dps = max(0.0, st.effective_dps - own_dps)
+    ignite = max(0.0, min(own_dps, float(st.ignite_dps or 0.0)))
+    hit_dps = max(0.0, own_dps - ignite)
+    new_dps = hit_dps * mult + ignite + other_dps
     if new_dps <= st.effective_dps:
         return st, ""
     return (

@@ -4725,6 +4725,521 @@ def test_v339_c10_exsanguinate_geometry_and_primitive_radii(gd):
     assert mf is not None and mf.expand_delay_s == pytest.approx(1.0, abs=0.05)
 
 
+# ===========================================================================
+# Commit 11 — Waves V & W (All 30 `verified` + 2 `disproved` Rules)
+# ===========================================================================
+
+
+# ---------------------------------------------------------------------------
+# 100. `tempest_bell_strike_shockwave`: Quarterstaff + Strike + same weapon_set gate
+# ---------------------------------------------------------------------------
+
+def test_v339_c11_tempest_bell_quarterstaff_strike_and_weapon_set_gate(gd):
+    from poe2_engine.driver_payoff import detect_payoff_context
+    from poe2_engine.rotation_optimizer import evaluate_tier1_proxy_rotation
+
+    bell_gw_ws2 = GroupWitness(
+        index=2, label="Combo (Tempest Bell)", gem_name="Tempest Bell",
+        own_dps=180_000.0, average_damage=90_000.0, speed=2.0, mana_cost=50.0, weapon_set=2,
+    )
+    bell_gw_ws1 = GroupWitness(
+        index=2, label="Combo (Tempest Bell)", gem_name="Tempest Bell",
+        own_dps=180_000.0, average_damage=90_000.0, speed=2.0, mana_cost=50.0, weapon_set=1,
+    )
+    st = _stats(effective_dps=200_000.0, speed=3.0, average_damage=66_667.0, mana_cost=20.0, mana_regen=300.0)
+
+    # Non-strike / non-Quarterstaff skills MUST earn 0 shockwave DPS even on the same weapon set!
+    for bad_name in ("Lightning Arrow", "Rapid Shot", "Sunder"):
+        bad_gem = gd.find_gem(bad_name)
+        assert bad_gem is not None
+        gw_bad = GroupWitness(
+            index=1, label="Main Skill", gem_name=bad_name,
+            own_dps=200_000.0, average_damage=66_667.0, speed=3.0, mana_cost=20.0, weapon_set=1,
+        )
+        res_ws2 = evaluate_tier1_proxy_rotation(bad_gem, st, [gw_bad, bell_gw_ws2], game_data=gd)
+        res_ws1 = evaluate_tier1_proxy_rotation(bad_gem, st, [gw_bad, bell_gw_ws1], game_data=gd)
+        assert res_ws2 is None or (not res_ws2.active and res_ws2.bonus_dps == 0.0)
+        assert res_ws1 is None or (not res_ws1.active and res_ws1.bonus_dps == 0.0)
+        ctx = detect_payoff_context(
+            gd, bad_gem,
+            [{"gems": [{"name": bad_name}]}, {"gems": [{"name": "Tempest Bell"}]}],
+        )
+        assert ctx is None or ctx.rule_id != "tempest_bell_strike_shockwave"
+
+    # Cross-weapon-set Ice Strike (WS1) + Tempest Bell (WS2) MUST earn 0!
+    ice_strike = gd.find_gem("Ice Strike")
+    gw_is = GroupWitness(
+        index=1, label="Main Skill", gem_name="Ice Strike",
+        own_dps=200_000.0, average_damage=66_667.0, speed=3.0, mana_cost=20.0, weapon_set=1,
+    )
+    res_cross = evaluate_tier1_proxy_rotation(ice_strike, st, [gw_is, bell_gw_ws2], game_data=gd)
+    assert res_cross is None or (not res_cross.active and res_cross.bonus_dps == 0.0)
+
+    # Positive control: same-weapon-set Quarterstaff Strike (Ice Strike WS1 + Tempest Bell WS1) earns Tier 1 credit!
+    res_ok = evaluate_tier1_proxy_rotation(ice_strike, st, [gw_is, bell_gw_ws1], game_data=gd)
+    assert res_ok is not None and res_ok.active and res_ok.tier == 1
+    assert res_ok.rule_id == "tempest_bell_strike_shockwave" and res_ok.bonus_dps > 0.0
+    ctx_ok = detect_payoff_context(
+        gd, ice_strike,
+        [{"gems": [{"name": "Ice Strike"}]}, {"gems": [{"name": "Tempest Bell"}]}],
+    )
+    assert ctx_ok is not None and ctx_ok.rule_id == "tempest_bell_strike_shockwave"
+
+
+# ---------------------------------------------------------------------------
+# 101. `trinity_affinity_balance`: proxy/fakeHit zero elementRolls + XML/audit clamp
+# ---------------------------------------------------------------------------
+
+def test_v339_c11_trinity_proxy_fakehit_zero_rolls_and_xml_clamp(gd, pob_worker):
+    from poe2_engine.audit import POTENTIAL_PADDING_KEYS
+    from poe2_engine.combat_mechanics import paid_affinity
+
+    assert "configResonanceCount" in POTENTIAL_PADDING_KEYS
+
+    # Live PoBWorker: Shockwave Totem + Trinity -> elementRolls MUST be empty (proxy is NOT "your Hits")!
+    ev_totem = pob_worker.evaluate_spec({
+        "classId": 3, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Shockwave Totem", "level": 20, "quality": 0}], "includeInFullDPS": True},
+            {"gems": [{"name": "Trinity", "level": 20, "quality": 0}], "includeInFullDPS": False},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_totem.ok
+    assert ev_totem.stats.element_rolls == {}
+    assert paid_affinity(ev_totem.stats) == 0
+
+    # Live PoBWorker: Flame Wall (fakeHit) + Trinity -> elementRolls MUST be empty!
+    ev_fw = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Flame Wall", "level": 20, "quality": 0}], "includeInFullDPS": True},
+            {"gems": [{"name": "Trinity", "level": 20, "quality": 0}], "includeInFullDPS": False},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_fw.ok
+    assert ev_fw.stats.element_rolls == {}
+    assert paid_affinity(ev_fw.stats) == 0
+
+    # Positive control: player-cast Spark (>1.0 hit/s) returns non-empty Lightning roll & earns 90 Affinity!
+    ev_fb = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Spark", "level": 20, "quality": 0}], "includeInFullDPS": True},
+            {"gems": [{"name": "Trinity", "level": 20, "quality": 0}], "includeInFullDPS": False},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_fb.ok and ev_fb.stats.element_rolls.get("Lightning", (0, 0))[1] > 0.0
+    assert paid_affinity(ev_fb.stats) == 90
+
+
+# ---------------------------------------------------------------------------
+# 102. `toxic_growth_outside_poison`: no Detonator statSet=2 flip, unlabelled XML cloud, secondary cap
+# ---------------------------------------------------------------------------
+
+def test_v339_c11_toxic_growth_no_detonator_flip_and_secondary_cap(gd):
+    from poe2_engine.audit import POTENTIAL_PADDING_KEYS
+    from poe2_engine.gas_rotation import pustules_grow, pustules_kept
+
+    assert "pustuleDamageTaken" in POTENTIAL_PADDING_KEYS
+    tg = gd.find_gem("Toxic Growth")
+    assert tg is not None
+
+    # Detonator alone MUST NOT flip Toxic Growth to statSet 2 (Explosion)!
+    assert optimizer._default_stat_set_for_gem(
+        tg, offense_profile="elemental_hit", has_detonator=True, has_grown_pustules=False,
+    ) == 1
+    # Legitimate grown pustules DOES select statSet 2 (Explosion)
+    assert optimizer._default_stat_set_for_gem(
+        tg, offense_profile="elemental_hit", has_detonator=False, has_grown_pustules=True,
+    ) == 2
+
+    # Unlabelled XML Gas Arrow partner on same weapon set IS recognized (not Clear label)
+    gw_tg = GroupWitness(index=1, label="", gem_name="Toxic Growth", stat_set=2, speed=4.0, projectile_count=6.0, weapon_set=1)
+    gw_ga = GroupWitness(index=2, label="", gem_name="Gas Arrow", speed=2.0, weapon_set=1)
+    gw_ga_clr = GroupWitness(index=2, label="Clear (Gas Arrow)", gem_name="Gas Arrow", speed=2.0, weapon_set=1)
+    assert pustules_grow(gd, tg, [gw_tg, gw_ga]) is True
+    assert pustules_grow(gd, tg, [gw_tg, gw_ga_clr]) is False
+
+    # Secondary `includeInFullDPS=True` Toxic Growth (statSet=2) is also capped by PUSTULES_ALIVE (12)
+    gw_main = GroupWitness(index=1, label="Main", gem_name="Gas Arrow", speed=2.0, weapon_set=1)
+    gw_tg_sec = GroupWitness(
+        index=2, label="Secondary", gem_name="Toxic Growth", stat_set=2,
+        speed=5.0, projectile_count=5.0, included_in_full_dps=True, weapon_set=1,
+    )
+    cap_sec = pustules_kept(gd.find_gem("Gas Arrow"), _stats(speed=2.0), [gw_main, gw_tg_sec])
+    assert cap_sec == pytest.approx(12.0 / (5.0 * 5.0 * 1.6), rel=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# 103. `energy_triggered_spell` & `conditional_totem_placement_budget`:
+#      block secondary `includeInFullDPS=True` meta triggers & conditional totems in Lua FullDPS
+# ---------------------------------------------------------------------------
+
+def test_v339_c11_secondary_meta_trigger_and_conditional_totem_fulldps_blocked(pob_worker):
+    # 1. Baseline Spark solo
+    base = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Spark", "level": 20, "quality": 0}], "includeInFullDPS": True},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert base.ok and base.stats.effective_dps > 0.0
+
+    # 2. Secondary `includeInFullDPS=True` Cast on Elemental Ailment + Comet MUST NOT leak DPS into FullDPS!
+    with_coea_full = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Spark", "level": 20, "quality": 0}], "includeInFullDPS": True},
+            {
+                "gems": [
+                    {"name": "Cast on Elemental Ailment", "level": 20, "quality": 0},
+                    {"name": "Comet", "level": 20, "quality": 0},
+                ],
+                "includeInFullDPS": True,
+            },
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert with_coea_full.ok
+    assert with_coea_full.stats.full_dps == pytest.approx(base.stats.full_dps, rel=0.02)
+
+    # 3. Secondary `includeInFullDPS=True` Spell Totem MUST NOT leak raw unbudgeted DPS into FullDPS!
+    with_st_full = pob_worker.evaluate_spec({
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Spark", "level": 20, "quality": 0}], "includeInFullDPS": True},
+            {
+                "gems": [
+                    {"name": "Spell Totem", "level": 20, "quality": 0},
+                    {"name": "Fireball", "level": 20, "quality": 0},
+                ],
+                "includeInFullDPS": True,
+            },
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert with_st_full.ok
+    assert with_st_full.stats.full_dps == pytest.approx(base.stats.full_dps, rel=0.02)
+
+
+# ---------------------------------------------------------------------------
+# 104. `crossbow_cost_per_bolt`: Hailstorm Rounds fires all bolts for ONE payment (not 50x!)
+# ---------------------------------------------------------------------------
+
+def test_v339_c11_hailstorm_rounds_single_volley_mana_cost(pob_worker):
+    xbow_raw = "Rarity: RARE\nTest Crossbow\nDyad Crossbow\nPhysical Damage: 80-160\nAttacks per Second: 1.60\n"
+    ev_hs = pob_worker.evaluate_spec({
+        "classId": 4, "ascendancyId": 0, "level": 90, "nodes": [],
+        "items": [{"slot": "Weapon 1", "raw": xbow_raw}],
+        "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Hailstorm Rounds", "level": 20, "quality": 0}], "includeInFullDPS": True},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_hs.ok
+    # Hailstorm Rounds L20 costs 163 Mana once per volley — NEVER 50x (~8,150 Mana)!
+    assert ev_hs.stats.mana_per_second_cost < 400.0, (
+        f"Hailstorm Rounds was overbilled by ~50x bolts: {ev_hs.stats.mana_per_second_cost}"
+    )
+
+    # Positive control: Rapid Shot still pays per bolt!
+    ev_rs = pob_worker.evaluate_spec({
+        "classId": 4, "ascendancyId": 0, "level": 90, "nodes": [],
+        "items": [{"slot": "Weapon 1", "raw": xbow_raw}],
+        "mainSocketGroup": 1,
+        "skills": [
+            {"gems": [{"name": "Rapid Shot", "level": 20, "quality": 0}], "includeInFullDPS": True},
+        ],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_rs.ok and ev_rs.stats.mana_cost > 0.0
+    assert ev_rs.stats.mana_per_second_cost > ev_rs.stats.mana_cost * 2.0
+
+
+# ---------------------------------------------------------------------------
+# 105. `life_remnants_collection`, `frost_bomb_cold_pickup`, `frost_wall_multi_segment_overlap`,
+#      `boss_frozen_uptime`, `overlap_single_ignite`, `orb_of_storms_cast_trigger`
+# ---------------------------------------------------------------------------
+
+def test_v339_c11_wave_v_p1_gates(gd, monkeypatch):
+    from poe2_engine import boss_states, combat_mechanics, official_credit
+    from poe2_engine.rotation_optimizer import (
+        evaluate_paid_boss_cycle,
+        evaluate_tier1_proxy_rotation,
+        frozen_snipe,
+        snipe_for_each_freeze,
+    )
+
+    # 1. `life_remnants_collection`: fakeHit / zero total_dps / Minion / Totem / Trap earn ZERO boss remnant sustain
+    fw = gd.find_gem("Flame Wall")
+    swt = gd.find_gem("Shockwave Totem")
+    fb = gd.find_gem("Fireball")
+    setup_fake = sim._PreparedBossSetup(
+        _stats(effective_dps=100_000.0, total_dps=100_000.0, hit_chance=100.0, skill_flags={"fakeHit": True}),
+        fw, 1.0, "softcore", True, "standard", None, None, None,
+    )
+    setup_totem = sim._PreparedBossSetup(
+        _stats(effective_dps=100_000.0, total_dps=100_000.0, hit_chance=100.0),
+        swt, 1.0, "softcore", True, "standard", None, None, None,
+    )
+    setup_hit = sim._PreparedBossSetup(
+        _stats(effective_dps=100_000.0, total_dps=100_000.0, hit_chance=100.0),
+        fb, 1.0, "softcore", True, "standard", None, None, None,
+    )
+    assert setup_fake.life_remnant_gain == 0.0
+    assert setup_totem.life_remnant_gain == 0.0
+    assert setup_hit.life_remnant_gain > 0.0
+
+    # 2. `frost_wall_multi_segment_overlap`: infused Frost Wall (statSet=2) earns 0 overlap bonus
+    inova = gd.find_gem("Ice Nova")
+    gw_inova = GroupWitness(index=1, label="Main", gem_name="Ice Nova", own_dps=100_000.0, average_damage=50_000.0, speed=2.0, mana_cost=20.0)
+    gw_fw_ss2 = GroupWitness(index=2, label="Combo", gem_name="Frost Wall", stat_set=2, own_dps=120_000.0, average_damage=120_000.0, speed=1.5, cooldown=3.0, mana_cost=79.0)
+    res_fw2 = evaluate_tier1_proxy_rotation(inova, _stats(effective_dps=100_000.0, speed=2.0), [gw_inova, gw_fw_ss2], game_data=gd)
+    assert res_fw2 is None or not res_fw2.active
+
+    # 3. `boss_frozen_uptime`: frozen_snipe rejects non-bow melee (`Ice Strike`), accepts Bow (`Ice Shot`),
+    #    snipe_for_each_freeze rejects Eternal Life + life_cost > 0, and stays_frozen obeys allowed()
+    gw_snipe = GroupWitness(index=2, label="Snipe", gem_name="Snipe", frozen_part_damage=300_000.0, speed=1.2, channel_time=1.0, life_cost=50.0, weapon_set=1)
+    gw_is = GroupWitness(index=1, label="Main", gem_name="Ice Strike", speed=3.0, weapon_set=1)
+    gw_ishot = GroupWitness(index=1, label="Main", gem_name="Ice Shot", speed=3.0, weapon_set=1)
+    assert frozen_snipe(gd.find_gem("Ice Strike"), [gw_is, gw_snipe]) is None
+    assert frozen_snipe(gd.find_gem("Ice Shot"), [gw_ishot, gw_snipe]) is gw_snipe
+    dps_el, _, _ = snipe_for_each_freeze(
+        gw_snipe, gd.find_gem("Snipe"), _stats(speed=3.0, life=2000.0, energy_shield=2000.0, eternal_life=True),
+        20.0, 100_000.0, 0.0,
+    )
+    assert dps_el == 0.0
+
+    # stays_frozen returns False when boss_frozen_uptime/freeze_state is closed
+    cyc_ok = verifier.FreezeDutyCycle(can_freeze_pinnacle=True, is_consume_payoff=True, primer_buildup_rate_pct_per_sec=20.0)
+    assert combat_mechanics.stays_frozen(_stats(), cyc_ok) is True
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, p="", *a, **k: False if r == "boss_frozen_uptime" else orig_allowed(r, p, *a, **k),
+    )
+    assert combat_mechanics.stays_frozen(_stats(), cyc_ok) is False
+    monkeypatch.setattr(official_credit, "allowed", orig_allowed)
+
+    # 4. `overlap_single_ignite`: incendiaryShotFragmentsHit uses 0.46 cautious rate (6 @ 14 proj) and 1 when closed
+    inc = gd.find_gem("Incendiary Shot")
+    cfg_open = optimizer.infer_earned_config(
+        {}, inc, [], [], eval_stats=_stats(projectile_count=14.0, speed=2.0),
+    )
+    assert cfg_open["incendiaryShotFragmentsHit"] == 6
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, p="", *a, **k: False if r == "overlap_single_ignite" else orig_allowed(r, p, *a, **k),
+    )
+    cfg_closed = optimizer.infer_earned_config(
+        {}, inc, [], [], eval_stats=_stats(projectile_count=14.0, speed=2.0),
+    )
+    assert cfg_closed["incendiaryShotFragmentsHit"] == 1
+    monkeypatch.setattr(official_credit, "allowed", orig_allowed)
+
+    # 5. `orb_of_storms_cast_trigger`: _exposure_hit_rate uses verified 2/12 (0.167/s), NOT 6/12 (0.50/s)
+    gw_oos = GroupWitness(index=2, label="Exposure", gem_name="Orb of Storms", speed=2.0, duration=12.0)
+    assert boss_states._exposure_hit_rate(gw_oos) == pytest.approx(2.0 / 12.0, rel=1e-4)
+
+    # 6. `frost_bomb_cold_pickup`: weapon-set swap checks `bomb.weapon_set != main_group.weapon_set`
+    #    (same WS2 pays 0 swap, cross WS2->WS1 pays 2 * SWAP — old `bomb.weapon_set == 2` got this backwards!)
+    from poe2_engine import rotation_optimizer as _ro_fb
+    monkeypatch.setattr(_ro_fb, "WEAPON_OR_SKILL_SWAP_SECONDS", 0.36)
+    gw_spark_ws2 = GroupWitness(index=1, label="Main", gem_name="Spark", own_dps=100_000.0, infused_dps=160_000.0, speed=3.0, weapon_set=2)
+    gw_fb_ws2 = GroupWitness(index=2, label="Combo", gem_name="Frost Bomb", cooldown=6.0, action_rate=2.0, mana_cost=50.0, weapon_set=2)
+    gw_fb_ws1 = GroupWitness(index=2, label="Combo", gem_name="Frost Bomb", cooldown=6.0, action_rate=2.0, mana_cost=50.0, weapon_set=1)
+    st_fb_ws = _stats(effective_dps=100_000.0, speed=3.0, mana=1000.0, mana_regen=300.0)
+    m_same = evaluate_paid_boss_cycle(gd.find_gem("Spark"), [], st_fb_ws, [gw_spark_ws2, gw_fb_ws2], gd)
+    m_cross = evaluate_paid_boss_cycle(gd.find_gem("Spark"), [], st_fb_ws, [gw_spark_ws2, gw_fb_ws1], gd)
+    assert m_same.priced_infusion is True and m_cross.priced_infusion is True
+    assert m_same.realized_paid_dps > m_cross.realized_paid_dps
+
+
+# ---------------------------------------------------------------------------
+# 106. `several_traps_in_turn`, `dart_traps_on_hazards`, `spectral_impale_extraction`, `spark_repeat_hits`
+# ---------------------------------------------------------------------------
+
+def test_v339_c11_spearfield_multitrap_spectral_impale_and_spark_own_dps(gd):
+    from poe2_engine.granted_synergies import discovery_blueprints
+    from poe2_engine.hazard_rotation import spectral_damage
+    from poe2_engine.spark_hits import paid_spark_stats
+
+    # 1. `granted_synergies`: NEVER lock 1.0.1 Multitrap (-1 stored use) onto Cluster Trap or Null Trap!
+    for one_use_name in ("Cluster Trap", "Null Trap"):
+        tgem = gd.find_gem(one_use_name)
+        assert tgem is not None
+        bps = discovery_blueprints(gd, "Tactician", tgem) + discovery_blueprints(gd, "Assassin", tgem)
+        for bp in bps:
+            assert "Multitrap" not in (bp.get("locked_supports") or ()), (
+                f"Multitrap must not be locked on 1-use trap {one_use_name}: {bp}"
+            )
+
+    # 2. `spectral_impale_extraction`: restrict extraction strictly to Dart Traps (never secondary Fire Trap!)
+    gw_imp = GroupWitness(
+        index=1, label="Main", gem_name="Shrapnel Trap",
+        impale_applications_per_hit=1.0, impale_source_weight=1.0, stored_impale_damage=10_000.0,
+        impale_chance=100.0, average_damage=20_000.0,
+    )
+    gw_fire_sec = GroupWitness(
+        index=2, label="Trap", gem_name="Fire Trap",
+        impale_chance=0.0, spectral_hit_multiplier=0.6, spectral_area_multiplier=0.4,
+        impale_extractions_per_hit=1.0, hit_chance=100.0, average_damage=30_000.0,
+    )
+    gw_dart = GroupWitness(
+        index=3, label="Dart Traps", gem_name="Dart Traps",
+        impale_chance=0.0, spectral_hit_multiplier=0.6, spectral_area_multiplier=0.4,
+        impale_extractions_per_hit=1.0, hit_chance=100.0, average_damage=5_000.0, trigger_rate=0.5,
+    )
+    # With extractors=[(gw_dart, 0.5)], Fire Trap's 1.0/s MUST NOT add extra extraction demand!
+    dmg_dart_only, cnt_dart_only = spectral_damage([(gw_imp, 2.0), (gw_fire_sec, 1.0)], 0.25, extractors=[(gw_dart, 0.5)])
+    dmg_without_fire, cnt_without_fire = spectral_damage([(gw_imp, 2.0)], 0.25, extractors=[(gw_dart, 0.5)])
+    assert dmg_dart_only == pytest.approx(dmg_without_fire, rel=1e-9)
+    assert cnt_dart_only == pytest.approx(cnt_without_fire, rel=1e-9)
+
+    # 3. `spark_repeat_hits`: scales ONLY Spark's own_dps (secondary FullDPS untouched!) & blocks statSet=2 / totem / triggered
+    spark = gd.find_gem("Spark")
+    st_spk = _stats(effective_dps=170_000.0, ignite_dps=20_000.0, speed=3.0, skill_duration=4.5, projectile_speed_mod=1.8, projectile_count=14.0)
+    gw_spk = GroupWitness(index=1, label="Main", gem_name="Spark", own_dps=120_000.0, stat_set=1, weapon_set=1)
+    ev_spk = EvaluationResult(True, 95, "Witch", "Stormweaver", "Spark", 0, 0, st_spk, group_witnesses=[gw_spk])
+    adj, note = paid_spark_stats(spark, ev_spk, st_spk)
+    assert note and adj.effective_dps > 170_000.0
+    # 50k secondary DPS must NOT be multiplied (only 100k Spark hit scales!)
+    from poe2_engine.spark_hits import boss_hit_multiplier
+    m_exp = boss_hit_multiplier(4.5, 1.8, 14.0)
+    assert adj.effective_dps == pytest.approx(100_000.0 * m_exp + 20_000.0 + 50_000.0, rel=1e-6)
+
+    # Cold-Infused Spark (statSet=2), Totem Spark, and Triggered Spark MUST earn 1.0x!
+    ev_cold = EvaluationResult(
+        True, 95, "Witch", "Stormweaver", "Spark", 0, 0, st_spk,
+        group_witnesses=[GroupWitness(index=1, label="Main", gem_name="Spark", own_dps=120_000.0, stat_set=2, weapon_set=1)],
+    )
+    assert paid_spark_stats(spark, ev_cold, st_spk)[0].effective_dps == st_spk.effective_dps
+    st_tot = _stats(effective_dps=120_000.0, speed=3.0, skill_duration=4.5, projectile_speed_mod=1.8, projectile_count=14.0, skill_flags={"totem": True})
+    assert paid_spark_stats(spark, ev_spk, st_tot)[0].effective_dps == st_tot.effective_dps
+    st_trg = _stats(effective_dps=120_000.0, speed=3.0, skill_duration=4.5, projectile_speed_mod=1.8, projectile_count=14.0, skill_trigger_rate=2.0)
+    assert paid_spark_stats(spark, ev_spk, st_trg)[0].effective_dps == st_trg.effective_dps
+
+
+# ---------------------------------------------------------------------------
+# 107. `doedre_toads`, `tailwind_between_hits`, `manual_curse_boss_uptime`,
+#      `perfect_timing_release`, `greentusk_pair_refill`, `energy_triggered_spell` funnel/bits
+# ---------------------------------------------------------------------------
+
+def test_v339_c11_wave_w_toads_tailwind_curse_timed_part_and_funnel(gd, monkeypatch):
+    from poe2_engine import boss_states, native_accel as na, native_funnel as nf, official_credit, toads
+
+    # 1. `toads.py` uses PoE2's `hypothermia` (not PoE1 `frostbite`)
+    assert "hypothermia" in toads.CURSE_NAMES and "frostbite" not in toads.CURSE_NAMES
+
+    # 2. `boss_states.tailwind_stacks` handles 0 uses/sec cleanly without ZeroDivisionError
+    assert boss_states.tailwind_stacks(_stats(evasion=10_000.0), 0.0) == 0
+
+    # 3. `manual_curse_boss_uptime`: manual non-Blasphemy curse does NOT set conditionEnemyCursed when rule is closed
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, p="", *a, **k: False if r == "manual_curse_boss_uptime" else orig_allowed(r, p, *a, **k),
+    )
+    cfg_c = optimizer.infer_earned_config(
+        {}, gd.find_gem("Fireball"), [],
+        [{"enabled": True, "gems": [{"name": "Flammability", "enabled": True}]}],
+        eval_stats=_stats(speed=2.0),
+    )
+    assert not cfg_c.get("conditionEnemyCursed")
+    monkeypatch.setattr(official_credit, "allowed", orig_allowed)
+
+    # 4. `perfect_timing_release`: top-level `untimedRatio` preserved on witness-less eval, while raw `{"timedPart": True}` stays 0.0
+    ev_top = EvaluationResult.from_raw({
+        "ok": True, "mainSkillName": "Snipe",
+        "stats": {"timedPart": True, "untimedRatio": 0.25, "untimedIgniteRatio": 0.20},
+    })
+    assert ev_top.stats.untimed_ratio == pytest.approx(0.25)
+    assert ev_top.stats.untimed_ignite_ratio == pytest.approx(0.20)
+    ev_legacy = EvaluationResult.from_raw({
+        "ok": True, "mainSkillName": "Snipe", "stats": {"timedPart": True},
+    })
+    assert ev_legacy.stats.untimed_ratio == 0.0
+
+    # 5. `native_accel.build_verified_rules_config`: separates RULE_ENERGY_SECOND_DRIVER from RULE_ENERGY_TRIGGERED_SPELL
+    cfg_r = na.build_verified_rules_config()
+    mask_val = cfg_r["enabled_mask"] if isinstance(cfg_r, dict) else int(cfg_r.enabled_mask)
+    assert (mask_val & na.RULE_ENERGY_TRIGGERED_SPELL) != 0
+    assert (mask_val & na.RULE_ENERGY_SECOND_DRIVER) != 0
+
+    # 6. `native_funnel.build_verified_skill_meta`:
+    #    - Single Greentusk without Engage MUST NOT trigger ARCHETYPE_GREENTUSK_SPENDER!
+    #    - Two Greentusks + Engage + Glacial Lance triggers ARCHETYPE_GREENTUSK_SPENDER + PREREQ_GREENTUSK_SINGLE_CHARGE!
+    #    - Blasphemy + Despair secondary curse clears PREREQ_NO_OTHER_CURSES on Doedre's Undoing!
+    #    - Spark defaults proj_count=9.0 and sets PREREQ_SPARK_INELIGIBLE on statSet=2!
+    if na._HAS_CTYPES:
+        gt_item = {"slot": "Weapon 1", "raw": "Rarity: UNIQUE\nGreentusk\n"}
+        gt_item2 = {"slot": "Weapon 2", "raw": "Rarity: UNIQUE\nGreentusk\n"}
+        gl = gd.find_gem("Glacial Lance")
+        meta_1gt = nf.build_verified_skill_meta(
+            {"items": [gt_item], "skills": [{"gems": [{"name": "Glacial Lance"}]}]}, gd, gl,
+        )
+        assert meta_1gt.archetype != na.ARCHETYPE_GREENTUSK_SPENDER
+        meta_2gt = nf.build_verified_skill_meta(
+            {
+                "items": [gt_item, gt_item2],
+                "skills": [
+                    {"gems": [{"name": "Glacial Lance"}]},
+                    {"gems": [{"name": "Engage"}]},
+                ],
+            },
+            gd, gl,
+        )
+        assert meta_2gt.archetype == na.ARCHETYPE_GREENTUSK_SPENDER
+        assert (meta_2gt.prereq_flags & na.PREREQ_GREENTUSK_SINGLE_CHARGE) != 0
+        assert meta_2gt.aux_b == pytest.approx(3.0)
+
+        ew = gd.find_gem("Elemental Weakness")
+        meta_blasp = nf.build_verified_skill_meta(
+            {
+                "items": [{"slot": "Boots", "raw": "Rarity: UNIQUE\nWindscream\n"}],
+                "skills": [
+                    {"gems": [{"name": "Elemental Weakness"}, {"name": "Doedre's Undoing"}, {"name": "Imminent Doom"}, {"name": "Spell Cascade"}]},
+                    {"gems": [{"name": "Blasphemy"}, {"name": "Despair"}]},
+                ],
+            },
+            gd, ew,
+        )
+        assert meta_blasp.archetype == na.ARCHETYPE_DOEDRE_TOADS
+        assert (meta_blasp.prereq_flags & na.PREREQ_NO_OTHER_CURSES) == 0
+
+        spk = gd.find_gem("Spark")
+        meta_spk1 = nf.build_verified_skill_meta({"items": [], "skills": [{"gems": [{"name": "Spark", "statSet": 1}]}]}, gd, spk)
+        assert meta_spk1.proj_count == pytest.approx(9.0)
+        assert (meta_spk1.prereq_flags & na.PREREQ_SPARK_INELIGIBLE) == 0
+        meta_spk2 = nf.build_verified_skill_meta({"items": [], "skills": [{"gems": [{"name": "Spark", "statSet": 2}]}]}, gd, spk)
+        assert (meta_spk2.prereq_flags & na.PREREQ_SPARK_INELIGIBLE) != 0
+
+
+# ---------------------------------------------------------------------------
+# 108. Both `disproved` rules remain 100% blocked + schema validation on `shield_wall_multi_segment_shotgun`
+# ---------------------------------------------------------------------------
+
+def test_v339_c11_disproved_rules_100pct_blocked_and_schema():
+    from poe2_engine.mechanic_primitives import load_verified_interactions
+    from poe2_engine.official_credit import allowed
+    from poe2_engine.research_search import experiment
+
+    reg = load_verified_interactions()
+    for disproved_id in ("frost_wall_overkill_trampletoe_herald_of_ash", "shield_wall_multi_segment_shotgun"):
+        rule = reg.get(disproved_id)
+        assert rule is not None and rule.status == "disproved" and rule.is_disproved and rule.tier == 3
+        assert allowed(disproved_id, "", source="test_v339") is False
+        with pytest.raises(ValueError):
+            with experiment({disproved_id}):
+                pass
+
+
+
 
 
 

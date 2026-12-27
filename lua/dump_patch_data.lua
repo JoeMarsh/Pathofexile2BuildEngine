@@ -1530,6 +1530,22 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 			if ss then
 				pcall(calcs.mergeSkillInstanceMods, dummyEnv, ml, eff, ss)
 			end
+			-- Crossbow shooting skills (`<Name>Player`) inherit `CrossbowBoltCount` and `ReloadSpeed` from their
+			-- sibling `<Name>AmmoPlayer` skill (`CalcOffence.lua:462`); merge them so Rust `poe2_calcs` gets exact clip sizes!
+			if isCrossbow and type(ge.id) == "string" and ml:Sum("BASE", nil, "CrossbowBoltCount") <= 0 then
+				local ammoId = ge.id:gsub("Player$", "AmmoPlayer")
+				local ammoGe = (ammoId ~= ge.id) and data.skills and data.skills[ammoId] or nil
+				local ammoSs = ammoGe and ammoGe.statSets and ammoGe.statSets[1]
+				if ammoGe and ammoSs then
+					local ammoMl = new("ModList"):ModList()
+					local ammoEff = { grantedEffect = ammoGe, gemData = g, level = lvl, quality = 0, srcInstance = {} }
+					pcall(calcs.mergeSkillInstanceMods, dummyEnv, ammoMl, ammoEff, ammoSs)
+					local bolts = ammoMl:Sum("BASE", nil, "CrossbowBoltCount")
+					if bolts > 0 then
+						ml:NewMod("CrossbowBoltCount", "BASE", bolts, "Skill:" .. ammoId)
+					end
+				end
+			end
 			-- Also include grantedEffectLevel damageMultiplier as MORE attack damage (CalcActiveSkill.lua:978)
 			local dmgMultVal = gl.damageMultiplier or sl.damageMultiplier
 			if type(dmgMultVal) == "number" and dmgMultVal ~= 0 then

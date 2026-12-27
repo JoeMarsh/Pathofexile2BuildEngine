@@ -1621,11 +1621,13 @@ def _bind_worn_pair_xml(xml_text, gd):
     return _replace_xml_skill_groups(xml_text, groups, main_group_idx=main) if changed else xml_text
 
 
-# A granted or triggered partner earns damage only through a rule the registry has verified for this main skill. Decay
-# from other attacks (herald_of_chayula_decay_any_attack), Dart Traps (dart_traps_on_hazards) and the copies of Blazing
-# Vortex (blazing_vortex_copies) are unverified. An import earns nothing for any of them.
-_GRANT_RULES = {("Blade Vortex", "decay"): "blade_vortex_herald_of_chayula_decay",
-                ("Ethereal Knives", "decay"): "herald_of_chayula_decay_any_attack"}
+# A granted or triggered partner earns damage only through a rule the registry has verified for this main skill.
+# `blade_vortex_herald_of_chayula_decay`, `herald_of_chayula_decay_any_attack` (Ethereal Knives), and
+# `dart_traps_on_hazards` are verified; `blazing_vortex_copies` stays unverified and earns nothing on imports.
+_GRANT_RULES = {
+    ("Blade Vortex", "decay"): "blade_vortex_herald_of_chayula_decay",
+    ("Ethereal Knives", "decay"): "herald_of_chayula_decay_any_attack",
+}
 
 
 def _pays_with(gd, gem, group):
@@ -1638,7 +1640,8 @@ def _pays_with(gd, gem, group):
             or head is None or head.get("enabled") == "false"):
         return False
     grant = gd.gems_by_name.get(head.get("nameSpec", ""))
-    rule = _GRANT_RULES.get((gem.name, _role(gem, grant))) if grant else None
+    role = _role(gem, grant) if grant else ""
+    rule = "dart_traps_on_hazards" if role == "hazard trigger" else _GRANT_RULES.get((gem.name, role))
     return bool(rule and training_verified(rule))
 
 
@@ -1810,15 +1813,29 @@ def _with_sniper_states(worker, gd, gem, supports, priced):
 
 
 def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspection=None, *, pack=False):
-    """Price the build's own rotation, then the granted skill it feeds by the rule that training uses."""
+    """Price the build's own rotation, then any granted/hazard/Spark/energy-trigger rotation training prices."""
     quiet = _without_unearned_marks(worker, gd, gem, supports, xml_text, main_index)
     if quiet != xml_text:
         xml_text, inspection = quiet, None
-    parsed = _parse_xml_tree_and_skills(xml_text, gd) if 'source="' in xml_text else None
-    if parsed is None or not any(_pays_with(gd, gem, g) for g in parsed["skill_groups"]):
+    parsed = _parse_xml_tree_and_skills(xml_text, gd)
+    has_grant = any(_pays_with(gd, gem, g) for g in parsed["skill_groups"])
+    mtags_l = {str(t).lower() for t in (getattr(gem, "tags", ()) or ())}
+    is_hazard_or_trap = bool(
+        {"hazard", "trap"} & mtags_l
+        or str(gem.name or "").strip().lower() in ("spearfield", "bonespear field")
+    )
+    is_spark_boss = (not pack) and str(gem.name or "").strip().lower() == "spark"
+    from .energy_trigger import HOSTS as _ET_HOSTS
+    has_energy_meta = (not pack) and any(
+        str(g.get("enabled", "true")).lower() != "false"
+        and (h := g.find("Gem")) is not None
+        and str(h.get("nameSpec", "")).strip() in _ET_HOSTS
+        for g in parsed["skill_groups"]
+    )
+    if not (has_grant or is_hazard_or_trap or is_spark_boss or has_energy_meta):
         return _with_sniper_states(worker, gd, gem, supports, _price_own_rotation(
             worker, gd, gem, supports, xml_text, main_index, inspection))
-    if pack:
+    if pack and has_grant:
         from .rotation_optimizer import _solo_pack_config
 
         level = int(parsed["root"].find("Build").get("level") or 1)
@@ -1842,12 +1859,12 @@ def _price_xml_rotation(worker, gd, gem, supports, xml_text, main_index, inspect
         return EvaluationResult.from_raw(worker.inspect_xml(ET.tostring(trial["root"], encoding="unicode")))
 
     spec = dict(items=_worn_items(xml_text), skills=_xml_skills_to_payload(parsed["skill_groups"], gd))
-    stats, note = triggered_stats(gd, gem, ev, evaluate, pack=pack,
-                                  payoff_probes=alternate_payoffs(gd, gem, ev, spec, evaluate))
+    probes = alternate_payoffs(gd, gem, ev, spec, evaluate) if has_grant else None
+    stats, note = triggered_stats(gd, gem, ev, evaluate, pack=pack, payoff_probes=probes)
     worker.evaluate_xml(xml_text)
     if not note and stats.effective_dps == ev.stats.effective_dps:
         return priced
-    factor = stats.effective_dps / ev.stats.effective_dps
+    factor = stats.effective_dps / max(1e-9, ev.stats.effective_dps) if ev.stats.effective_dps > 0 else 1.0
     stats = replace(stats, skill_flags=dict(stats.skill_flags, granted_rotation=True))
     return (xml_text, replace(ev, stats=stats), dps * factor, duty,
             dict(rage, dps=rage["dps"] * factor) if rage else rage)
@@ -2468,6 +2485,7 @@ def optimize_pob_xml(
             "decayInflictedPerSecond": 0,
             "decayConsumed": 0,
             "heraldOfChayulaDecay": 0,
+            "pustuleDamageTaken": 0,
         },
     )
     auto_filled_notes: list[str] = []

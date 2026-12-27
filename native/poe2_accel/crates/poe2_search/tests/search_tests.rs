@@ -1250,8 +1250,9 @@ fn test_verified_rules_zero_unverified_credit_and_exact_prereqs() {
         ARCHETYPE_OTHER_ATTACK, ARCHETYPE_SPARK, PREREQ_DOEDRE_UNDOING,
         PREREQ_ENERGY_SECOND_DRIVER, PREREQ_GREENTUSK_PARRY_SOURCE, PREREQ_GREENTUSK_SINGLE_CHARGE,
         PREREQ_HERALD_OF_CHAYULA, PREREQ_IMMINENT_DOOM, PREREQ_NO_OTHER_CURSES,
-        PREREQ_SPELL_CASCADE, RULE_DOEDRE_TOADS, RULE_ENERGY_TRIGGERED_SPELL,
-        RULE_GREENTUSK_PAIR_REFILL, RULE_HERALD_CHAYULA_DECAY_EK, RULE_SPARK_REPEAT_HITS,
+        PREREQ_SPARK_INELIGIBLE, PREREQ_SPELL_CASCADE, RULE_DOEDRE_TOADS,
+        RULE_ENERGY_SECOND_DRIVER, RULE_ENERGY_TRIGGERED_SPELL, RULE_GREENTUSK_PAIR_REFILL,
+        RULE_HERALD_CHAYULA_DECAY_EK, RULE_SPARK_REPEAT_HITS,
     };
 
     // Default config MUST have enabled_mask == 0 (never hardcoded on!)
@@ -1287,6 +1288,16 @@ fn test_verified_rules_zero_unverified_credit_and_exact_prereqs() {
     let spark_adj = apply_verified_rules(&spark_base, &spark_on);
     let expected_spark_dps = 100_000.0 * mult + 20_000.0;
     assert!((spark_adj.dps - expected_spark_dps).abs() < 1e-6);
+    // Spark repeat scaling must NEVER multiply unrelated secondary FullDPS skills (aux_a = main.own_dps)
+    let mut spark_with_sec = spark_base;
+    spark_with_sec.dps = 170_000.0; // 120k Spark (100k hit + 20k ignite) + 50k secondary skill
+    spark_with_sec.verified_meta.aux_a = 120_000.0;
+    let spark_sec_adj = apply_verified_rules(&spark_with_sec, &spark_on);
+    assert!((spark_sec_adj.dps - (100_000.0 * mult + 20_000.0 + 50_000.0)).abs() < 1e-6);
+    // Cold-Infused / Totem / Triggered Spark (`PREREQ_SPARK_INELIGIBLE`) earns 1.0x!
+    let mut spark_inel = spark_base;
+    spark_inel.verified_meta.prereq_flags |= PREREQ_SPARK_INELIGIBLE;
+    assert_eq!(apply_verified_rules(&spark_inel, &spark_on).dps, spark_inel.dps);
 
     // 2. Energy triggered spell (main driver + budgeted 2nd driver)
     let coea_base = EvalStats {
@@ -1314,7 +1325,22 @@ fn test_verified_rules_zero_unverified_credit_and_exact_prereqs() {
     assert!((coea_adj.dps - 220_000.0).abs() < 1e-6);
     assert!((coea_adj.mana_cost - 75.0).abs() < 1e-6);
 
-    // Second-driver budgeted: mana-starved build gets zero free Energy!
+    // Second-driver budgeted requires separate RULE_ENERGY_SECOND_DRIVER bit!
+    let mut rich_2nd = coea_base;
+    rich_2nd.verified_meta.prereq_flags = PREREQ_ENERGY_SECOND_DRIVER;
+    rich_2nd.verified_meta.driver_action_rate = 3.0;
+    rich_2nd.verified_meta.driver_mana_cost = 10.0;
+    rich_2nd.verified_meta.trigger_mana_cost = 20.0;
+    rich_2nd.verified_meta.trigger_avg_dmg = 250_000.0;
+    // Main bit alone (`RULE_ENERGY_TRIGGERED_SPELL`) MUST NOT grant 2nd-driver credit!
+    assert_eq!(apply_verified_rules(&rich_2nd, &coea_on).dps, rich_2nd.dps);
+    let coea_2nd_on = VerifiedRulesConfig {
+        enabled_mask: RULE_ENERGY_TRIGGERED_SPELL | RULE_ENERGY_SECOND_DRIVER,
+        ..VerifiedRulesConfig::default()
+    };
+    assert!(apply_verified_rules(&rich_2nd, &coea_2nd_on).dps > rich_2nd.dps);
+
+    // Second-driver budgeted: mana-starved build gets zero free Energy even with RULE_ENERGY_SECOND_DRIVER!
     let mut starved_2nd = coea_base;
     starved_2nd.mana = 50.0;
     starved_2nd.mana_regen = 5.0;
@@ -1323,7 +1349,7 @@ fn test_verified_rules_zero_unverified_credit_and_exact_prereqs() {
     starved_2nd.verified_meta.driver_mana_cost = 100.0;
     starved_2nd.verified_meta.trigger_mana_cost = 200.0;
     starved_2nd.verified_meta.trigger_avg_dmg = 120_000.0;
-    let starved_adj = apply_verified_rules(&starved_2nd, &coea_on);
+    let starved_adj = apply_verified_rules(&starved_2nd, &coea_2nd_on);
     assert_eq!(starved_adj.dps, starved_2nd.dps);
 
     // 3. Doedre's Undoing + Imminent Doom + Spell Cascade
@@ -1347,7 +1373,8 @@ fn test_verified_rules_zero_unverified_credit_and_exact_prereqs() {
         },
         ..EvalStats::default()
     };
-    assert_eq!(apply_verified_rules(&toads_base, &off).dps, 400_000.0);
+    // Rule closed (`off`) -> MUST zero raw PoB2 8/s toad DPS (matching Python `toads.py::price`)!
+    assert_eq!(apply_verified_rules(&toads_base, &off).dps, 0.0);
     let toads_on = VerifiedRulesConfig {
         enabled_mask: RULE_DOEDRE_TOADS,
         ..VerifiedRulesConfig::default()
@@ -1358,10 +1385,10 @@ fn test_verified_rules_zero_unverified_credit_and_exact_prereqs() {
     assert!((toads_adj.dps - expected_toads).abs() < 1e-4, "got {}", toads_adj.dps);
     assert!((toads_adj.mana_cost - 60.0 * (2.5 / 2.70)).abs() < 1e-4);
 
-    // Missing Windscream (delay > 0) -> zero Toads credit!
+    // Missing Windscream (delay > 0) -> MUST zero raw PoB2 toad DPS (matching Python `toads.py::price`)!
     let mut delayed_toads = toads_base;
     delayed_toads.verified_meta.aux_c = 1.5;
-    assert_eq!(apply_verified_rules(&delayed_toads, &toads_on).dps, toads_base.dps);
+    assert_eq!(apply_verified_rules(&delayed_toads, &toads_on).dps, 0.0);
 
     // Missing Spell Cascade -> Toads still pay bursts, but Doom Blast earns 0!
     let mut no_cascade = toads_base;
@@ -1403,6 +1430,14 @@ fn test_verified_rules_zero_unverified_credit_and_exact_prereqs() {
     gt_zero_swap.verified_meta.aux_e = 0.0;
     let gt_zero_adj = apply_verified_rules(&gt_zero_swap, &gt_on);
     assert!((gt_zero_adj.dps - 100_000.0 * (8.0 * 0.5 / 1.9)).abs() < 1e-3);
+    // Glacial Lance with L16+ Engage (`per = 3.0`): 1 Engage funds 3 Lances (`attack = 3/2.0 = 1.5s`,
+    // `period = 1.5 + 0.5 + 0.9 = 2.9s`, `mana = 20 + 15/3 = 25`, `speed = 3/2.9`)!
+    let mut gt_three = gt_zero_swap;
+    gt_three.verified_meta.aux_b = 3.0;
+    let gt_three_adj = apply_verified_rules(&gt_three, &gt_on);
+    assert!((gt_three_adj.dps - 100_000.0 * (8.0 * 1.5 / 2.9)).abs() < 1e-3);
+    assert!((gt_three_adj.mana_cost - 25.0).abs() < 1e-6);
+    assert!((gt_three_adj.speed - (3.0 / 2.9)).abs() < 1e-6);
 
     // 5. Herald of Chayula Decay — strictly Ethereal Knives (0.25 volley share), ZERO for Whirling Blades!
     let ek_base = EvalStats {

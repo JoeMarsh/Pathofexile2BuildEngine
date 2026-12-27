@@ -192,7 +192,11 @@ def stays_frozen(stats, cycle):
 
     A skill that uses up the Freeze is priced per Freeze already. Any other skill needs the usual 70% uptime.
     """
+    from .official_credit import allowed
+
     if not cycle.can_freeze_pinnacle:
+        return False
+    if not allowed("boss_frozen_uptime", "freeze_state", source="combat_mechanics"):
         return False
     return bool(cycle.is_consume_payoff or getattr(stats, "consumes_freeze", False)
                 or freeze_uptime(cycle.primer_buildup_rate_pct_per_sec) >= .7)
@@ -500,6 +504,7 @@ def frost_bomb_infusions(main_gem, supports, groups, stats):
             ("clear", "set-2 clear")) for g in groups):
         return None
     bomb = next((g for g in groups if g.index != 1 and g.gem_name == "Frost Bomb" and not g.trigger_rate
+                 and not g.is_meta and not str(g.label or "").strip().lower().startswith(("clear", "set-2 clear"))
                  and min(g.cooldown, g.action_rate) > 0 and g.mana_cost <= stats.mana), None)
     if bomb is None or not allowed(INFUSION_RULE, FROST_BOMB_PART, actor=bomb.gem_name, action=main_gem.name,
                                    amount=1.0, unit="infusions_per_use", source="combat_mechanics"):

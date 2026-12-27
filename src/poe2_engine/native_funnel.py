@@ -275,7 +275,20 @@ def build_verified_skill_meta(
         if skill_duration_s <= 0.0:
             skill_duration_s = 2.0
         if proj_count <= 1.0:
-            proj_count = 8.0
+            proj_count = 9.0  # PoE2 1.0.1 L20 Spark base_number_of_projectiles = 9
+        sf_b = (getattr(baseline_stats, "skill_flags", None) or {}) if baseline_stats is not None else {}
+        lead_ss_idx = int((main_gems[0].get("statSet") or 1)) if main_gems else 1
+        if (
+            lead_ss_idx == 2
+            or sf_b.get("totem")
+            or sf_b.get("triggered")
+            or float(getattr(baseline_stats, "skill_trigger_rate", 0.0) or 0.0) > 0.0
+        ):
+            prereq_flags |= na.PREREQ_SPARK_INELIGIBLE
+        if baseline_stats is not None:
+            own_eff = float(getattr(baseline_stats, "combined_dps", 0.0) or getattr(baseline_stats, "total_dps", 0.0) or 0.0)
+            if own_eff > 0.0:
+                aux_a = own_eff
     # 2. Doedre's Undoing toads + Imminent Doom
     elif "curse" in tags_low and "doedre's undoing" in sup_names_low:
         archetype = na.ARCHETYPE_DOEDRE_TOADS
@@ -284,23 +297,26 @@ def build_verified_skill_meta(
             prereq_flags |= na.PREREQ_IMMINENT_DOOM
         if "spell cascade" in sup_names_low:
             prereq_flags |= na.PREREQ_SPELL_CASCADE
-        other_curses = sum(
-            1
-            for gi, grp in enumerate(skills_list)
-            if gi != main_idx
-            and grp.get("enabled", True) is not False
-            and grp.get("gems")
-            and (
-                (gobj := game_data.gems_by_name.get(str(grp["gems"][0].get("name") or ""))) is not None
-                and "curse" in {str(t).lower() for t in (gobj.tags or ())}
-            )
-        )
+        # Scan ALL enabled gems in non-main groups (catches curses inside Blasphemy / Hand of Chayula!).
+        other_curses = 0
+        for gi, grp in enumerate(skills_list):
+            if gi == main_idx or grp.get("enabled", True) is False:
+                continue
+            for ge in (grp.get("gems") or ()):
+                if ge.get("enabled", True) is False:
+                    continue
+                gobj = game_data.gems_by_name.get(str(ge.get("name") or ""))
+                if gobj is not None and not gobj.is_support and "curse" in {str(t).lower() for t in (gobj.tags or ())}:
+                    other_curses += 1
+                    break
         if other_curses == 0:
             prereq_flags |= na.PREREQ_NO_OTHER_CURSES
         aux_a = 2.0 if (prereq_flags & na.PREREQ_SPELL_CASCADE) else 1.0
         aux_b = float(getattr(baseline_stats, "speed", 2.0) or 2.0) if baseline_stats is not None else 2.0
         aux_c = 0.0 if "windscream" in item_raws_low else 1.5
-        aux_e = 2.0
+        # Overabundance raises curse area limit above 2, preventing old-area replacement Doom Blasts.
+        has_overabundance = any("overabundance" in s for s in sup_names_low)
+        aux_e = 3.0 if has_overabundance else 2.0
         aux_f = float(getattr(baseline_stats, "mana_cost", 40.0) or 40.0) if baseline_stats is not None else 40.0
     # 3. Herald of Chayula Decay — strictly Ethereal Knives vs other attacks
     elif mlow == "ethereal knives":
@@ -309,17 +325,28 @@ def build_verified_skill_meta(
             prereq_flags |= na.PREREQ_HERALD_OF_CHAYULA
         if proj_count <= 1.0:
             proj_count = 8.0
-    elif "greentusk" in item_raws_low:
+    elif (
+        sum(1 for it in (spec.get("items") or ()) if "greentusk" in str(it.get("raw") or "").lower()) >= 2
+        and "engage" in all_heads_low
+        and not bool(spec.get("oneButton", False))
+        and not bool(baseline_stats is not None and getattr(baseline_stats, "resonance_keystone", False))
+    ):
+        from .charge_cycle import may_spend_frenzy, needs_frenzy, takes_one_charge
         from .rotation_optimizer import WEAPON_OR_SKILL_SWAP_SECONDS
-        archetype = na.ARCHETYPE_GREENTUSK_SPENDER
-        prereq_flags |= na.PREREQ_GREENTUSK_PARRY_SOURCE
-        aux_a = 1.0
-        aux_b = 1.0
-        aux_c = 2.0
-        aux_d = 95.0
-        aux_e = float(WEAPON_OR_SKILL_SWAP_SECONDS)
-        aux_f = 15.0
-        aux_g = 1.0
+
+        is_single = takes_one_charge(gem)
+        if is_single or needs_frenzy(game_data, gem) or may_spend_frenzy(game_data, gem):
+            archetype = na.ARCHETYPE_GREENTUSK_SPENDER
+            prereq_flags |= na.PREREQ_GREENTUSK_PARRY_SOURCE
+            if is_single:
+                prereq_flags |= na.PREREQ_GREENTUSK_SINGLE_CHARGE
+            aux_a = 1.0
+            aux_b = 3.0 if is_single else 1.0
+            aux_c = 2.0
+            aux_d = 95.0
+            aux_e = float(WEAPON_OR_SKILL_SWAP_SECONDS)
+            aux_f = 15.0
+            aux_g = 1.0
     elif "attack" in tags_low:
         # Non-EK attacks MUST NEVER receive Herald of Chayula Decay volley credit!
         archetype = na.ARCHETYPE_OTHER_ATTACK

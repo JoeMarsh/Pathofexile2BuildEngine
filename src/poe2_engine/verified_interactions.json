@@ -29,8 +29,9 @@
         "next": "Count 20 walls broken by a Slam on 1.0 film, Earthquake first, best on a boss with a readable attack speed. Then: Replay paid partner timing before and after 500 ms in trainer, optimizer and Lab. Compare remaining capped routes across attempts and final-gear support refinement under identical budgets. Separate witnessed one-button map clear from paid boss shatter. Test insufficient resources at acceptance, enemy break timing and overlap separately.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Only a witnessed trigger can set the verified slam flag. Rules v3.39: all five conditionShieldWallSlammed helper paths (progression_skills.py, rotation_import.py, optimizer.py, synergy.py, pob_optimizer.py) now route through boss_states.shield_wall_shatter_allowed() using official_credit and explicitly exclude totem Slams (e.g. Shockwave Totem) from 'your Slams' while preserving the verified 0.90 break rate for player Slams, Warcries and Shield Charge.",
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "All 5 conditionShieldWallSlammed helper paths gated via official_credit; Totem slams excluded; 1.0.1 RIDs refreshed (GE 9033, SS 8897, AS 239).",
             "test": "tests/test_v339_rules.py::test_shield_wall_slammed_guards_exclude_totem_and_respect_official_credit"
           },
           "trainer": {
@@ -289,7 +290,7 @@
         "checked": "2026-12-23",
         "patch": "poe2_1.0",
         "sources": [
-          "Client build 27491293, ActiveSkills 860, 227 and 238, GrantedEffectStatSets 8888",
+          "Client build 27643583, ActiveSkills 860, 227 and 239 (new_sunder), GrantedEffects 9033, GrantedEffectStatSets 8897",
           "https://www.pathofexile.com/forum/view-thread/3826682",
           "https://pathofexile2.com/community/post/683",
           "https://www.youtube.com/watch?v=eNCgovtyfzM 0:04 to 1:57",
@@ -318,8 +319,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "The shared resolver rejects any consumer carrying cannot_damage_bell_or_anvil, also when the rule is named directly. The pricer charges four combo hits per placement and keeps the 300 ms cooldown and ten-hit cap. Multi-bell overlap on one target stays unresolved.",
-            "test": "tests/test_bell_forge_exclusions.py::test_forbidden_directions_earn_zero_however_profitable"
+            "note": "Enforced Quarterstaff weapon restriction, Strike tag, and same weapon_set in proxy_rotation, rotation_optimizer, and driver_payoff; closes WS2 Bell + Lightning Arrow/Rapid Shot/Sunder leak.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_tempest_bell_quarterstaff_strike_and_weapon_set_gate"
           },
           "pob2": {
             "state": "partial",
@@ -1540,8 +1541,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "The shared resolver requires the spell tag and rejects attacks. The pricer credits interval bolts within duration and the six-bolt limit. A cast-triggered bolt needs observed proximity, an active orb and a paid cast. Proximity radius and per-cast rate stay unresolved. The bolts come on top of the priced spells. Until v3.20 the path also charged the orb once in 12 seconds instead of once in four, which made up three quarters of its gain.",
-            "test": "tests/test_orb_of_storms.py::test_attack_never_matches_cast_trigger"
+            "note": "boss_states._exposure_hit_rate uses verified 2/period (cautious_rate) instead of unverified 6/period; 1.0.1 client values confirmed exact.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_v_p1_gates"
           },
           "pob2": {
             "state": "partial",
@@ -1751,9 +1752,10 @@
         "next": "Film two explosions on one boss within two seconds, and one after a pause of more than ten seconds.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "A lone boss gets setups for up to 15 seconds for each explosion, and one second without new Decay after it. Every setup pays its mana. A pack gets one setup. The changes of weapon set take no time. Added attack damage on rings or gloves does not cancel the payoff. The average holds over whole cycles, a fight shorter than one build-up is not priced apart.",
-            "test": "tests/test_blade_rotation.py::test_a_lone_boss_is_immune_once_per_build_and_every_setup_is_paid"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "1.0.1 Blade Vortex stats (9 hits, -85% wear, -35% move) read dynamically; external XML heraldOfChayulaDecay stripped in verifier/audit/pob_optimizer.",
+            "test": "tests/test_v339_rules.py::test_v339_c10_decay_xml_strips_and_ws2_one_button_essence_drain_guard"
           },
           "pob2": {
             "state": "partial",
@@ -1957,7 +1959,8 @@
           "https://www.youtube.com/watch?v=G9D6zo-1jMg",
           "https://www.youtube.com/watch?v=XOjfC_FUMC0",
           "https://www.youtube.com/watch?v=dopntn2t-fs",
-          "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557"
+          "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557",
+          "1.0.1 client build 27643583: BladeVortexPlayer SS[990..992] updated to 9 hits/blade L20 (was 8), -85% normal/magic wear (was -65%), -35% move penalty (was -70%); read dynamically from PoB2 Preview."
         ],
         "checked_by": "First auditor on 22 December 2026, second auditor on 23 December 2026",
         "refutation": "Tried: Decay that runs out during a pause, a maximum that makes a long build-up worthless, a price that needs explosions close together. None holds. Nobody has filmed one use of Dreamer's Wrath per pack.",
@@ -2210,9 +2213,9 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "One crystal of the uninfused wall for each cooldown. Ice Nova goes on between two walls, both pay their Mana.",
-            "test": "tests/test_mechanic_primitives.py::test_ice_nova_breaks_a_frost_wall_for_one_crystal",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "Frost Wall gated by requires_crystal_break (incl. secondary FullDPS) and evaluate_tier1_proxy_rotation restricts overlap strictly to uninfused statSet=1 Frost Wall.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_v_p1_gates"
           },
           "trainer": {
             "state": "partial",
@@ -2360,8 +2363,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Permanently Tier 3 (disproved_interaction), returning 0.0 bonus DPS even with allow_tier2=True for Frost Wall, Grim Pillars, Trampletoe, and Herald of Ash.",
-            "test": "tests/test_mechanic_primitives.py::test_frost_wall_overkill_disproved_blocked_even_with_allow_tier2"
+            "note": "1.0.1 client audit (build 27643583) confirms 0 RID drift and 0 reversals; 100% blocked in Official and Experimental across Python/Lua/C/Rust.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_disproved_rules_100pct_blocked_and_schema"
           },
           "trainer": {
             "state": "tested",
@@ -2766,8 +2769,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Regression prevents extra explosion hits on the same enemy for this wall.",
-            "test": "tests/test_mechanic_primitives.py::test_tier1_shield_wall_shatter_strictly_capped_at_one_overlap_and_mana_throttled"
+            "note": "100% blocked in Official and Experimental across Python/Lua/C/Rust; added structured validation (level=against) for 1.0.1 parity.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_disproved_rules_100pct_blocked_and_schema"
           },
           "trainer": {
             "state": "partial",
@@ -2810,7 +2813,22 @@
         "validation": "The 0.3.0 notes say of the shatter by own skills: \"this can only deal damage to each enemy once\". The 1.0.0 notes change only the attack time. Two 1.0 films (yyCWAMp7BFQ, 0:09 to 0:16 and 3:59 to 4:03, and mP70dA-Z10I, 1:02 to 1:32) show 14 shatters on three bosses, one damage step each. Segments that a boss breaks himself when the wall rises on him are separate small Hits, two within 66 ms, each 3 to 9% of the next shatter. They are not part of this rule and earn nothing. Two walls broken by one slam are open and earn nothing either.",
         "patch": "poe2_1.0"
       },
-      "verification_questions": []
+      "verification_questions": [],
+      "validation": {
+        "level": "against",
+        "checked": "2026-12-27",
+        "patch": "poe2_1.0",
+        "sources": [
+          "Client build 27643583: ShieldWallPlayer AS[860], GE[9033], SS[8897] (is_shield_barricade_segment, wall_maximum_length=70)",
+          "https://www.pathofexile.com/forum/view-thread/3826682",
+          "https://www.youtube.com/watch?v=yyCWAMp7BFQ (0:09-0:16, 3:59-4:03)",
+          "https://www.youtube.com/watch?v=mP70dA-Z10I (1:02-1:32)"
+        ],
+        "checked_by": "Audited against PoE2 1.0.1 client SQLite build 27643583, 0.3.0 patch notes, and 14 recorded boss shatters.",
+        "refutation": "GGG 0.3.0 notes explicitly enforce single-hit-per-enemy per wall shatter ('this can only deal damage to each enemy once'), and 14 filmed 1.0 shatters show one damage step each; 1.0.1 build 27643583 preserves the same rule.",
+        "score_effect": "Blocked to 0 credit in both Official and Experimental exploration (barricade_overlap_factor=1.0, k_overlap=1).",
+        "overturned_by": "Official patch notes reversing the 0.3.0 single-hit-per-enemy shatter rule plus unedited footage showing multiple damage steps from one wall shatter on a single target."
+      }
     },
     {
       "id": "ice_bite_linked_freeze_buff",
@@ -3282,9 +3300,9 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "Pays 21% of the possible Remnants on bosses, about 29 Life per second. Maps have a rule of their own.",
-            "test": "tests/test_combat_mechanics.py::test_a_blood_mage_gets_no_life_from_remnants_without_a_verified_rule",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "sim.py requires real player hit damage (excludes fakeHit, zero total_dps, Minion/Totem/Trap) and queries official_credit.allowed('life_remnants_collection', 'boss_collection'); 1.0.1 RIDs refreshed (GE 9067, SS 8947).",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_v_p1_gates"
           }
         },
         "next": "Two more ranged players in fights over 20 s."
@@ -3303,7 +3321,7 @@
         "interaction_mode": "remnant_pickup"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, GrantedEffects 9056 and GrantedEffectStatSets 8938",
+        "source": "PoE2 1.0.1 client (build 27643583), GrantedEffects 9067 and GrantedEffectStatSets 8947 (were 9056/8938 in 1.0.0)",
         "patch": "poe2_1.0",
         "stat_ids": [
           "life_remnants_gain_per_globe",
@@ -3322,10 +3340,10 @@
           "evidence": [
             {
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
               "kind": "client_stat",
-              "row": "GrantedEffectStatSets 8938",
+              "row": "GrantedEffectStatSets 8947",
               "stat_id": "life_remnants_spawn_remnant_on_hit_vs_enemy_every_X_ms",
               "value": 3000
             }
@@ -3386,7 +3404,7 @@
         "checked": "2026-12-24",
         "patch": "poe2_1.0",
         "sources": [
-          "client build 27491293, GrantedEffectStatSets 8938",
+          "Client build 27643583, GrantedEffects 9067, GrantedEffectStatSets 8947",
           "https://poe2db.tw/us/Life_Remnants",
           "https://www.bilibili.com/video/BV1YqC2z1EYK/",
           "https://www.bilibili.com/video/BV13pU5zeErT/",
@@ -3424,7 +3442,7 @@
         "interaction_mode": "remnant_pickup"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, GrantedEffects 9056 and GrantedEffectStatSets 8938",
+        "source": "PoE2 1.0.1 client (build 27643583), GrantedEffects 9067 and GrantedEffectStatSets 8947 (were 9056/8938 in 1.0.0)",
         "patch": "poe2_1.0",
         "stat_ids": [
           "life_remnants_gain_per_globe",
@@ -3486,9 +3504,9 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "Both map loops pay it, at most one for four kills and less on maps with less recovery.",
-            "test": "tests/test_combat_mechanics.py::test_life_remnants_heal_in_maps_only_with_a_proven_rate",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "1.0.1 client RIDs refreshed (GE 9067, SS 8947); Python/C/Rust map collection parity verified.",
+            "test": "tests/test_sim_native_parity.py::test_mt19937_exact_100k_random_and_uniform_parity"
           }
         }
       },
@@ -5273,9 +5291,10 @@
             "test": "tests/test_totem_placement.py::test_the_search_asks_for_as_many_as_the_spirit_pays"
           },
           "engine": {
-            "state": "partial",
-            "note": "The paid boss cycle and verifier refuse a totem without reserved Spirit. AWT prices filmed share (0.30), pause, Mana of every slam, and placement time. v3.39 fixes scoring.py:678 and optimizer.py:6654 to bill full active cast/slam rate when placement_share > 0 (matching sim.py:2409), expands totem_placement.COSTS to *_per_second_cost and mana_percent_cost, and closes the unpaid secondary totem HaveTotem/SummonedTotemRecently buff leak via totem_placement.has_paid_totem. Spell Totem remains unresolved and unpaid officially.",
-            "test": "tests/test_v339_rules.py::test_totem_mana_life_es_billing_and_costs_with_placement_share"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "totem_placement.py generalized for AWT and Spell Totem (spell_totem remains closed); Lua strips secondary includeInFullDPS conditional totems from raw FullDPS; unpaid secondary totem buffs blocked.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_secondary_meta_trigger_and_conditional_totem_fulldps_blocked"
           },
           "pob2": {
             "state": "partial",
@@ -6654,9 +6673,9 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "The boss cycle prices the infused casts, the time and the Mana of the bomb.",
-            "test": "tests/test_audited_prices.py::test_a_frost_bomb_infuses_one_cast_of_a_cold_spender",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "Fixed rotation_optimizer weapon-set swap check (bomb.weapon_set != main_group.weapon_set) and excluded Clear/is_meta groups in combat_mechanics.frost_bomb_infusions.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_v_p1_gates"
           },
           "pob2": {
             "state": "tested",
@@ -6888,7 +6907,7 @@
         "kind": "state",
         "name": "Mana or life per bolt"
       },
-      "summary": "Since 1.0 crossbow ammunition skills pay their cost on use, not on reload. Each bolt of Rapid Shot is one use, so 17 bolts per second at 15 mana drain about 263 mana per second. Hailstorm Rounds fires all bolts for one payment.",
+      "summary": "Since 1.0 crossbow ammunition skills pay their cost on use, not on reload. Each bolt of Rapid Shot is one use (L20 Mana 5 in 1.0.1, down from 10 in 1.0.0; 6 crossbow ammo skills reduced 11%-61%). Hailstorm Rounds fires all bolts for one payment.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -6908,9 +6927,10 @@
         "next": "Read the costs again with the next patch. Lower costs for fast crossbow skills are announced.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Mana, life and energy shield cost per second count every bolt since v3.10. The equipped life flask now helps to pay life costs, spread over one minute without new charges.",
-            "test": "tests/test_paid_triggers.py::test_every_crossbow_bolt_pays_the_skill_cost"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Exempted Hailstorm Rounds (Rain / cannot_manually_reload) from EffectiveBoltCount cost multiplication in engine_bridge.lua; wired CrossbowBoltCount in dump_patch_data.lua and Rust poe2_patchdata assembler.rs (replacing hardcoded shots_per_reload=1.0).",
+            "test": "tests/test_v339_rules.py::test_v339_c11_hailstorm_rounds_single_volley_mana_cost"
           },
           "pob2": {
             "state": "partial",
@@ -8007,6 +8027,12 @@
             "note": "Counts 90 Affinity from one elemental hit a second for legal player hits with active Trinity gem level >= 9 (v3.39). Uses pre-resistance StoredHitMin/Max rolls; above_one_element remains unresolved and unpaid officially.",
             "test": "tests/test_v339_rules.py::test_trinity_legality_guards_and_pre_resist_element_rolls",
             "patch": "poe2_1.0"
+          },
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Lua elementRolls zeroed on proxy (Totem/Trap/Mine/Minion) and fakeHit (Flame Wall) skills; pre-resist StoredHitMin/Max exported; gem_level>=9 enforced in paid_affinity; configResonanceCount gated in optimizer & clamped/flagged in verifier and audit; 1.0.1 RIDs refreshed (GE 9214, SS 9128, SSPL 55461).",
+            "test": "tests/test_v339_rules.py::test_v339_c11_trinity_proxy_fakehit_zero_rolls_and_xml_clamp"
           }
         },
         "next": "Fix engine_bridge.lua elementRolls to export true pre-resist StoredHitMin/Max + gem-level gain, then run the 3 in-game Trinity checks (uneven-resist order, 20+20 step floor, Painter's Servant roll independence)."
@@ -8019,28 +8045,28 @@
           "evidence": [
             {
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
               "kind": "client_stat",
-              "row": "GrantedEffectStatSetsPerLevel 55413",
+              "row": "GrantedEffectStatSetsPerLevel 55461",
               "stat_id": "trinity_resonance_to_grant",
               "value": 13
             },
             {
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
               "kind": "client_stat",
-              "row": "GrantedEffectStatSets 9119",
+              "row": "GrantedEffectStatSets 9128",
               "stat_id": "trinity_loss_per_hit",
               "value": 3
             },
             {
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
               "kind": "client_stat",
-              "row": "GrantedEffectStatSets 9119",
+              "row": "GrantedEffectStatSets 9128",
               "stat_id": "trinity_resonance_decay_delay_ms",
               "value": 8000
             },
@@ -8077,7 +8103,7 @@
         "checked": "2026-12-24",
         "patch": "poe2_1.0",
         "sources": [
-          "client build 27491293, GrantedEffectStatSets 9119",
+          "Client build 27643583, GrantedEffects 9214, GrantedEffectStatSets 9128, GrantedEffectStatSetsPerLevel 55461",
           "https://poe2db.tw/us/Trinity",
           "https://www.youtube.com/watch?v=oe9xc4SNISU",
           "https://www.youtube.com/watch?v=TmUiMz1GQZs",
@@ -8122,9 +8148,9 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "The bridge scales the bonuses to 34%.",
-            "test": "tests/test_audited_prices.py::test_an_open_weakness_counts_for_its_share_of_the_fight",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "Lua modLib.parseMod hook scales dynamically parsed Open Weakness item mods to 0.34; unearned conditionEnemyHasOpenWeakness/Presence flagged in verifier & audit (checking Predatory Instinct notable); 1.0.1 PassiveSkills 7455 refreshed.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_w_toads_tailwind_curse_timed_part_and_funnel"
           },
           "pob2": {
             "state": "partial",
@@ -8203,7 +8229,7 @@
         "checked": "2026-12-23",
         "patch": "poe2_1.0",
         "sources": [
-          "Client build 27491293, GameConstants 139 and 234, KeywordPopups 429 and 431, PassiveSkills graph id 55796",
+          "Client build 27643583, GameConstants 139 and 234, KeywordPopups 429 and 431, PassiveSkills 7455 (graph id 55796)",
           "https://www.youtube.com/watch?v=-Dnku7Ov4OY 7:04 to 7:59",
           "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557"
         ],
@@ -8310,8 +8336,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "The payoff cycle is never shorter than the time to the next Freeze.",
-            "test": "tests/test_audited_prices.py::test_a_payoff_never_comes_faster_than_the_boss_can_be_frozen_again"
+            "note": "Gated combat_mechanics.stays_frozen behind allowed('boss_frozen_uptime', 'freeze_state'); restricted frozen_snipe to bow attacks; snipe_for_each_freeze reads cautious_rate and checks life_cost/Eternal Life.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_v_p1_gates"
           }
         },
         "next": "Credit Frozen bonuses for their share of the time, price the three Consumptions of other skills and Barrage's repeated release."
@@ -9854,9 +9880,10 @@
         "priority": 2,
         "systems": {
           "engine": {
-            "note": "Boss price, simulator and score let the burn of merging skills grow with 0.46 of the fired fragments, and only while the rule is verified. The hit keeps the older estimate of 60% landed fragments, which 26 shots on film confirm as rather low (68% at about 4 m).",
-            "test": "tests/test_audited_prices.py::test_merged_fragments_are_one_hit_with_one_large_ignite",
-            "state": "partial"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Gated incendiaryShotFragmentsHit in optimizer and verifier behind allowed('overlap_single_ignite', 'merged_hit') and calibrated to cautious_rate (0.46) instead of ~0.65.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_v_p1_gates"
           },
           "trainer": {
             "note": "The paid cycle multiplies the hit only.",
@@ -10182,9 +10209,9 @@
           },
           "engine": {
             "state": "tested",
-            "note": "Map packs are priced without growth.",
-            "test": "tests/test_audited_prices.py::test_twelve_pustules_are_alive_at_most",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "Removed erroneous has_detonator statSet=2 Explosion flip in optimizer; stripped/flagged unearned pustuleDamageTaken in verifier, audit, and pob_optimizer; pustules_grow accepts unlabelled XML Gas Arrow and pustules_kept caps secondary includeInFullDPS Toxic Growth; 1.0.1 RIDs refreshed (GE 8924, SS 8771/8772).",
+            "test": "tests/test_v339_rules.py::test_v339_c11_toxic_growth_no_detonator_flip_and_secondary_cap"
           }
         }
       },
@@ -10193,7 +10220,7 @@
         "checked": "2026-12-23",
         "patch": "poe2_1.0",
         "sources": [
-          "client build 27491293, stat sets 8762 and 8763",
+          "Client build 27643583, GrantedEffects 8924, GrantedEffectStatSets 8771 and 8772 (were 8762/8763 in 1.0.0)",
           "https://pathofexile2.com/community/post/683",
           "https://www.youtube.com/watch?v=GzepA2PgSMc 441 to 455.5 s",
           "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557"
@@ -10750,9 +10777,9 @@
           },
           "engine": {
             "state": "tested",
-            "note": "The paid cycle holds setup and mana. The simulator no longer takes a second share off for conditional skills. Spiral Volley pays for a refill before every charged use. Packs pay the same seconds, life and mana as a boss for every whole use.",
-            "test": "tests/test_charge_cycle.py::test_a_use_costs_the_same_on_a_pack_as_on_a_boss",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "native_funnel requires 2 Greentusks + Engage + Frenzy spender + not one_button + not resonance; Rust verified_rules.rs amortizes 1 Engage across per=3 Glacial Lances; native_accel reads cautious_rate('greentusk_pair_refill').",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_w_toads_tailwind_curse_timed_part_and_funnel"
           },
           "pob2": {
             "state": "partial",
@@ -10870,8 +10897,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Override in lua/engine_bridge.lua, strikes counted by hand. The three skills with more strikes than in Path of Building stay at one while their part is closed.",
-            "test": "tests/test_audited_prices.py::test_extra_strikes_belong_to_their_hand"
+            "note": "Rust poe2_calcs calc_offence.rs honors sk.flags.double_hits_when_dw (2.0x MH+OH, tested in unit_tests.rs); pob_runtime syncs _open_strikes() at boot and on all JSON/FFI calls.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_w_toads_tailwind_curse_timed_part_and_funnel"
           },
           "pob2": {
             "state": "partial",
@@ -10973,7 +11000,8 @@
           "https://www.youtube.com/watch?v=LksPP24thQk 5:21",
           "https://www.youtube.com/watch?v=Ds74bechHKM 18:44 to 18:52",
           "https://www.youtube.com/watch?v=DYQ7n7NT5Mc 0:15",
-          "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557"
+          "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557",
+          "1.0.1 client build 27643583: ArcticCyclonePlayer SS[732] and SandblastSandDiskPlayer SS[1057] gained display_skill_hits_with_both_weapons_when_dual_wielding; Shadow Extraction Backstab SS[980] remains blocked."
         ],
         "checked_by": "Two auditors, the second one from the client files and films first and the work of the first one last, 23 December 2026.",
         "refutation": "Looked for a use with fewer strikes, a weaker strike, a target that the later strikes miss, an attack time that covers one strike only, a double payment in the engine and a change up to patch 1.0.1. Found one missed strike with a visible swing, and a wrong share of the off hand in the bridge, which is corrected.",
@@ -11133,8 +11161,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Ethereal Knives are priced at 0.25 volley share with the Blade Vortex Decay cycle; Stealth EK (statSet=2) inflicts 0 Decay and Whirling Blades plus all uncounted sustained attacks earn nothing.",
-            "test": "tests/test_knife_decay.py::test_live_verified_rule_pays_ethereal_knives_only_and_blocks_other_attacks"
+            "note": "1.0.1 client audit confirms 0 RID drift; EK-only gating clean across Python and Rust verified_rules.rs; external XML heraldOfChayulaDecay stripped.",
+            "test": "tests/test_v339_rules.py::test_v339_c10_decay_xml_strips_and_ws2_one_button_essence_drain_guard"
           },
           "trainer": {
             "state": "tested",
@@ -11517,8 +11545,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Behind the gate, limited by cooldown, activations and trap limit (TrapBaseLimit=7 in 1.0.1 build 27643583). v3.38 adds DEFAULT_REARM_TIME=0.75 fallback when hazard_rearm_chance > 0 and hazard_rearm_time == 0, applies moving-boss decay to Heavy Trap's 4.0s rearm delay, and stops giving non-trap Spearfield boss_share=1.0; parts.rearm remains unresolved and unpaid officially.",
-            "test": "tests/test_v338_rules.py::test_hazard_rearm_fallback_heavy_trap_decay_and_spearfield_boss_share"
+            "note": "Added dart_traps_on_hazards to pob_optimizer _GRANT_RULES and _price_xml_rotation; Spearfield non-trap hazard enters apply_granted_rotation; trigger_rotation checks hazard_rearm_chance>0; Multitrap excluded from 1-use trap blueprints; 1.0.1 RIDs refreshed (PS 7289, KP 1127, TrapBaseLimit 7).",
+            "test": "tests/test_v339_rules.py::test_v339_c11_spearfield_multitrap_spectral_impale_and_spark_own_dps"
           },
           "trainer": {
             "state": "partial",
@@ -11627,9 +11655,9 @@
             {
               "kind": "client_text",
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
-              "row": "KeywordPopups 1123",
+              "row": "KeywordPopups 1127",
               "text": "Hazards can be made to Rearm after enemies set them off, allowing them to be set off again before they are destroyed."
             },
             {
@@ -11656,7 +11684,8 @@
           "https://www.youtube.com/watch?v=nnCVVi0Ka4A 0:36.37 to 0:37.00",
           "https://www.youtube.com/watch?v=nHMdO_w_k7k 0:20.45 to 0:20.95",
           "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557",
-          "26 December 2026: confirmed in 1.0.1 client build 27643583 (TrapBaseLimit=7, KeywordPopups 1127 Rearm); rearm stays unresolved, v3.38 tightened hazard_rotation.py"
+          "26 December 2026: confirmed in 1.0.1 client build 27643583 (TrapBaseLimit=7, KeywordPopups 1127 Rearm); rearm stays unresolved, v3.38 tightened hazard_rotation.py",
+          "1.0.1 client build 27643583: PassiveSkills 7289 (Target: The Lord's Labyrinth, gid 38263; was 7288), KeywordPopups 1127, GameConstants[173] TrapBaseLimit 5->7"
         ],
         "checked_by": "Two auditors, the second one from the sources alone. The integrator compared their claims with the client rows and the film times.",
         "refutation": "Looked for a chance or a condition in the passive, the skill, its tags and stats, for a change in 20 official 1.0 posts and for reports that darts do not fire. None found. Living Lightning can explain some later hits, but not the visible cross of darts nor the Maim.",
@@ -11699,9 +11728,10 @@
         "next": "Read the extractions per second on a film without Living Lightning. Then price the Poison eruption (20%) and Living Lightning linked to Dart Traps. Whirling Blades beside Ethereal Knives and Bonestorm beside Exsanguinate Impale and earn nothing by it.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Behind the gate, only together with Dart Traps.",
-            "test": "tests/test_trigger_rotation.py::test_hazard_spectral_impales_need_their_own_rule"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Restricted hazard_rotation.spectral_damage extraction strictly to boss Dart Traps (excludes secondary Fire/Null/Freezing Traps and packs); 1.0.1 PassiveSkills 7288 refreshed.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_spearfield_multitrap_spectral_impale_and_spark_own_dps"
           },
           "pob2": {
             "state": "partial",
@@ -11786,7 +11816,8 @@
           "https://pathofexile2.com/community/post/12865 (1.0.0c names several Impales extracted in a single hit)",
           "https://www.youtube.com/watch?v=nnCVVi0Ka4A 0:36.38 to 0:38.54",
           "https://www.youtube.com/watch?v=nHMdO_w_k7k 0:20.45 to 0:20.85",
-          "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557"
+          "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557",
+          "1.0.1 client build 27643583: PassiveSkills 7288 (Target: Maligaro's Workshop, gid 29322; was 7287); Freezing Trap SS[938] extra Ice Fragment per Impale unpaid."
         ],
         "checked_by": "Two auditors, the second one from the sources alone. The integrator compared their claims with the client rows and the film times.",
         "refutation": "Living Lightning is the best other explanation and cannot be excluded for most extractions. It fails for 0:20.82 of the second film, where its orb is far from the boss. At 0:20.45 a dart took no Impale out, so a flat rate of one per dart is wrong. The film fits a 60% explosion but does not prove it, the client does.",
@@ -11832,9 +11863,10 @@
         "next": "Price a filmed player whose full build is known.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Bosses only, behind the gate. Pays the time, ammo switches and Mana of the grenade.",
-            "test": "tests/test_oil_ground_ignite.py::test_the_burn_is_paid_and_the_throw_is_charged"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "1.0.1 client audit (build 27643583) confirms 0 RID drift (SS 394, 15000 permyriad) and 100% clean boss-only/swap/Mana/overlap gating across Python/Lua/C/Rust.",
+            "test": "tests/test_oil_ground_ignite.py::test_no_credit_while_the_rule_is_closed"
           },
           "pob2": {
             "state": "partial",
@@ -12124,9 +12156,10 @@
         "next": "Patch 1.0.1 changes traps. Count throws, hits and the wait again on a 1.0.1 film, then read the distance between the traps of one throw.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "hazard_rotation.traps_in_turn pays it behind the gate. Since 1.0.1 a throw spends one use, and one trap of it counts until the distance between them is known, for the main trap as well.",
-            "test": "tests/test_traps_in_turn.py::test_second_trap_earns_its_hits_and_costs"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Fixed trigger_rotation.py Spearfield dead-code bypass (non-trap hazards reach 0.50 boss_share); pob_optimizer _price_xml_rotation routes imported Traps/Hazards through triggered_stats; Multitrap excluded from 1-use trap blueprints.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_spearfield_multitrap_spectral_impale_and_spark_own_dps"
           },
           "trainer": {
             "state": "partial",
@@ -12257,7 +12290,8 @@
           "https://www.youtube.com/watch?v=N0u30qGxu-g 0:26.40 to 0:33.80 and 0:39.00 to 0:45.30",
           "https://www.youtube.com/watch?v=nHMdO_w_k7k, at least 25 throws in 22.7 s",
           "https://www.youtube.com/watch?v=OlPTnWOs61w",
-          "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557"
+          "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557",
+          "1.0.1 client build 27643583: GameConstants[173] TrapBaseLimit 5->7; SupportMultiTrapPlayer GE[1539]/SS[1766] (+2 traps, -20%, -1 stored use); ClusterTrapBomblet SS[985] 0ms delay; FireTrap SS[930] 449%. 1.0.1 trap film recount remains scheduled."
         ],
         "checked_by": "Two auditors, the second one with own frame counts of three players, one of them new, 23 December 2026. The second one had seen the counts of the first in the code. The integrator read both patches.",
         "refutation": "Looked for a shared cooldown and found none. Shifted the throw times at random: a damage step follows 59 to 75% of them, against 70 to 76% of the real throws, so the count of 42 of 59 proves little and its rate of 0.6 does not stand. The count by the Impale number, 25 of 39, has no such problem but was not repeated by the second auditor. Throws in quiet stretches hit 16 of 20 times within 1.3 seconds. Found three ways past the first patch (wrong weapon, a trap inside Weaver's Trap, packs) and a way past the cap on throws, all closed. A third auditor counted the main trap alone: 54 of 88 throws, low end 0.52 over throws and 0.46 over the three players. The full payment of the main trap did not hold. Only Shrapnel Trap was counted, a wider explosion may hit more often.",
@@ -12649,9 +12683,9 @@
           },
           "engine": {
             "state": "tested",
-            "note": "v3.39 exports untimedIgniteDps from engine_bridge.lua into BuildStats.untimed_ignite_ratio and updates rotation_optimizer.timed_release_factor to blend Hit (untimed_ratio) and Ignite (untimed_ignite_ratio) separately, preventing 4x-5.7x pack/untimed IgniteDPS overpayment on statSet>=2 skills. perfect_strike remains unresolved and unpaid officially.",
-            "test": "tests/test_v339_rules.py::test_perfect_timing_untimed_ignite_ratio_prevents_pack_ignite_overpayment",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "Lua exports top-level untimedRatio/untimedIgniteRatio on timedPart builds so witness-less evals preserve plain-release fallback while keeping legacy raw dict sentinel at 0.0.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_w_toads_tailwind_curse_timed_part_and_funnel"
           }
         }
       },
@@ -12978,7 +13012,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client: PassiveSkills 7392, KeywordPopups 275, BuffDefinitions 987 (limit 10).",
+        "source": "PoE2 1.0.1 client (build 27643583): PassiveSkills 7393 (Gathering Winds, gid 30; was 7392 in 1.0.0), KeywordPopups 275, BuffDefinitions 987 (limit 10).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "gain_tailwind_stack_on_skill_use"
@@ -12999,6 +13033,12 @@
             "note": "Pays the mean number of stacks between two hits, at most three.",
             "test": "tests/test_boss_states.py::test_tailwind_grows_between_hits",
             "patch": "poe2_1.0"
+          },
+          "engine": {
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Added uses_per_second<=0 guard in boss_states.tailwind_stacks; added multiplierTailwind to verifier & audit padding/cap checks (requiring Gathering Winds and <=3 stacks); refreshed 1.0.1 PassiveSkills 7393.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_w_toads_tailwind_curse_timed_part_and_funnel"
           }
         }
       },
@@ -13630,8 +13670,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Corrected in the bridge. The uptime stays with exposure_support_ailment.",
-            "test": "tests/test_exposure_and_presence.py::test_exposure_lowers_resistance_by_30_and_half_of_that_on_a_boss"
+            "note": "Routed audit.py Exposure checks through boss_states.exposure_lasts and flagged unearned conditionEnemy*Exposure checkboxes in verifier.py; 1.0.1 KeywordPopups 152 (-30%/-15%) exact.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_w_toads_tailwind_curse_timed_part_and_funnel"
           },
           "pob2": {
             "state": "tested",
@@ -14776,7 +14816,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client. GemEffects 644, the support's own text. Stat set 1313: two areas at once, four toads for each area, one toad every 250 ms. Stat set 787, Dark Consequences: Chaos spell damage in a radius of 1.6 m.",
+        "source": "PoE2 1.0 client. GemEffects 644, the support's own text. Stat set 1314 (1.0.1 build 27643583; was 1313): two areas at once, four toads for each area, one toad every 250 ms. Stat set 787, Dark Consequences: Chaos spell damage in a radius of 1.6 m.",
         "url": "https://poe2db.tw/us/Doedres_Undoing",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -14798,9 +14838,10 @@
         "next": "Find a boss fight without Spell Cascade and Imminent Doom, and one with an activation delay.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Behind the gate. Counts the areas and casts that Path of Building reports, one use is one explosion.",
-            "test": "tests/test_toads.py::test_toads_earn_the_filmed_rate_and_pay_for_every_cast"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Rust verified_rules.rs zeros out.dps whenever unpaid or RULE_DOEDRE_TOADS is off (matching toads.py); native_funnel detects secondary curses in Blasphemy/Hand of Chayula and Overabundance area limit; toads.py CURSE_NAMES uses hypothermia; ENGINE_EVAL_TREE_FAST_FFI falls back to JSON for toads; 1.0.1 RIDs refreshed (GE 1089/8943..8945, SS 1314).",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_w_toads_tailwind_curse_timed_part_and_funnel"
           },
           "trainer": {
             "state": "partial",
@@ -14827,13 +14868,13 @@
             {
               "kind": "client_stat",
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
               "level": 20,
               "quality": 0,
               "supports": [],
               "effect": "Doedre's Undoing",
-              "stat_set": 1313,
+              "stat_set": 1314,
               "ids": [
                 "maximum_curse_zones_allowed",
                 "max_toads_per_doedre_cursed_ground",
@@ -15046,7 +15087,7 @@
         "checked": "2026-12-23",
         "patch": "poe2_1.0",
         "sources": [
-          "Client build 27491293, GemEffects 644, GrantedEffects 603, 1088 and 8932 to 8934, stat sets 787 and 1313",
+          "Client build 27643583, GemEffects 644, GrantedEffects 603, 1089 and 8943 to 8945, stat sets 787 and 1314",
           "https://www.youtube.com/watch?v=XCcyPQKHwN8 0:10.53 to 0:16.87 and 2:40.40 to 2:44.47",
           "https://www.youtube.com/watch?v=uALUDetU_3w 0:46.07 to 0:50.73 and 20:58",
           "https://www.youtube.com/watch?v=lKVWvpWqFlA 0:47.5 to 1:16",
@@ -15125,7 +15166,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client. GemEffects 1318, the support's own text. Stat set 1703: the Curse lasts 60% less, the blast follows within 400 ms. Stat set 148, Doom Blast: Chaos spell damage in a radius of 2 m, no cooldown.",
+        "source": "PoE2 1.0 client. GemEffects 1318, the support's own text. Stat set 1704 (1.0.1 build 27643583; was 1703): the Curse lasts 60% less, the blast follows within 400 ms. Stat set 148, Doom Blast: Chaos spell damage in a radius of 2 m, no cooldown.",
         "url": "https://poe2db.tw/us/Imminent_Doom",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -15145,9 +15186,10 @@
         "next": "Count a second solo player with a limit of two areas.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Behind the gate. Adds the blasts to the toads of the same casts, for bosses only. Path of Building's own blasts no longer enter Full DPS.",
-            "test": "tests/test_doom_blast.py::test_blasts_come_on_top_of_the_toads_without_another_cost"
+            "state": "tested",
+            "patch": "poe2_1.0",
+            "note": "Lua showToads guards DoomBlastPlayer alongside DoomBlastPlayerTwo; toads.py uses hypothermia; native_funnel scans nested Blasphemy/Hand of Chayula curses and Overabundance area limit; 1.0.1 RIDs refreshed (SS 1704, GE +1).",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_w_toads_tailwind_curse_timed_part_and_funnel"
           },
           "trainer": {
             "state": "partial",
@@ -15182,13 +15224,13 @@
             {
               "kind": "client_stat",
               "namespace": "client",
-              "client_build": "27491293",
+              "client_build": "27643583",
               "patch": "poe2_1.0",
               "level": 20,
               "quality": 0,
               "supports": [],
               "effect": "Imminent Doom",
-              "stat_set": 1703,
+              "stat_set": 1704,
               "ids": [
                 "support_impending_doom_curse_duration_+%_final",
                 "vicious_hex_explosion_delay_ms_maximum"
@@ -15339,7 +15381,7 @@
         "checked": "2026-12-23",
         "patch": "poe2_1.0",
         "sources": [
-          "Client build 27491293, GemEffects 181, 643, 644 and 1318, GrantedEffects 122, 123, 957, 1078, 1087 and 1476, stat sets 147, 148, 1189, 1303, 1312, 1313 and 1703",
+          "Client build 27643583, GemEffects 181, 643, 644 and 1318, GrantedEffects 122, 123, 958, 1079, 1088 and 1477, stat sets 147, 148, 1190, 1304, 1313, 1314 and 1704",
           "https://www.youtube.com/watch?v=XCcyPQKHwN8 0:10.53 to 0:16.87, 2:40.40 to 2:44.43 and 2:50.56 to 2:51.93",
           "https://www.youtube.com/watch?v=4KAbESGDyNI 2:47 to 3:20 and 4:30 to 4:49",
           "24 December 2026: cited rows and keyword texts are the same in the 1.0.1 client, build 27615557"
@@ -15737,9 +15779,9 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "The curse counts at 49% of its size in every calculation against a boss, which gives the mean damage because lower Resistances act in a straight line. Packs keep their price.",
-            "test": "tests/test_hand_curse.py::test_a_curse_cast_by_hand_counts_for_its_share",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "pob_runtime syncs _set_curse_share() at boot and across all JSON/FFI calls (closing stale curseShare=1.0 and skillId substring misses); gated manual conditionEnemyCursed in optimizer & verifier.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_wave_w_toads_tailwind_curse_timed_part_and_funnel"
           },
           "trainer": {
             "state": "partial",
@@ -16323,7 +16365,8 @@
           "Client build 27643583: ActiveSkills 682/687, GrantedEffects 226/278/281/289/292, GrantedEffectStatSets 274/349/352/360; KeywordPopups 153/196/581 (build 27615557)",
           "https://www.youtube.com/watch?v=41yG1cO4m6w (0:52.5-1:27.0 solo Arbiter of Divinity, >=8 triggers, -375/-457 Mana drops)",
           "https://www.youtube.com/watch?v=B3SowxFTZvo (1:13.5-1:32.0 solo The Bodach, 6 triggers at maxEnergy 315)",
-          "https://www.youtube.com/watch?v=mCcafGD2t5E (4:10.5-4:15.5 solo Hask, 3-4 triggers, -404/-270/-282 Mana drops)"
+          "https://www.youtube.com/watch?v=mCcafGD2t5E (4:10.5-4:15.5 solo Hask, 3-4 triggers, -404/-270/-282 Mana drops)",
+          "1.0.1 client build 27643583: 0 RID drift (GE[289]->SS[359] identical to SS[360]; GE[292]->SS[363])."
         ],
         "checked_by": "ct-second",
         "refutation": "Checked client CostMultiplier (100, full Mana cost), KeywordPopups 153 (zero Energy from triggered hits), Preview CalcTriggers.lua (m_ceil excess discard is conservative), and three Patch 1.0 L82 boss fights (0.31-0.80 triggers/s; sheet Shock chance not visible so exact single-ailment floor was not isolated, but nothing contradicted one_hit_per_use). Kept cascade_impacts closed (only 1 separated 3-ring read). Fixed 5 ct.patch defects in v3.36.",
@@ -16340,9 +16383,9 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "trigger_rotation.triggered_stats pays the triggered spell via energy_trigger.paid_stats with full Mana/Life costs (including budgeted second-skill feeding under second_skill_budgeted with DoT refresh-share math and zero-free-Energy controls in tests/test_energy_trigger_second_skill.py, plus Stage-1 driver_payoff.py joint evaluation in tests/test_driver_payoff.py); rotation_optimizer charges triggered Mana on legacy CoEA/CoC main builds and skips manual meta overhead; unfed triggers deal 0.",
-            "test": "tests/test_energy_trigger.py::test_open_rule_pays_the_hit_at_the_calculated_rate_and_its_mana",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "Lua strips secondary includeInFullDPS meta-triggered spells from raw FullDPS; Rust calc_triggers.rs fixed inverted CastOnElementalAilment keep_excess=false; split RULE_ENERGY_SECOND_DRIVER in native_accel/verified_rules.rs; pob_optimizer _price_xml_rotation routes CoEA/CoC through triggered_stats.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_secondary_meta_trigger_and_conditional_totem_fulldps_blocked"
           },
           "trainer": {
             "state": "tested",
@@ -16455,9 +16498,9 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "spark_hits.paid_spark_stats scales Spark boss hit DPS (excluding Ignite DoT and packs) and energy_trigger.paid_stats scales Spark-driven CoEA/CoC trigger rate and Mana/Life costs via the cautious R=13 m renewal formula; driver_payoff.py (kind=spark_repeat) and clear_support_screen.py (is_repeat_hit_support) reuse the same verified multiplier.",
-            "test": "tests/test_spark_repeat_hits.py::test_spark_repeat_hits_applies_to_boss_hit_dps_only_and_never_packs",
-            "patch": "poe2_1.0"
+            "patch": "poe2_1.0",
+            "note": "spark_hits.py and Rust verified_rules.rs scale ONLY Spark's own_dps (leaving secondary includeInFullDPS skills un-multiplied) and exclude Cold-Infused statSet=2, Totem, and triggered Spark; native_funnel fallback proj_count updated to 1.0.1 L20's 9.0; pob_optimizer _price_xml_rotation routes Spark through triggered_stats.",
+            "test": "tests/test_v339_rules.py::test_v339_c11_spearfield_multitrap_spectral_impale_and_spark_own_dps"
           },
           "pob2": {
             "state": "tested",

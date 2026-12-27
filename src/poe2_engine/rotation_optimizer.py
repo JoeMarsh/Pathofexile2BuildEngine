@@ -594,6 +594,10 @@ def evaluate_tier1_proxy_rotation(
         obj_spec = objs_by_low.get(sp_low)
         if obj_spec is None:
             continue
+        # `frost_wall_multi_segment_overlap` covers uninfused Frost Wall (statSet 1) only;
+        # statSet 2 is Lightning-Infused Wall which has no verified supply or overlap pricing.
+        if sp_low == "frost wall" and int(getattr(sp_gw, "stat_set", 0) or 0) not in (0, 1):
+            continue
         sp_geo = (
             resolve_skill_geometry(sp_gw.gem_name, witness=sp_gw, move_speed_mod=stats.move_speed_mod)
             if resolve_skill_geometry is not None
@@ -648,6 +652,7 @@ def evaluate_tier1_proxy_rotation(
             co_actor = proxy_actor_from_witness(
                 co_gw, geo=co_geo, tags=co_tags, stat_ids=co_stat_ids, destroy_on_hit=co_destroy,
                 chains=co_chains,
+                weapon_types=tuple(getattr(co_gem_obj, "weapon_types", ()) or ()) if co_gem_obj is not None else (),
             )
             res = price_proxy_rotation(
                 obj_spec,
@@ -1031,16 +1036,20 @@ def parts_at_once(main_gem: GemInfo, stats: BuildStats, group_witnesses: list[Gr
 
 def frozen_snipe(main_gem: GemInfo, group_witnesses: list[GroupWitness] | None) -> GroupWitness | None:
     """The one Snipe that may be released at a boss while the main skill keeps it Frozen."""
-    from poe2_engine.official_credit import allowed
+    from poe2_engine.official_credit import allowed, cautious_rate
 
     main = next((g for g in group_witnesses or () if g.index == 1), None)
     ready = [g for g in group_witnesses or () if g.index != 1 and g.gem_name == "Snipe" and g.frozen_part_damage > 0
              and not (g.is_meta or g.is_reservation or g.is_minion or g.trigger_rate)
              and main and g.weapon_set in (0, main.weapon_set)]
-    if not ready or main_gem.name == "Snipe" or "attack" not in (main_gem.tags or ()) or not allowed(
+    main_tags_l = {str(t).strip().lower() for t in (main_gem.tags or ())}
+    main_wt_l = {str(w).strip().lower() for w in (getattr(main_gem, "weapon_types", ()) or ())}
+    is_bow_attack = ("attack" in main_tags_l) and ("bow" in main_tags_l or "bow" in main_wt_l)
+    snipe_rate = float(cautious_rate("boss_frozen_uptime"))
+    if not ready or main_gem.name == "Snipe" or not is_bow_attack or not allowed(
             "perfect_timing_release", "snipe", actor="Snipe", action=main_gem.name, amount=TIMED_RELEASES["Snipe"][0],
             unit="share", source="rotation_optimizer") or not allowed(
-            "boss_frozen_uptime", "snipe_release", actor="Snipe", action=main_gem.name, amount=CONSUMED_FREEZES,
+            "boss_frozen_uptime", "snipe_release", actor="Snipe", action=main_gem.name, amount=snipe_rate,
             unit="consumptions_per_freeze", source="rotation_optimizer"):
         return None
     return max(ready, key=lambda g: g.frozen_part_damage)
@@ -1056,14 +1065,23 @@ def snipe_for_each_freeze(
     time. `own_dps` is what the main skill deals before Mana and `overhead`.
     """
     from .combat_mechanics import FREEZE_SECONDS, freeze_interval
+    from .official_credit import cautious_rate
 
-    seconds, mana, _ = _freeze_action(snipe, gem, snipe, 0.0)
+    seconds, mana, life = _freeze_action(snipe, gem, snipe, 0.0)
     if stats.speed <= 0 or seconds + FREEZE_REACTION_SECONDS > FREEZE_SECONDS:
         return 0.0, math.inf, 1.0
+    if life > 0.0 and ((stats.eternal_life and stats.energy_shield > 0) or life >= stats.life):
+        return 0.0, math.inf, 1.0
     every = freeze_interval(buildup * (1.0 - overhead))
-    eta, _ = mana_sustainability_factor(stats.mana_cost + mana / (every * stats.speed), stats.speed, stats)
+    if stats.blood_magic:
+        eta = 1.0
+        if (mana + life) >= stats.life or (stats.eternal_life and stats.energy_shield > 0 and (mana + life) > 0):
+            return 0.0, math.inf, 1.0
+    else:
+        eta, _ = mana_sustainability_factor(stats.mana_cost + mana / (every * stats.speed), stats.speed, stats)
     every = freeze_interval(buildup * (1.0 - overhead) * eta)
-    hit = CONSUMED_FREEZES * snipe.frozen_part_damage
+    snipe_rate = float(cautious_rate("boss_frozen_uptime"))
+    hit = snipe_rate * snipe.frozen_part_damage
     return own_dps * eta * (1.0 - overhead) * (1.0 - seconds / every) + hit / every, every, eta
 
 
@@ -1662,7 +1680,12 @@ def _paid_boss_cycle(
         elif not one_button and (fed := frost_bomb_infusions(main_gem, main_supports, group_witnesses, stats)):
             bomb, period, infusion_mult = fed
             spent = 0.0 if bomb is paid_partner else 1.0 / bomb.action_rate
-            if bomb.weapon_set == 2:  # there and back, the Infusion stays with the character
+            if (
+                main_group is not None
+                and main_group.weapon_set > 0
+                and bomb.weapon_set > 0
+                and bomb.weapon_set != main_group.weapon_set
+            ):  # there and back, the Infusion stays with the character
                 spent += 2 * WEAPON_OR_SKILL_SWAP_SECONDS
             infusion_mult *= period / (period + spent)
             if bomb is not paid_partner:  # a combo partner has paid for its Mana above

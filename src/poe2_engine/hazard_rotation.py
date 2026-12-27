@@ -247,12 +247,14 @@ def paid_in_turn(gd, main, ev, one_button):
     return _with_costs(st, dps, plan), "in turn " + ", ".join(f"{w.gem_name} {n:.3f}/s" for w, n in plan)
 
 
-def spectral_damage(events, share=1.0):
+def spectral_damage(events, share=1.0, *, extractors=None):
     """Limit extraction by both landed attack capacity and available stacks. `share` of the attacks extract.
 
     A producer's source weight already includes accuracy and Impale chance.
     Mix stored damage by actual stack production. Each extraction adds the
     chaos hit and its one explosion against the original target.
+    When `extractors` is given, only those consumers extract Spectral Impales (e.g. Dart Traps only,
+    never uncounted secondary traps like Fire Trap / Null Trap / Freezing Trap).
     """
     stacks = stored = demand = capacity = 0.0
     for w, frequency in events:
@@ -260,12 +262,19 @@ def spectral_damage(events, share=1.0):
             count = w.impale_applications_per_hit * frequency
             stacks += w.impale_source_weight * count
             stored += w.stored_impale_damage * count
-        # One skill can apply on crit and extract on its noncritical hits.
-        # Preview weights capacity by eligible outcomes before accuracy.
-        if w.spectral_hit_multiplier and not w.impale_chance and w.average_damage > 0:
-            consumes = frequency * min(w.hit_chance / 100, 1) * w.impale_extractions_per_hit * share
-            demand += consumes
-            capacity += consumes * (w.spectral_hit_multiplier + w.spectral_area_multiplier)
+        if extractors is None:
+            # One skill can apply on crit and extract on its noncritical hits.
+            # Preview weights capacity by eligible outcomes before accuracy.
+            if w.spectral_hit_multiplier and not w.impale_chance and w.average_damage > 0:
+                consumes = frequency * min(w.hit_chance / 100, 1) * w.impale_extractions_per_hit * share
+                demand += consumes
+                capacity += consumes * (w.spectral_hit_multiplier + w.spectral_area_multiplier)
+    if extractors is not None:
+        for w, frequency in extractors:
+            if w.spectral_hit_multiplier and not w.impale_chance and w.average_damage > 0:
+                consumes = frequency * min(w.hit_chance / 100, 1) * w.impale_extractions_per_hit * share
+                demand += consumes
+                capacity += consumes * (w.spectral_hit_multiplier + w.spectral_area_multiplier)
     if stacks <= 0 or demand <= 0:
         return 0.0, 0.0
     consumed = min(stacks, demand)
@@ -304,7 +313,15 @@ def paid_hazards(gd, main, grant, ev, evaluate, one_button, *, pack=False):
     dps = st.effective_dps + dart.own_dps * hits + sum(w.average_damage * n for w, n in events[1:])
     note = [f"{grant.gem_name} {dart.trigger_rate:.3f}/s, {hits:.0%} hit"]
     note.extend(f"{w.gem_name} {n:.3f}/s" for w, n in actions)
-    spectral, count = spectral_damage(events + [(dart, dart.trigger_rate)], cautious_rate("spectral_impale_extraction"))
+    # Restrict Spectral Impale extraction strictly to boss Dart Traps (never secondary traps or packs!).
+    if pack:
+        spectral, count = 0.0, 0.0
+    else:
+        spectral, count = spectral_damage(
+            events,
+            cautious_rate("spectral_impale_extraction"),
+            extractors=[(dart, dart.trigger_rate)],
+        )
     if spectral and not allowed("spectral_impale_extraction", "extraction", actor=grant.gem_name, action=main.gem_name,
                                 source="hazard_rotation"):
         spectral = 0.0

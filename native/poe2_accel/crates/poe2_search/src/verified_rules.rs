@@ -28,6 +28,7 @@ pub const RULE_ENERGY_TRIGGERED_SPELL: u64 = 1 << 1;
 pub const RULE_DOEDRE_TOADS: u64 = 1 << 2;
 pub const RULE_GREENTUSK_PAIR_REFILL: u64 = 1 << 3;
 pub const RULE_HERALD_CHAYULA_DECAY_EK: u64 = 1 << 4;
+pub const RULE_ENERGY_SECOND_DRIVER: u64 = 1 << 5;
 
 // Archetype dispatch tags (`VerifiedSkillMeta::archetype`)
 pub const ARCHETYPE_GENERIC: u8 = 0;
@@ -48,6 +49,7 @@ pub const PREREQ_ENERGY_SECOND_DRIVER: u32 = 1 << 5;
 pub const PREREQ_GREENTUSK_PARRY_SOURCE: u32 = 1 << 6;
 pub const PREREQ_GREENTUSK_SINGLE_CHARGE: u32 = 1 << 7;
 pub const PREREQ_PERIODIC_DOT_MAIN: u32 = 1 << 8;
+pub const PREREQ_SPARK_INELIGIBLE: u32 = 1 << 9;
 
 // Exact Python engine constants
 pub const SPARK_BASE_SPEED_MPS: f64 = 9.2;
@@ -243,21 +245,73 @@ fn mana_resource_factor(stats: &EvalStats, mana_ps: f64) -> f64 {
 /// - `RULE_HERALD_CHAYULA_DECAY_EK` applies strictly to `ARCHETYPE_ETHEREAL_KNIVES`
 ///   and grants `0` credit to `ARCHETYPE_OTHER_ATTACK` (e.g., Whirling Blades).
 pub fn apply_verified_rules(stats: &EvalStats, cfg: &VerifiedRulesConfig) -> EvalStats {
-    if cfg.enabled_mask == 0 {
-        return *stats;
-    }
     let mut out = *stats;
     let meta = stats.verified_meta;
+    // `doedre_toads` is a HARD ceiling/zeroing rule: when a Curse holds `Doedre's Undoing`,
+    // PoB2 lists 4 explosions/s per area without checking Windscream (activation delay == 0),
+    // cast-rate bounds, or whether `doedre_toads` is open. Unpaid/closed toads MUST zero `out.dps`
+    // (matching Python `toads.py::price`), even when `cfg.enabled_mask == 0`!
+    if meta.archetype == ARCHETYPE_DOEDRE_TOADS
+        && (meta.prereq_flags & PREREQ_DOEDRE_UNDOING) != 0
+    {
+        let areas = f64_min(DOEDRE_MOST_AREAS, meta.aux_a);
+        let casts = meta.aux_b;
+        let delay = meta.aux_c;
+        let listed = out.speed;
+        let paid = cfg.has_rule(RULE_DOEDRE_TOADS)
+            && listed > 0.0
+            && areas > 0.0
+            && casts > 0.0
+            && casts <= DOEDRE_MOST_CASTS
+            && delay <= 0.0
+            && cfg.doedre_toads_rate > 0.0;
+        if paid {
+            let rate = f64_min(areas * cfg.doedre_toads_rate, 4.0 * casts);
+            let share = rate / listed;
+            let per_hit = casts / rate;
+            let doom_prereqs = PREREQ_IMMINENT_DOOM | PREREQ_SPELL_CASCADE | PREREQ_NO_OTHER_CURSES;
+            let doom_eligible = cfg.doom_blast_rate > 0.0
+                && (meta.prereq_flags & doom_prereqs) == doom_prereqs
+                && meta.aux_d > 0.0
+                && meta.aux_e > 0.0
+                && meta.aux_e <= DOEDRE_MOST_AREAS;
+            let doom_dps = if doom_eligible {
+                f64_min(casts, DOOM_MAX_CASTS) * cfg.doom_blast_rate * meta.aux_d
+            } else {
+                0.0
+            };
+            out.dps = out.dps * share + doom_dps;
+            out.speed = rate;
+            if meta.aux_f > 0.0 {
+                out.mana_cost = meta.aux_f * per_hit;
+            } else {
+                out.mana_cost *= per_hit;
+            }
+        } else {
+            out.dps = 0.0;
+            if casts > 0.0 {
+                out.speed = casts;
+            }
+            if meta.aux_f > 0.0 {
+                out.mana_cost = meta.aux_f;
+            }
+        }
+        return out;
+    }
+    if cfg.enabled_mask == 0 {
+        return out;
+    }
     let arena_r = if cfg.spark_arena_radius_m > 0.0 {
         cfg.spark_arena_radius_m
     } else {
         SPARK_PINNACLE_ARENA_RADIUS_M
     };
 
-    // 1. `spark_repeat_hits` (bounded R=13m repeat boss hits on hit DPS; Ignite unchanged)
+    // 1. `spark_repeat_hits` (bounded R=13m repeat boss hits on Spark's own hit DPS; Ignite & secondary skills unchanged)
     let mut spark_mult_for_driver = 1.0;
     if cfg.has_rule(RULE_SPARK_REPEAT_HITS)
         && meta.archetype == ARCHETYPE_SPARK
+        && (meta.prereq_flags & PREREQ_SPARK_INELIGIBLE) == 0
         && out.dps > 0.0
         && out.speed > 0.0
     {
@@ -274,19 +328,31 @@ pub fn apply_verified_rules(stats: &EvalStats, cfg: &VerifiedRulesConfig) -> Eva
         let mult = spark_boss_hit_multiplier(meta.skill_duration_s, ps, pc, arena_r);
         if mult > 1.0 + 1e-6 {
             spark_mult_for_driver = mult;
-            let ignite = f64_clamp(meta.ignite_dps, 0.0, out.dps);
-            let hit_dps = f64_max(0.0, out.dps - ignite);
-            out.dps = hit_dps * mult + ignite;
+            // Bound scaling strictly to Spark's own DPS when `aux_a` provides `main.own_dps`.
+            let own_cap = if meta.aux_a > 0.0 {
+                f64_min(out.dps, meta.aux_a)
+            } else {
+                out.dps
+            };
+            let other_dps = f64_max(0.0, out.dps - own_cap);
+            let ignite = f64_clamp(meta.ignite_dps, 0.0, own_cap);
+            let hit_dps = f64_max(0.0, own_cap - ignite);
+            out.dps = hit_dps * mult + ignite + other_dps;
         }
     }
 
-    // 2. `energy_triggered_spell` (main driver + `second_skill_budgeted` zero-free-Energy pricing)
-    if cfg.has_rule(RULE_ENERGY_TRIGGERED_SPELL)
+    // 2. `energy_triggered_spell` (main driver `one_hit_per_use` + separately gated `second_skill_budgeted`)
+    let is_second_driver = (meta.prereq_flags & PREREQ_ENERGY_SECOND_DRIVER) != 0;
+    let energy_allowed = if is_second_driver {
+        cfg.has_rule(RULE_ENERGY_SECOND_DRIVER)
+    } else {
+        cfg.has_rule(RULE_ENERGY_TRIGGERED_SPELL)
+    };
+    if energy_allowed
         && meta.trigger_rate > 0.0
         && meta.trigger_avg_dmg > 0.0
         && out.speed > 0.0
     {
-        let is_second_driver = (meta.prereq_flags & PREREQ_ENERGY_SECOND_DRIVER) != 0;
         if !is_second_driver {
             let mut rate = meta.trigger_rate * spark_mult_for_driver;
             if meta.trigger_cooldown_s > 0.0 {
@@ -397,45 +463,7 @@ pub fn apply_verified_rules(stats: &EvalStats, cfg: &VerifiedRulesConfig) -> Eva
         }
     }
 
-    // 3. `doedre_toads` + `doom_blast_on_recast` (`toads.py::price`)
-    if cfg.has_rule(RULE_DOEDRE_TOADS)
-        && meta.archetype == ARCHETYPE_DOEDRE_TOADS
-        && (meta.prereq_flags & PREREQ_DOEDRE_UNDOING) != 0
-    {
-        let areas = f64_min(DOEDRE_MOST_AREAS, meta.aux_a);
-        let casts = meta.aux_b;
-        let delay = meta.aux_c;
-        let listed = out.speed;
-        let paid = listed > 0.0
-            && areas > 0.0
-            && casts > 0.0
-            && casts <= DOEDRE_MOST_CASTS
-            && delay <= 0.0
-            && cfg.doedre_toads_rate > 0.0;
-        if paid {
-            let rate = f64_min(areas * cfg.doedre_toads_rate, 4.0 * casts);
-            let share = rate / listed;
-            let per_hit = casts / rate;
-            let doom_prereqs = PREREQ_IMMINENT_DOOM | PREREQ_SPELL_CASCADE | PREREQ_NO_OTHER_CURSES;
-            let doom_eligible = cfg.doom_blast_rate > 0.0
-                && (meta.prereq_flags & doom_prereqs) == doom_prereqs
-                && meta.aux_d > 0.0
-                && meta.aux_e > 0.0
-                && meta.aux_e <= DOEDRE_MOST_AREAS;
-            let doom_dps = if doom_eligible {
-                f64_min(casts, DOOM_MAX_CASTS) * cfg.doom_blast_rate * meta.aux_d
-            } else {
-                0.0
-            };
-            out.dps = out.dps * share + doom_dps;
-            out.speed = rate;
-            if meta.aux_f > 0.0 {
-                out.mana_cost = meta.aux_f * per_hit;
-            } else {
-                out.mana_cost *= per_hit;
-            }
-        }
-    }
+    // 3. `doedre_toads` + `doom_blast_on_recast` handled above (always zeros unpaid toads).
 
     // 4. `greentusk_pair_refill` (`charge_cycle.py`)
     if cfg.has_rule(RULE_GREENTUSK_PAIR_REFILL)
@@ -455,29 +483,39 @@ pub fn apply_verified_rules(stats: &EvalStats, cfg: &VerifiedRulesConfig) -> Eva
             && refill_hit_pct > 0.0
             && out.speed > 0.0
         {
-            let uses = f64_ceil_nostd(required / per);
             let hit_p = f64_clamp(refill_hit_pct * 0.01, 1e-4, 1.0);
-            let attempts = uses / hit_p;
-            let setup = attempts / refill_speed;
             let pause = if cfg.greentusk_refill_pause_s >= 0.0 {
                 cfg.greentusk_refill_pause_s
             } else {
                 DEFAULT_GREENTUSK_REFILL_PAUSE_S
             };
             let swap = 2.0 * swap_s + pause;
-            let attack = 1.0 / out.speed;
-            let period = attack + setup + swap;
-            if period > 0.0 && period.is_finite() {
-                let uptime = f64_clamp(attack / period, 0.0, 1.0);
-                let is_single_charge = (meta.prereq_flags & PREREQ_GREENTUSK_SINGLE_CHARGE) != 0;
-                if is_single_charge {
+            let is_single_charge = (meta.prereq_flags & PREREQ_GREENTUSK_SINGLE_CHARGE) != 0;
+            if is_single_charge {
+                // Single-charge spender (e.g. Glacial Lance): 1 Engage generates `n = per` charges (e.g. 3 @ L16+),
+                // funding `n` charged attacks per refill cycle (matching `charge_cycle.py::single_cycle`).
+                let n = f64_max(1.0, per);
+                let attempts = 1.0 / hit_p;
+                let setup = attempts / refill_speed;
+                let attack = n / out.speed;
+                let period = attack + setup + swap;
+                if period > 0.0 && period.is_finite() {
+                    let uptime = f64_clamp(attack / period, 0.0, 1.0);
                     let net_mult = charged_gain * uptime;
                     if net_mult > 1.0 {
                         out.dps *= net_mult;
-                        out.mana_cost += attempts * refill_mana;
-                        out.speed = 1.0 / period;
+                        out.mana_cost += (attempts * refill_mana) / n;
+                        out.speed = n / period;
                     }
-                } else {
+                }
+            } else {
+                let uses = f64_ceil_nostd(required / per);
+                let attempts = uses / hit_p;
+                let setup = attempts / refill_speed;
+                let attack = 1.0 / out.speed;
+                let period = attack + setup + swap;
+                if period > 0.0 && period.is_finite() {
+                    let uptime = f64_clamp(attack / period, 0.0, 1.0);
                     out.dps *= uptime;
                     out.mana_cost += attempts * refill_mana;
                     out.speed = 1.0 / period;

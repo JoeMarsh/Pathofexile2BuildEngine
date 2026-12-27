@@ -69,19 +69,34 @@ def pustules_grow(gd: GameData, main: GemInfo, witnesses) -> bool:
     own = next((w for w in witnesses or () if w.index == 1), None)
     source = own and next((
         w for w in witnesses if w.index != 1 and w.weapon_set == own.weapon_set and w.speed > 0
-        and w.label.lower().startswith("combo (") and w.gem_name in gd.gems_by_name
+        and not w.is_meta and not w.is_reservation and not w.trigger_rate
+        and not str(w.label or "").strip().lower().startswith(("clear", "set-2 clear", "travel (", "spirit (", "mirage"))
+        and w.gem_name in gd.gems_by_name
         and has_direct_cloud(gd, gd.gems_by_name[w.gem_name])), None)
     return bool(source and allowed("toxic_growth_outside_poison", "growth", actor=source.gem_name, action=main.name,
                                    source="gas_rotation"))
 
 
 def pustules_kept(main: GemInfo, stats: BuildStats, witnesses) -> float:
-    """Share of the pustules that burst before newer ones take their place."""
-    if main.name != "Toxic Growth" or not any(w.index == 1 and w.stat_set == 2 for w in witnesses or ()):
+    """Share of the pustules that burst before newer ones take their place.
+
+    Covers both main-skill Toxic Growth (`index == 1`) and secondary `includeInFullDPS=True` Toxic Growth groups.
+    """
+    tg_groups = [
+        w for w in (witnesses or ())
+        if w.gem_name == "Toxic Growth" and w.stat_set == 2
+        and (w.index == 1 or w.included_in_full_dps)
+    ]
+    if not tg_groups:
         return 1.0
-    own = next(w for w in witnesses if w.index == 1)
-    alive = stats.speed * max(1.0, own.projectile_count, stats.projectile_count) * PUSTULE_SECONDS
-    return min(1.0, PUSTULES_ALIVE / alive) if alive > 0 else 1.0
+    worst = 1.0
+    for tg in tg_groups:
+        spd = stats.speed if (tg.index == 1 and main.name == "Toxic Growth") else tg.speed
+        projs = max(1.0, tg.projectile_count, stats.projectile_count if tg.index == 1 else 1.0)
+        alive = spd * projs * PUSTULE_SECONDS
+        if alive > 0:
+            worst = min(worst, PUSTULES_ALIVE / alive)
+    return worst
 
 
 def _copied_clouds(gem: GemInfo, paid: BuildStats, blast_ev: EvaluationResult) -> tuple[BuildStats, str]:

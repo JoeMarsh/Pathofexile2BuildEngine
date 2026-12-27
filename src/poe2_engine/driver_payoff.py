@@ -305,6 +305,14 @@ def _detect_producer_consumer(
                     continue
                 if co_tags & {"curse", "mark"}:
                     continue
+                if spawner.name.strip().lower() == "tempest bell":
+                    co_tags_l = {str(t).strip().lower() for t in co_tags}
+                    co_wt_l = {str(w).strip().lower() for w in (getattr(consumer, "weapon_types", ()) or ())}
+                    if "strike" not in co_tags_l or (
+                        co_wt_l
+                        and not any(w in ("staff", "quarterstaff", "warstaff") or "quarterstaff" in w for w in co_wt_l)
+                    ):
+                        continue
                 tier, rule = classify_interaction_tier(
                     spawner.name,
                     consumer.name,

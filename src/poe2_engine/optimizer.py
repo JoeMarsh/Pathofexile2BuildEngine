@@ -2809,7 +2809,8 @@ def _default_stat_set_for_gem(
     if gas and gem.tier > 0 and "payoff" not in gem.tags:
         return gas[1] if has_detonator and offense_profile != "poison" else gas[0]
     if low == "toxic growth":
-        if has_grown_pustules or (has_detonator and offense_profile != "poison"):
+        # A Detonator alone does NOT grow Toxic Pustules — only a verified Gas Cloud partner does!
+        if has_grown_pustules:
             for idx, lbl in labels:
                 if "explosion" in lbl:
                     return idx
@@ -3634,8 +3635,14 @@ def infer_earned_config(
         and not (eval_stats and getattr(eval_stats, "cannot_apply_curses", False))
         and "rakiata's flow" not in support_names
     ):
-        cfg["conditionEnemyCursed"] = True
-        cfg["conditionCursedEnemyRecently"] = True
+        _has_blasphemy_curse = "blasphemy" in equipped_names or bool(
+            eval_stats and getattr(eval_stats, "blasphemy_curses", None)
+        )
+        if _has_blasphemy_curse or _credit_allowed(
+            "manual_curse_boss_uptime", "uptime", actor="Curse", source="optimizer"
+        ):
+            cfg["conditionEnemyCursed"] = True
+            cfg["conditionCursedEnemyRecently"] = True
     from .verifier import has_manual_recent_mark
     if has_manual_recent_mark(utility_groups, group_witnesses, one_button=one_button):
         cfg["conditionCastMarkRecently"] = True
@@ -3732,12 +3739,15 @@ def infer_earned_config(
             if shatter_ok:
                 cfg["conditionShieldWallSlammed"] = True
         if mname == "incendiary shot":
-            from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _is_frag_ov
+            from .official_credit import cautious_rate as _is_cautious_rate
 
             proj_n = float(getattr(eval_stats, "projectile_count", 10.0) or 10.0)
-            cfg["incendiaryShotFragmentsHit"] = max(
-                1, int(round(_is_frag_ov(proj_n, can_shotgun=True, spread_std_dev=9.0, target="pinnacle")))
-            )
+            if _credit_allowed("overlap_single_ignite", "merged_hit", actor=main_gem.name, source="optimizer"):
+                cfg["incendiaryShotFragmentsHit"] = max(
+                    1, int(round(float(_is_cautious_rate("overlap_single_ignite")) * proj_n))
+                )
+            else:
+                cfg["incendiaryShotFragmentsHit"] = 1
 
     if any(n in equipped_names for n in ("inexorable critical", "inexorable critical i", "inexorable critical ii")):
         cfg["SecondsSinceInevitableCrit"] = max(1, int(round(1.0 / hit_speed)))

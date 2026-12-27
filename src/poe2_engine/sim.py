@@ -2798,7 +2798,25 @@ class _PreparedBossSetup:
         self.flows = 0.0 if charged else 1.0
         self.uses = _UseClock(main_gem, stats, ailments, charged, dt) if ailments or charged else None
         life_remnant_gain = 0.0
-        if has_life_remnants and not chaos_immune and stats.hit_chance > 0 and _combat_mechanics.training_verified("life_remnants_collection"):
+        _eff_dps_lr = float(getattr(stats, "effective_dps", 0.0) or 0.0)
+        _tot_dps_lr = float(getattr(stats, "total_dps", 0.0) or 0.0)
+        _dot_dps_lr = float(getattr(stats, "total_dot_dps", 0.0) or 0.0)
+        _has_hit_dmg = _tot_dps_lr > 0.0 or (_eff_dps_lr > 0.0 and _dot_dps_lr < _eff_dps_lr)
+        _can_hit_remnants = (
+            not stats.skill_flags.get("fakeHit")
+            and _has_hit_dmg
+            and not (mg_tags & {"minion", "totem", "trap"})
+        )
+        if (
+            has_life_remnants
+            and not chaos_immune
+            and stats.hit_chance > 0
+            and _can_hit_remnants
+            and _combat_mechanics.training_verified("life_remnants_collection")
+            and _official_credit.allowed(
+                "life_remnants_collection", "boss_collection", actor="Life Remnants", source="sim"
+            )
+        ):
             life_remnant_gain = LIFE_REMNANT / 3.0 * _official_credit.cautious_rate("life_remnants_collection") * dt
         self.life_remnant_gain = life_remnant_gain
 

@@ -1435,10 +1435,11 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
         if use_both {
             let mh = eval_hand(&mh_base_min, &mh_base_max);
             let oh = eval_hand(&sk.offhand_base_min, &sk.offhand_base_max);
+            let both_hit = sk.flags.combines_hits_when_dw || sk.flags.double_hits_when_dw;
             let combine = |a: &[f64; 5], b: &[f64; 5]| -> [f64; 5] {
                 let mut o = [0.0f64; 5];
                 for i in 0..5 {
-                    o[i] = if sk.flags.combines_hits_when_dw {
+                    o[i] = if both_hit {
                         a[i] + b[i]
                     } else {
                         0.5 * (a[i] + b[i])
@@ -1446,7 +1447,7 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
                 }
                 o
             };
-            let w = if sk.flags.combines_hits_when_dw { 1.0 } else { 0.5 };
+            let w = if both_hit { 1.0 } else { 0.5 };
             (
                 combine(&mh.0, &oh.0),
                 combine(&mh.1, &oh.1),

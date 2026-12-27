@@ -103,7 +103,7 @@ def _triggered(gd, gem, ev, evaluate, one_button, pack, payoff_probes):
     if paid:
         return paid
     share = 1.0 if pack else boss_share(gd, main)
-    if share < 1 or main.hazard_rearm_time > 0 or main.trap_batch > 1:
+    if share < 1 or main.hazard_rearm_chance > 0 or main.hazard_rearm_time > 0 or main.trap_batch > 1:
         return pack_hazard_stats(st, main, pack, share), ""
     return st, ""
 
@@ -165,7 +165,7 @@ def apply_granted_rotation(worker, gd, gem, spec, ev, *, one_button=False, pack=
 
     from .energy_trigger import trigger_group
 
-    if (not ("trap" in gem.tags and "hazard" in gem.tags)
+    if (not ("hazard" in gem.tags or gem.name.strip().lower() in ("spearfield", "bonespear field"))
             and not (gem.name == "Spark" and not pack)
             and not (trigger_group(spec) and not pack)
             and not any(g.get("grantNode") or g.get("grantSlot") for g in spec["skills"])):

@@ -146,7 +146,12 @@ def discovery_blueprints(gd: GameData, asc_name: str, main_gem: GemInfo) -> list
             if role == "decay" and "sustained" in main_gem.tags:
                 seed["locked_supports"] = ["Rapid Attacks II", "Excision", "Durability II"]
             elif role == "hazard trigger":
-                seed["locked_supports"] = ["Cooldown Recovery II", "Multitrap"]
+                # PoE2 1.0.1 Multitrap adds `base_added_cooldown_count = -1`, bricking 1-stored-use traps
+                # (Cluster Trap / Null Trap) if locked onto them!
+                if main_gem.name.strip().lower() in ("cluster trap", "null trap"):
+                    seed["locked_supports"] = ["Cooldown Recovery II"]
+                else:
+                    seed["locked_supports"] = ["Cooldown Recovery II", "Multitrap"]
             variants.append(seed)
     if _copy_candidate(main_gem):
         grants = [(u, g) for u in gd.uniques for g in _grants(gd, u.get("raw") or "") if g.from_item]

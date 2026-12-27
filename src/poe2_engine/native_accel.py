@@ -54,6 +54,7 @@ RULE_ENERGY_TRIGGERED_SPELL = 1 << 1
 RULE_DOEDRE_TOADS = 1 << 2
 RULE_GREENTUSK_PAIR_REFILL = 1 << 3
 RULE_HERALD_CHAYULA_DECAY_EK = 1 << 4
+RULE_ENERGY_SECOND_DRIVER = 1 << 5
 
 ARCHETYPE_GENERIC = 0
 ARCHETYPE_SPARK = 1
@@ -71,6 +72,7 @@ PREREQ_ENERGY_SECOND_DRIVER = 1 << 5
 PREREQ_GREENTUSK_PARRY_SOURCE = 1 << 6
 PREREQ_GREENTUSK_SINGLE_CHARGE = 1 << 7
 PREREQ_PERIODIC_DOT_MAIN = 1 << 8
+PREREQ_SPARK_INELIGIBLE = 1 << 9
 
 # Node flag bits mirroring `crates/poe2_graph/src/lib.rs`
 FLAG_CLASS_START = 1 << 0
@@ -1533,6 +1535,8 @@ def build_verified_rules_config(
         mask |= RULE_SPARK_REPEAT_HITS
     if _rule_allowed_with_optional_experiment("energy_triggered_spell", "one_hit_per_use", exp_set):
         mask |= RULE_ENERGY_TRIGGERED_SPELL
+    if _rule_allowed_with_optional_experiment("energy_triggered_spell", "second_skill_budgeted", exp_set):
+        mask |= RULE_ENERGY_SECOND_DRIVER
     if _rule_allowed_with_optional_experiment("doedre_toads", "bursts_on_a_boss", exp_set):
         mask |= RULE_DOEDRE_TOADS
     if _rule_allowed_with_optional_experiment("greentusk_pair_refill", "refill", exp_set):
@@ -1551,12 +1555,13 @@ def build_verified_rules_config(
         if (mask & RULE_HERALD_CHAYULA_DECAY_EK)
         else 0.0
     )
+    gt_pause = float(oc.cautious_rate("greentusk_pair_refill")) if (mask & RULE_GREENTUSK_PAIR_REFILL) else 0.90
     if not _HAS_CTYPES:
         return {
             "enabled_mask": mask,
             "doedre_toads_rate": toads_rate,
             "doom_blast_rate": doom_rate,
-            "greentusk_refill_pause_s": 0.90,
+            "greentusk_refill_pause_s": gt_pause,
             "ek_decay_volley_share": ek_share,
             "spark_arena_radius_m": 13.0,
         }
@@ -1564,7 +1569,7 @@ def build_verified_rules_config(
         enabled_mask=mask,
         doedre_toads_rate=toads_rate,
         doom_blast_rate=doom_rate,
-        greentusk_refill_pause_s=0.90,
+        greentusk_refill_pause_s=gt_pause,
         ek_decay_volley_share=ek_share,
         spark_arena_radius_m=13.0,
     )

@@ -55,11 +55,20 @@ def test_swarm_spawns_over_time_and_does_not_duplicate_poison_or_full_dps():
 
 
 def test_swarm_spends_spare_spirit_on_defences_without_reviving_minions():
+    from poe2_engine.research_search import experiment
+
     gd = load_game_data(auto_extract=False)
     swarm = gd.find_gem("Ravenous Swarm")
     buffs = _pick_spirit_gems(gd, swarm, max_spirit=120, defense_profile="ci_evasion_es")
-    assert [g.name for g in buffs] == ["Ghost Dance", "Wind Dancer", "Convalescence"]
+    names = [g.name for g in buffs]
+    assert "Ghost Dance" in names
+    assert "Wind Dancer" not in names and "Convalescence" not in names
+    assert not any(n.startswith("Skeletal ") for n in names)
     assert swarm.spirit_cost + sum(g.spirit_cost for g in buffs) <= 120
+    with experiment({"wind_dancer_stage_loss", "convalescence_recharge_end"}):
+        exp_buffs = _pick_spirit_gems(gd, swarm, max_spirit=120, defense_profile="ci_evasion_es")
+        assert [g.name for g in exp_buffs] == ["Ghost Dance", "Wind Dancer", "Convalescence"]
+        assert swarm.spirit_cost + sum(g.spirit_cost for g in exp_buffs) <= 120
     solo = _pick_spirit_gems(gd, swarm, max_spirit=90, defense_profile="es_hybrid", one_button=True)
     assert [g.name for g in solo] == ["Time of Need"]
     assert not _pick_spirit_gems(gd, swarm, max_spirit=swarm.spirit_cost)

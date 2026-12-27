@@ -482,8 +482,16 @@ class BuildStats:
             full_dps=float(d.get("fullDPS", 0.0)),
             total_dot_dps=float(d.get("totalDotDPS", 0.0)),
             average_damage=float(d.get("averageDamage", 0.0)),
-            untimed_ratio=0.0 if d.get("timedPart") else 1.0,
-            untimed_ignite_ratio=0.0 if d.get("timedPart") else None,
+            untimed_ratio=(
+                float(d["untimedRatio"])
+                if d.get("untimedRatio") is not None
+                else (-1.0 if d.get("timedPart") else 1.0)
+            ),
+            untimed_ignite_ratio=(
+                float(d["untimedIgniteRatio"])
+                if d.get("untimedIgniteRatio") is not None
+                else (0.0 if d.get("timedPart") else None)
+            ),
             release_speed=float(d.get("releaseSpeed") or 0.0),
             speed=float(d.get("speed", 0.0)),
             minion_hit_chance=float(d.get("minionHitChance", 0.0)),
@@ -1146,14 +1154,21 @@ class EvaluationResult:
             from .totem_placement import price as totem_price
 
             stats = totem_price(stats, stats.totem_reservation)
-        if stats.untimed_ratio < 1:
+        if stats.untimed_ratio < 0 or (stats.untimed_ratio < 1 and witnesses):
             main = str(raw.get("mainSkillName", ""))
             w_timed = next((w for w in witnesses if w.gem_name == main and w.untimed_ratio < 1), None)
-            stats = replace(
-                stats,
-                untimed_ratio=w_timed.untimed_ratio if w_timed is not None else 0.0,
-                untimed_ignite_ratio=w_timed.untimed_ignite_ratio if w_timed is not None else 0.0,
-            )
+            if w_timed is not None:
+                stats = replace(
+                    stats,
+                    untimed_ratio=w_timed.untimed_ratio,
+                    untimed_ignite_ratio=w_timed.untimed_ignite_ratio,
+                )
+            elif stats.untimed_ratio < 0:
+                stats = replace(
+                    stats,
+                    untimed_ratio=0.0,
+                    untimed_ignite_ratio=0.0,
+                )
         return cls(
             ok=True,
             character_level=int(raw.get("characterLevel", 1)),
@@ -1467,6 +1482,10 @@ class PoBWorker:
             raise PoBRuntimeError(f"PoB2 init failed: {init_res.get('error')}")
         self.tree_version: str = str(init_res.get("treeVersion", "0_5"))
         self.pob_version: str = str(init_res.get("pobVersion", "unknown"))
+        # Synchronize registry-gated Lua bridge state immediately at boot so fast/FFI/skillId
+        # evaluations never start with stale defaults (e.g. curseShare=1.0 or strikes_open="").
+        self._open_strikes()
+        self._set_curse_share()
 
     def _pop_string(self) -> str:
         assert self._dll is not None and self._L is not None
@@ -1598,9 +1617,10 @@ class PoBWorker:
             self._call_json("ENGINE_RUZHAN_BRAND_LIMIT", "1" if open_flag else "0")
 
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
-        if arg and any(name in arg for name in STRIKES_PER_USE):
+        if fn_name not in ("ENGINE_INIT", "ENGINE_STRIKES_PER_USE", "ENGINE_CURSE_BY_HAND"):
+            # Always keep StrikesPerUse and manual curse share synced with official_credit
+            # (both methods cache their last sent value and issue 0 Lua calls in the steady state).
             self._open_strikes()
-        if arg and any(name in arg for name in DAMAGE_CURSES):
             self._set_curse_share()
         if fn_name != "ENGINE_DEMON_MAGUS_SPELLS" and (
             self._demon_magus_open
@@ -1767,6 +1787,8 @@ class PoBWorker:
             and self._dll is not None
             and self._L is not None
         ):
+            self._open_strikes()
+            self._set_curse_share()
             try:
                 node_vals = [int(n) for n in nodes]
                 n_nodes = len(node_vals)

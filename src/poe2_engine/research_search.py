@@ -7,6 +7,8 @@ ASSUMPTIONS = {
     "waystone_adjacent_pack_exposure": "Adjacent packs align with the aim line at unchanged travel distance.",
     "sunder_cascade_contact": "Sunder shockwaves kill pack monsters outside the fissure corridor.",
     "shield_wall_blast_shape": "Shield Wall segments form a straight line at the same length and count.",
+    "wind_dancer_stage_loss": "Wind Dancer holds evasion stages between enemy hits.",
+    "convalescence_recharge_end": "Convalescence resumes cooldown immediately if Energy Shield refills early.",
     "ghost_dance_shroud_recovery": "Start every encounter with three shrouds instead of none.",
     "blink_roll_availability": "Blink uses 1.0.1 kinematic travel speed bounded by distance, cooldown, cast time and movement speed, plus evasive dodge.",
     "mirage_archer_uptime_credit": "Projected Mirage adds secondary-skill witness DPS scaled by duration over cooldown on bosses (excluding Blink).",

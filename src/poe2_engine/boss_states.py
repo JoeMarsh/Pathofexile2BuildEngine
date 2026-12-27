@@ -46,13 +46,14 @@ def _exposure_hit_rate(w) -> float:
         return 0.0
     gem_low = str(getattr(w, "gem_name", "") or "").strip().lower()
     if gem_low == "orb of storms":
-        # Client GrantedEffectStatSets 100: max 1 orb and at most 6 bolts per cast over its duration.
+        # Verified `orb_of_storms_cast_trigger` rate: 2 interval bolts over duration (not 6 unverified cast-triggered bolts).
         period = max(
             EXPOSURE_SECONDS,
             float(getattr(w, "duration", 0.0) or 0.0) or ORB_OF_STORMS_DURATION,
             float(getattr(w, "cooldown", 0.0) or 0.0),
         )
-        return min(speed, ORB_OF_STORMS_MAX_HITS / period)
+        verified_bolts = float(cautious_rate("orb_of_storms_cast_trigger") or 2.0)
+        return min(speed, verified_bolts / period)
     if getattr(w, "index", 1) == 1 or getattr(w, "is_minion", False):
         return speed
     trig = max(0.0, float(getattr(w, "trigger_rate", 0.0) or 0.0))
@@ -277,7 +278,7 @@ def tailwind_stacks(stats, uses_per_second: float) -> int:
     The player neither walks away nor dodges here, so the simulated fight has fewer hits. Never more than the low end
     of what six players held on film.
     """
-    if not allowed("tailwind_between_hits", "stacks_held"):
+    if uses_per_second <= 0.0 or not allowed("tailwind_between_hits", "stacks_held"):
         return 0
     from .sim import BOSS_PROFILES, _evasion_avoid_prob, _monster_accuracy
 

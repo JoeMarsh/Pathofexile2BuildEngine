@@ -1317,9 +1317,30 @@ end
 
 -- Since patch 1.0 crossbow ammo skills "pay their costs on skill use (previously on reload)". Preview still bills one
 -- cost for each clip. `Speed` counts bolts and includes the reload.
-local function costPerSecond(out, resource)
+-- Hailstorm Rounds (`SkillType.Rain` / `active_skill_cannot_manually_reload`) fires its entire 50-bolt volley for ONE
+-- Mana payment (163 Mana), so never multiply its cost by `EffectiveBoltCount` (~50x overcharge).
+local function isSinglePaymentCrossbowVolley(skill)
+	if not skill then return false end
+	local ge = skill.activeEffect and skill.activeEffect.grantedEffect
+	if ge and (ge.id == "HailstormRoundsPlayer" or ge.id == "HailstormRoundsAmmoPlayer") then
+		return true
+	end
+	local st = skill.skillTypes
+	if st and SkillType and st[SkillType.Rain] then
+		return true
+	end
+	local ss = skill.activeEffect and skill.activeEffect.statSet
+	if ss and ss.stats and isValueInArray(ss.stats, "active_skill_cannot_manually_reload") then
+		return true
+	end
+	return false
+end
+
+local function costPerSecond(out, resource, skill)
 	local rate = tonumber(out[resource .. "PerSecondCost"]) or 0
-	if rate > 0 and out.EffectiveReloadTime and out.EffectiveBoltCount and out.TotalFiringTime then
+	if rate > 0 and out.EffectiveReloadTime and out.EffectiveBoltCount and out.TotalFiringTime
+		and not isSinglePaymentCrossbowVolley(skill)
+	then
 		local clips = 1 / (out.TotalFiringTime + out.EffectiveReloadTime)
 		rate = rate + (tonumber(out[resource .. "Cost"]) or 0) * ((tonumber(out.Speed) or 0) - clips)
 	end
@@ -1375,9 +1396,48 @@ end
 
 -- The toads of Doedre's Undoing count only as the main skill, where the engine prices them. They would enter Full DPS
 -- as a second effect of any curse that holds the support. So would the Doom Blasts of Imminent Doom.
-local TOADS, DOOM = "ChaosFrogExplosionPlayer", "DoomBlastPlayerTwo"
+local TOADS, DOOM, DOOM_IMPENDING = "ChaosFrogExplosionPlayer", "DoomBlastPlayerTwo", "DoomBlastPlayer"
 
-local function resolveChannelAdjustedDps(o)
+-- Secondary (`socketGroup ~= mainGrp`) skills that must NEVER leak raw unbudgeted PoB2 DPS into FullDPS:
+-- 1) Meta-triggered spells (Cast on Elemental Ailment / Cast on Critical / Spellslinger / NeverTriggered self-cast
+--    fallbacks) — priced solely through registry-gated `energy_trigger.paid_stats` with full Mana/Life billing.
+-- 2) Secondary charge-conditional totems (`Ancestral Warrior Totem`, `Spell Totem`) — priced solely through
+--    `conditional_totem_placement_budget` (0.30 rate, pause, Ancestral Bond Spirit, count Mana scaling).
+local function isBlockedSecondaryFullDpsSkill(sk, mainGrp)
+	if not sk or not sk.socketGroup or sk.socketGroup == mainGrp then
+		return false
+	end
+	if sk.triggeredBy ~= nil then
+		return true
+	end
+	local st = sk.skillTypes
+	if st and SkillType and st[SkillType.SummonsTotem] and st[SkillType.RequiresCharges] then
+		return true
+	end
+	local ge = sk.activeEffect and sk.activeEffect.grantedEffect
+	if ge and (ge.id == "AncestralWarriorTotemPlayer" or ge.id == "SpellTotemPlayer") then
+		return true
+	end
+	-- Spell Totem and Ancestral Warrior Totem host another active skill (e.g. Fireball / Rolling Slam)
+	-- inside their socketGroup, so check the group's gems too!
+	for _, gm in ipairs(sk.socketGroup.gemList or {}) do
+		if gm.enabled ~= false then
+			local gge = gm.gemData and gm.gemData.grantedEffect
+			if gge then
+				if gge.id == "AncestralWarriorTotemPlayer" or gge.id == "SpellTotemPlayer" then
+					return true
+				end
+				local gst = gge.skillTypes
+				if gst and SkillType and gst[SkillType.SummonsTotem] and gst[SkillType.RequiresCharges] then
+					return true
+				end
+			end
+		end
+	end
+	return false
+end
+
+local function resolveChannelAdjustedDps(o, mainEnv, mainGrp)
 	local totalDps = safeNum(o.TotalDPS)
 	local totalDotDps = safeNum(o.TotalDotDPS)
 	local combinedDps = safeNum(o.CombinedDPS)
@@ -1390,9 +1450,30 @@ local function resolveChannelAdjustedDps(o)
 			end
 		end
 	end
+	local blockedSecNames = nil
+	if mainEnv and mainEnv.player and mainEnv.player.activeSkillList and mainGrp then
+		local mainName = nil
+		local mainSk = mainEnv.player.mainSkill
+		if mainSk and mainSk.activeEffect and mainSk.activeEffect.grantedEffect then
+			mainName = mainSk.activeEffect.grantedEffect.name
+		end
+		for _, sk in ipairs(mainEnv.player.activeSkillList) do
+			if sk.socketGroup and sk.socketGroup.includeInFullDPS and isBlockedSecondaryFullDpsSkill(sk, mainGrp) then
+				local ge = sk.activeEffect and sk.activeEffect.grantedEffect
+				local nm = ge and ge.name
+				if nm and nm ~= mainName then
+					blockedSecNames = blockedSecNames or {}
+					blockedSecNames[nm] = true
+				end
+			end
+		end
+	end
 	for _, part in ipairs(o.SkillDPS or {}) do
-		if data.skills[TOADS] and part.name == data.skills[TOADS].name
-				or data.skills[DOOM] and part.name == data.skills[DOOM].name then
+		local isToadOrDoom = (data.skills[TOADS] and part.name == data.skills[TOADS].name)
+			or (data.skills[DOOM] and part.name == data.skills[DOOM].name)
+			or (data.skills[DOOM_IMPENDING] and part.name == data.skills[DOOM_IMPENDING].name)
+		local isBlockedSec = blockedSecNames and blockedSecNames[part.name] == true
+		if isToadOrDoom or isBlockedSec then
 			fullDps = math.max(0, fullDps - safeNum(part.dps) * (part.count or 1))
 		end
 	end
@@ -2280,8 +2361,9 @@ local OPEN_WEAKNESS_SHARE = 0.34
 function ENGINE_ADJUST_PARTIAL_CONDITIONS()
 	local done = {}
 	local function adjust(mod)
-		if type(mod) ~= "table" or done[mod] then return end
+		if type(mod) ~= "table" or done[mod] or mod._engineAdjusted then return end
 		done[mod] = true
+		mod._engineAdjusted = true
 		for i, tag in ipairs(mod) do
 			if tag.type == "Condition" and not tag.neg
 				and (tag.var == "EnemyHasOpenWeakness" or tag.var == "OpenWeaknessEnemyPresence") then
@@ -2319,7 +2401,10 @@ function ENGINE_ADJUST_PARTIAL_CONDITIONS()
 					end
 				end
 			end
-			if low:find("sacrifice was fully made", 1, true) then
+			if low:find("sacrifice was fully made", 1, true)
+				or line:find("Open Weakness", 1, true)
+				or line:find("not Poisoned", 1, true)
+			then
 				for _, mod in ipairs(mods) do adjust(mod) end
 			end
 		end
@@ -4287,6 +4372,82 @@ local function earthshatterExplosionDamage(ge, g1, gwSsIdx, gIdx, evalWitnessGro
 	return (ok and other) and safeNum(other.AverageDamage) or 0
 end
 
+-- Trinity builds Affinity for the highest elemental type of each of the player's own hits.
+-- Exclude proxy skills (Totem / Trap / Mine / Minion) and fakeHit skills (Flame Wall) — they are NOT "your Hits".
+-- Prefer pre-resistance StoredHitMin/Max so enemy resistances (e.g. Pinnacle 24/0/12) are not baked in.
+local function buildElementRolls(skOut, mainSkill, mainGe)
+	local rolls = {}
+	local skFlags = (mainSkill and mainSkill.skillFlags) or {}
+	local skTypes = (mainSkill and mainSkill.skillTypes) or {}
+	local isProxyOrFake = (skFlags.totem == true)
+		or (skFlags.trap == true)
+		or (skFlags.mine == true)
+		or (skFlags.minion == true)
+		or (skFlags.minionSkill == true)
+		or (skFlags.fakeHit == true)
+		or (SkillType ~= nil and (
+			skTypes[SkillType.SummonsTotem] == true
+			or skTypes[SkillType.UsedByTotem] == true
+			or skTypes[SkillType.ThrowsTrap] == true
+			or skTypes[SkillType.TriggeredByTrap] == true
+			or skTypes[SkillType.Minion] == true
+			or skTypes[SkillType.CreatesMinion] == true
+		))
+		or (mainGe ~= nil and mainGe.id == "FlameWallPlayer")
+	if isProxyOrFake then
+		return rolls
+	end
+	for _, dtype in ipairs({ "Fire", "Cold", "Lightning" }) do
+		local sMinKey, sMaxKey = dtype .. "StoredHitMin", dtype .. "StoredHitMax"
+		local hand = (safeNum(skOut[sMaxKey]) > 0 and skOut)
+			or (skOut.MainHand and safeNum(skOut.MainHand[sMaxKey]) > 0 and skOut.MainHand)
+			or (skOut.OffHand and safeNum(skOut.OffHand[sMaxKey]) > 0 and skOut.OffHand)
+		if hand then
+			rolls[dtype] = { safeNum(hand[sMinKey]), safeNum(hand[sMaxKey]) }
+		else
+			local fallback = (safeNum(skOut[dtype .. "Max"]) > 0 and skOut) or skOut.MainHand or skOut.OffHand or skOut
+			rolls[dtype] = { safeNum(fallback[dtype .. "Min"]), safeNum(fallback[dtype .. "Max"]) }
+		end
+	end
+	return rolls
+end
+
+local function probeTimedPartRatios(activeSsIdx, activeStatSetTbl, activeGe, mainGrpCur, out)
+	local isTimed = ((activeSsIdx or 1) > 1 and activeStatSetTbl and isValueInArray(activeStatSetTbl.stats or {}, "perfectly_timed")) or false
+	if not isTimed then
+		return false, nil, nil
+	end
+	local ratio, ignRatio = nil, nil
+	if activeGe and mainGrpCur and mainGrpCur.gemList and mainGrpCur.gemList[1]
+		and build.calcsTab and build.calcsTab.calcs and build.calcsTab.calcs.initEnv and build.calcsTab.calcs.perform
+	then
+		local mg1 = mainGrpCur.gemList[1]
+		local savedSet, savedCalcs = mg1.statSet, mg1.statSetCalcs
+		local alt = { [activeGe.id] = 1 }
+		mg1.statSet, mg1.statSetCalcs = alt, alt
+		local okU, uOut = pcall(function()
+			local uEnv = build.calcsTab.calcs.initEnv(build, "CALCULATOR", {})
+			uEnv.buildBreakdown = false
+			build.calcsTab.calcs.perform(uEnv, true)
+			return uEnv and uEnv.player and uEnv.player.output or nil
+		end)
+		mg1.statSet, mg1.statSetCalcs = savedSet, savedCalcs
+		if okU and uOut then
+			local mDmg = safeNum(out.AverageDamage)
+			local uDmg = safeNum(uOut.AverageDamage)
+			ratio = (uDmg > 0 and mDmg > 0 and uDmg < mDmg) and (uDmg / mDmg) or 0
+			local mIgn = safeNum(out.IgniteDPS)
+			local uIgn = safeNum(uOut.IgniteDPS)
+			if mIgn > 0 then
+				ignRatio = (uIgn > 0 and uIgn < mIgn) and (uIgn / mIgn) or 0
+			else
+				ignRatio = ratio
+			end
+		end
+	end
+	return true, ratio, ignRatio
+end
+
 local function collectBuildMetrics(includeExports, exportMeta)
 	local out = build.calcsTab.mainOutput or {}
 	local mainSkill = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
@@ -4302,7 +4463,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		activeSkillCount = #build.calcsTab.mainEnv.player.activeSkillList
 	end
 	manaCost = safeNum(out.ManaCost)
-	local manaPerSecondCost = safeNum(costPerSecond(out, "Mana"))
+	local manaPerSecondCost = safeNum(costPerSecond(out, "Mana", mainSkill))
 	if manaCost <= 0 and manaPerSecondCost <= 0 and mainSkill then
 		local cmdMana, cmdManaPs = djinnCommandManaCost(mainSkill)
 		if cmdMana > 0 then manaCost = cmdMana end
@@ -4315,7 +4476,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	ws3Used = ws3Used or 0
 	local sharedPassives = math.max(0, (rawPassives or 0) - ws1Used - ws2Used - ws3Used)
 	local usedPassives = sharedPassives + math.max(ws1Used, ws2Used, ws3Used)
-	local totalDps, totalDotDps, combinedDps, fullDps = resolveChannelAdjustedDps(out)
+	local mainGrpCur = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
+	local totalDps, totalDotDps, combinedDps, fullDps = resolveChannelAdjustedDps(out, build.calcsTab.mainEnv, mainGrpCur)
 	if out.NeverTriggered then
 		local mainGrp = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
 		if mainGrp and mainGrp.includeInFullDPS == true then
@@ -4342,7 +4504,6 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	-- Block incompatible-weapon FullDPS fallback (e.g. Null Trap + Dagger where main skill cannot fire:
 	-- Speed == 0 and direct combined/total/dot DPS == 0, or mainSkill is weapon-disabled).
 	local mainGe = mainSkill and mainSkill.activeEffect and mainSkill.activeEffect.grantedEffect
-	local mainGrpCur = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[build.mainSocketGroup or 1]
 	if mainGrpCur and mainGrpCur._oneButton == true and mainGe and COMMAND_ONLY_MINION_HOSTS[mainGe.id] then
 		minCombDps = 0
 	end
@@ -4393,21 +4554,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local coldHitAvg = getHitAvgForType(dmgOut, "Cold")
 	local lightHitAvg = getHitAvgForType(dmgOut, "Lightning")
 	local chaosHitAvg = getHitAvgForType(dmgOut, "Chaos")
-	-- Trinity builds Affinity for the highest elemental type of each of the player's own hits.
-	-- Prefer pre-resistance StoredHitMin/Max so enemy resistances (e.g. Pinnacle 24/0/12) are not baked in.
-	local elementRolls = {}
-	for _, dtype in ipairs({ "Fire", "Cold", "Lightning" }) do
-		local sMinKey, sMaxKey = dtype .. "StoredHitMin", dtype .. "StoredHitMax"
-		local hand = (safeNum(skOut[sMaxKey]) > 0 and skOut)
-			or (skOut.MainHand and safeNum(skOut.MainHand[sMaxKey]) > 0 and skOut.MainHand)
-			or (skOut.OffHand and safeNum(skOut.OffHand[sMaxKey]) > 0 and skOut.OffHand)
-		if hand then
-			elementRolls[dtype] = { safeNum(hand[sMinKey]), safeNum(hand[sMaxKey]) }
-		else
-			local fallback = (safeNum(skOut[dtype .. "Max"]) > 0 and skOut) or skOut.MainHand or skOut.OffHand or skOut
-			elementRolls[dtype] = { safeNum(fallback[dtype .. "Min"]), safeNum(fallback[dtype .. "Max"]) }
-		end
-	end
+	local elementRolls = buildElementRolls(skOut, mainSkill, mainGe)
 	local sumHitAvg = physHitAvg + fireHitAvg + coldHitAvg + lightHitAvg + chaosHitAvg
 	local baseHitDps = safeNum(dmgOut.TotalDPS)
 	if baseHitDps <= 0 then baseHitDps = (minCombDps > playerEffDps) and minCombDps or totalDps end
@@ -4432,11 +4579,11 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local mindOverMatterPct = safeNum(out.sharedMindOverMatter)
 	local manaUnreserved = safeNum(out.ManaUnreserved)
 	local lifeCost = safeNum(out.LifeCost)
-	local lifePerSecondCost = safeNum(costPerSecond(out, "Life"))
+	local lifePerSecondCost = safeNum(costPerSecond(out, "Life", mainSkill))
 	local lifePercentCost = safeNum(out.LifePercentCost)
 	local lifePercentPerSecondCost = safeNum(out.LifePercentPerSecondCost)
 	local esCost = safeNum(out.ESCost)
-	local esPerSecondCost = safeNum(costPerSecond(out, "ES"))
+	local esPerSecondCost = safeNum(costPerSecond(out, "ES", mainSkill))
 	local lifeRechargeVal = safeNum(out.LifeRecharge)
 	local esRechargeAppliesToEs = out.EnergyShieldRechargeAppliesToEnergyShield ~= false
 	local esRechargeAppliesToLife = out.EnergyShieldRechargeAppliesToLife == true
@@ -4874,6 +5021,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		if rate > 0 and seconds > 0 then runningLeech[key] = { rate, seconds } end
 	end
 	local evasionAfterHit, damageTakenAfterHit, deflectAfterHit, speedAfterHit = afterAHit(modDB, out, mainSkill)
+	local isMainTimedPart, topUntimedRatio, topUntimedIgniteRatio = probeTimedPartRatios(
+		activeSsIdx, activeStatSetTbl, activeGe, mainGrpCur, out
+	)
 	local res = {
 		ok = true,
 		appliedSupports = appliedSupports,
@@ -4896,7 +5046,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			fullDPS = fullDps,
 			totalDotDPS = safeNum(out.TotalDotDPS),
 			averageDamage = safeNum(out.AverageDamage),
-			timedPart = (activeSsIdx or 1) > 1 and activeStatSetTbl and isValueInArray(activeStatSetTbl.stats or {}, "perfectly_timed") or false,
+			timedPart = isMainTimedPart,
+			untimedRatio = topUntimedRatio,
+			untimedIgniteRatio = topUntimedIgniteRatio,
 			speed = safeNum(out.Speed),
 			releaseSpeed = releasesPerSecond(mainSkill, out),
 			minionHitChance = safeNum(out.Minion and out.Minion.HitChance),
@@ -5996,8 +6148,8 @@ local function collectGroupWitnesses(targetIndices)
 				boltCnt = safeNum(gOut.BoltCount)
 				mCost = safeNum(gOut.ManaCost)
 				lCost = safeNum(gOut.LifeCost)
-				mCostPerSec = safeNum(costPerSecond(gOut, "Mana"))
-				lCostPerSec = safeNum(costPerSecond(gOut, "Life"))
+				mCostPerSec = safeNum(costPerSecond(gOut, "Mana", gwSkill))
+				lCostPerSec = safeNum(costPerSecond(gOut, "Life", gwSkill))
 			end
 
 			local gemNames = {}
@@ -6921,7 +7073,7 @@ local function showToads()
 		local id = skill.activeEffect.grantedEffect.id
 		if id == TOADS then
 			show = i
-		elseif id == DOOM and group.mainActiveSkill == i then
+		elseif (id == DOOM or id == DOOM_IMPENDING) and group.mainActiveSkill == i then
 			show = show or 1
 		end
 	end
@@ -7943,8 +8095,10 @@ computeFastFullDPS = function(calcsMod, b, mainEnv, cP, cE, cM, override, reuseF
 					absolutionOnce = sk.activeEffect.grantedEffect.name == "Absolution"
 						and mainEnv.modDB:Flag(false, "Condition:AbsolutionSkillDamageCountedOnce") or false,
 				}
-			elseif isZeroDpsMetaHost(sk) then
-				-- Pure Meta trigger hosts (e.g. Cast on Elemental Ailment) deal zero own hit/DoT/cull DPS.
+			elseif isZeroDpsMetaHost(sk)
+				or isBlockedSecondaryFullDpsSkill(sk, origMainSkill and origMainSkill.socketGroup)
+			then
+				-- Pure Meta trigger hosts & secondary blocked meta-triggers / conditional totems earn 0 raw FullDPS.
 				snaps[i] = nil
 			else
 				-- Zero-cost reuse when CalcTriggers ALREADY evaluated this non-triggered skill into triggerSourceCache!
@@ -8691,6 +8845,10 @@ function ENGINE_EVAL_TREE_FAST_FFI(addrStr)
 		return "0:" .. tostring(result)
 	end
 	local s = result.stats
+	-- Doedre's Undoing (`toads`) requires Python `toads.price()` post-processing; fall back to JSON path!
+	if s.toads ~= nil then
+		return "0:toads_requires_json"
+	end
 	out.ok = 1
 	out.active_weapon_set = tonumber(result.activeWeaponSet) or 1
 	out.total_dps = s.totalDPS or 0

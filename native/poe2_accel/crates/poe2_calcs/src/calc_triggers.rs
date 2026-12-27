@@ -202,7 +202,8 @@ pub struct MetaTriggerInput {
     pub energy_mult: f64,
     /// Source skill `EnergyGeneratedFromSkill` multiplier (1.0 = unmodified).
     pub source_energy_mult: f64,
-    /// True for Cast on Elemental Ailment / Invocations where excess energy carries over.
+    /// True for Invocations (or explicit config overrides) where excess energy carries over.
+    /// PoB2 Preview `CalcTriggers.lua:468` disables excess carryover for `Cast on Elemental Ailment` & `Cast on Critical`.
     pub keep_excess_energy: bool,
     /// Chance (0..100) to refund half Energy cost on trigger.
     pub refund_chance_pct: f64,
@@ -238,9 +239,9 @@ pub fn calc_meta_gem_trigger(inp: &MetaTriggerInput) -> MetaTriggerOutput {
         return MetaTriggerOutput::default();
     }
 
-    let keep_excess = inp.keep_excess_energy
-        || is_invocation
-        || inp.kind == MetaTriggerKind::CastOnElementalAilment;
+    // Match PoB2 Preview `CalcTriggers.lua:468, 529, 533`: only Invocations (or explicit keep_excess_energy) carry over excess Energy;
+    // `Cast on Elemental Ailment` and `Cast on Critical` discard excess Energy via `ceil(events_to_max - 1e-9)`.
+    let keep_excess = inp.keep_excess_energy || is_invocation;
 
     let energy_per_event = round_energy(inp.base_energy_per_event, inp.source_energy_mult * inp.energy_mult);
     let energy_per_second = energy_per_event * inp.event_rate;
