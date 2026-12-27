@@ -119,6 +119,31 @@ def test_collect_alt_partner_entries_filters_gap_hc_and_unverified(tmp_path: Pat
         ("hardcore", "Sunder"): 68.34,
     }
 
+    # Tier-scoped isolation: a mid_game build must NEVER inherit endgame trade partner variants,
+    # and different primary partners across SC (Sunder) vs HC (Earthquake) must keep both alternates.
+    mid_arch = MAPElitesArchive(tmp_path / "mid.json")
+    mid_eq = _make_entry(partner="Earthquake", fitness=56.75, playstyle="softcore", hc_pass=False)
+    mid_eq.budget_tier = "mid_game"
+    mid_arch.record(mid_eq)
+    raw_archives = {
+        ("endgame", "softcore", False): sc_arch,
+        ("endgame", "hardcore", False): hc_arch,
+        ("mid_game", "softcore", False): mid_arch,
+    }
+    unique_mixed = {
+        bid: (sc_su, "endgame", "balanced", False),
+        "mid_game_smith_of_kitava_shield_wall": (mid_eq, "mid_game", "balanced", False),
+    }
+    alts_mixed = {bid: {"softcore": sc_su, "hardcore": hc_eq}}
+    sel_mixed = _collect_alt_partner_entries(
+        unique_mixed, alts_mixed, sc_arch, sc_arch, hc_arch, raw_archives=raw_archives,
+    )
+    assert "mid_game_smith_of_kitava_shield_wall" not in sel_mixed
+    assert {(role, pname): round(ent.fitness, 2) for role, pname, ent in sel_mixed[bid]} == {
+        ("softcore", "Earthquake"): 59.64,
+        ("hardcore", "Sunder"): 68.34,
+    }
+
 
 def test_partner_variant_artifacts_and_evidence() -> None:
     xml_a = "<PathOfBuilding><Build className='Warrior' level='95'/><Tree activeSpec='1'><Spec nodes='1,2'/></Tree><Items/><Skills/><Config/></PathOfBuilding>"

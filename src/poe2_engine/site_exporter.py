@@ -3891,6 +3891,7 @@ def _collect_alt_partner_entries(
     sc_std_arch: MAPElitesArchive | None,
     hc_std_arch: MAPElitesArchive | None,
     *,
+    raw_archives: dict[tuple[str, str, bool], MAPElitesArchive] | None = None,
     max_gap: float = 6.0,
     max_per_role: int = 2,
     min_fitness: float = 35.0,
@@ -3898,41 +3899,63 @@ def _collect_alt_partner_entries(
     """Select verified competitive alternate combo-partner elites per (bid, role).
 
     Returns ``bid -> [(role, partner_name, ArchiveEntry), ...]`` for standard (non-1B)
-    builds where a distinct combo partner in ``partner_elites`` or ``cells`` scores within
-    ``max_gap`` fitness points of that role's primary winner. Hardcore requires HC stress pass.
+    builds where a distinct combo partner in the same budget tier's ``partner_elites``
+    or ``cells`` scores within ``max_gap`` fitness points of that role's primary winner.
+    Hardcore requires HC stress pass.
     """
-    pools_by_role: dict[str, dict[str, list[ArchiveEntry]]] = {"softcore": {}, "hardcore": {}}
-    role_archives: dict[str, tuple[MAPElitesArchive | None, ...]] = {
-        "softcore": (sc_std_arch, bal_std_arch),
-        "hardcore": (hc_std_arch,),
-    }
-    for role, archs in role_archives.items():
-        bucket = pools_by_role[role]
-        for arch in archs:
-            if arch is None:
-                continue
-            for src_map in (getattr(arch, "partner_elites", None) or {}, arch.cells):
-                for c in src_map.values():
-                    if getattr(c, "verified", None) is not True or getattr(c, "verification_violations", None):
-                        continue
-                    if getattr(c, "one_button", False) or float(getattr(c, "effective_dps", 0.0) or 0.0) <= 1.0:
-                        continue
-                    cp = str(getattr(c, "combo_partner", "") or "").strip()
-                    if not cp:
-                        continue
-                    if role == "hardcore" and not bool(getattr(c, "hc_stress_passed", False)):
-                        continue
-                    bucket.setdefault(c.archetype_key, []).append(c)
+    pools_by_tier_role: dict[tuple[str, str], dict[str, list[ArchiveEntry]]] = {}
+
+    def _ingest_archive(tier_name: str, role: str, arch: MAPElitesArchive | None) -> None:
+        if arch is None:
+            return
+        bucket = pools_by_tier_role.setdefault((tier_name, role), {})
+        for src_map in (getattr(arch, "partner_elites", None) or {}, arch.cells):
+            for c in src_map.values():
+                if getattr(c, "verified", None) is not True or getattr(c, "verification_violations", None):
+                    continue
+                if getattr(c, "one_button", False) or float(getattr(c, "effective_dps", 0.0) or 0.0) <= 1.0:
+                    continue
+                cp = str(getattr(c, "combo_partner", "") or "").strip()
+                if not cp:
+                    continue
+                if role == "hardcore" and not bool(getattr(c, "hc_stress_passed", False)):
+                    continue
+                bucket.setdefault(c.archetype_key, []).append(c)
+
+    if raw_archives:
+        seen_tiers = {t for (t, _ps, is_1b) in raw_archives.keys() if not is_1b}
+        for tier_name in sorted(seen_tiers):
+            _ingest_archive(tier_name, "softcore", raw_archives.get((tier_name, "softcore", False)))
+            _ingest_archive(tier_name, "softcore", raw_archives.get((tier_name, "balanced", False)))
+            _ingest_archive(tier_name, "hardcore", raw_archives.get((tier_name, "hardcore", False)))
+    else:
+        for role, archs in (("softcore", (sc_std_arch, bal_std_arch)), ("hardcore", (hc_std_arch,))):
+            for arch in archs:
+                if arch is None:
+                    continue
+                for src_map in (getattr(arch, "partner_elites", None) or {}, arch.cells):
+                    for c in src_map.values():
+                        if getattr(c, "verified", None) is not True or getattr(c, "verification_violations", None):
+                            continue
+                        if getattr(c, "one_button", False) or float(getattr(c, "effective_dps", 0.0) or 0.0) <= 1.0:
+                            continue
+                        cp = str(getattr(c, "combo_partner", "") or "").strip()
+                        if not cp:
+                            continue
+                        if role == "hardcore" and not bool(getattr(c, "hc_stress_passed", False)):
+                            continue
+                        t_key = str(getattr(c, "budget_tier", "") or "endgame")
+                        pools_by_tier_role.setdefault((t_key, role), {}).setdefault(c.archetype_key, []).append(c)
 
     out: dict[str, list[tuple[str, str, ArchiveEntry]]] = {}
-    for bid, (e_base, _stier, _sps, s1b) in unique_builds.items():
+    for bid, (e_base, stier, _sps, s1b) in unique_builds.items():
         if s1b or getattr(e_base, "one_button", False):
             continue
         akey = e_base.archetype_key
         alts_here = alt_entries_by_bid.get(bid) or {}
         selected: list[tuple[str, str, ArchiveEntry]] = []
         for role in ("softcore", "hardcore"):
-            cands = pools_by_role[role].get(akey)
+            cands = (pools_by_tier_role.get((stier, role)) or {}).get(akey)
             if not cands:
                 continue
             e_prim = alts_here.get(role) or e_base
@@ -4387,6 +4410,7 @@ def _export_static_site(
 
     alt_partner_entries_by_bid = _collect_alt_partner_entries(
         unique_builds, alt_entries_by_bid, bal_std_arch, sc_std_arch, hc_std_arch,
+        raw_archives=raw_archives,
     )
 
     expected_sigs: dict[str, str] = {}
@@ -5499,7 +5523,15 @@ def _export_static_site(
                 if not isinstance(pv_raw, dict) or not pv_raw.get("pobCode"):
                     continue
                 prim_v = variants_obj.get(role) or variants_obj.get("balanced") or {}
-                prim_cp_live = str(prim_v.get("comboPartner") or live_cp or "").strip()
+                prim_entry_role = (alt_entries_by_bid.get(bid) or {}).get(role) or e
+                prim_cp_live = str(
+                    prim_v.get("comboPartner")
+                    or getattr(prim_entry_role, "combo_partner", "")
+                    or live_cp
+                    or ""
+                ).strip()
+                if prim_cp_live and isinstance(prim_v, dict) and not prim_v.get("comboPartner"):
+                    prim_v["comboPartner"] = prim_cp_live
                 pv_rec = copy.deepcopy(pv_raw)
                 raw_pv_items = pv_rec.pop("rawGearItems", None)
                 if isinstance(raw_pv_items, list) and raw_pv_items:
