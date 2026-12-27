@@ -743,11 +743,24 @@ def test_live_pob_smith_of_kitava_shield_wall_sunder_and_eq_beat_stampede_organi
     for metric in (lambda r: r.bosser_sim_score, lambda r: r.mapper_sim_score, lambda r: r.tank_sim_score):
         assert average("Sunder", metric) > average("Stampede", metric)
 
-    # Earthquake beats Stampede on boss shatter DPS and HC boss safety without inflating instant pack clear
-    assert results["Earthquake"]["paid"].realized_paid_dps > results["Stampede"]["paid"].realized_paid_dps
+    # Earthquake earns 0 unverified delayed Aftershock damage officially (`own_second_part`) while beating Stampede
+    # on HC boss dodge safety without inflating instant pack clear; experimental `own_second_part` restores Aftershock DPS.
+    assert results["Earthquake"]["paid"].shatter_delayed_dps == 0.0
     assert results["Earthquake"]["boss_dodge_p"] > results["Stampede"]["boss_dodge_p"]
-    assert average("Earthquake", lambda r: r.bosser_sim_score) > average("Stampede", lambda r: r.bosser_sim_score)
     assert all(r.t15_map.selected_pack_mode != "partner" for r in results["Earthquake"]["suite"])
+    from poe2_engine.research_search import experiment
+    with experiment({"own_second_part"}):
+        sp_eq = copy.deepcopy(base_spec)
+        for grp in sp_eq["skills"]:
+            if grp["gems"][0]["name"] == "Stampede":
+                grp["label"] = "Co-DPS (Earthquake [wall_shatter])"
+                grp["gems"][0] = {"name": "Earthquake", "level": 20, "quality": 20, "enabled": True}
+        with closing(PoBWorker()) as w_eq:
+            ev_eq = w_eq.evaluate_spec(sp_eq)
+            assert ev_eq.ok
+            paid_eq_exp = evaluate_paid_boss_cycle(sw, [], ev_eq.stats, ev_eq.group_witnesses, gd, one_button=False)
+            assert paid_eq_exp.shatter_delayed_dps > 0.0
+            assert paid_eq_exp.realized_paid_dps > results["Stampede"]["paid"].realized_paid_dps
 
 @pytest.mark.parametrize("skill", ["Comet", "Lightning Conduit", "Toxic Growth"])
 def test_conditional_backflip_is_not_a_defensive_witness(skill):

@@ -24,6 +24,11 @@ ASSUMPTIONS = {
     "herald_ailment_triggers": "Strike Splash and lethal single-poison Herald of Plague spread map-pack kills.",
     "pin_and_pacify": "Pinnacle bosses stay Pinned for conditionEnemyPinned uptime.",
     "snap_ailment_supply": "Ball Lightning, Thunderstorm, Eye of Winter, and Solar Orb supply multi-hit boss ailments for Snap and Elemental Sundering.",
+    "rain_bolt_spread": "Three Icestorms overlap on one boss and storms keep falling during other casts.",
+    "covenant_zone_and_tribute": "Infernal Covenant GlobalEffect buffs (Beidat/Ghorr/K'Tash) stay active during boss fights.",
+    "own_second_part": "Delayed second parts such as Earthquake Aftershock still hit a moving boss.",
+    "living_bomb_fire_pickup": "Living Bomb boss seed detonation and Fire Infusion pickup occur at L82 base threshold.",
+    "siphon_fire_pickup": "Siphon Elements spawns Fire Infusion remnants on Ignites at gem-witnessed chance.",
     "blazing_vortex_copies": "Each arrow a Blazing Vortex swallows hits two targets of a pack, or adds two gas explosions on a single enemy.",
     "charged_mark_shocked_ground": "A boss stands on the Shocked Ground of Charged Mark for 28% of its time, or 42% against a melee player.",
     "item_granted_main_skill": "The dash of Tear Through Reality hits once per cooldown, as the skill of the equipped Benevolence.",
@@ -107,6 +112,11 @@ _NON_BOSS_SIM_ASSUMPTIONS: frozenset[str] = frozenset({
     "herald_ailment_triggers",
     "pin_and_pacify",
     "snap_ailment_supply",
+    "rain_bolt_spread",
+    "covenant_zone_and_tribute",
+    "own_second_part",
+    "living_bomb_fire_pickup",
+    "siphon_fire_pickup",
 })
 
 

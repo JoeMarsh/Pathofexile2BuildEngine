@@ -1569,6 +1569,27 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 			local cdVal = cleanNumOrNil(sData.cooldown) or cleanNumOrNil(gl.cooldown) or cleanNumOrNil(sl.cooldown) or 0.0
 			local minChanT = cleanNumOrNil(sData.minChannelTime) or 0.0
 			local hitTimeOv = cleanNumOrNil(sData.hitTimeOverride) or cleanNumOrNil(sData.timeOverride) or 0.0
+			local maxHitRate = cleanNumOrNil(sData.maxHitRatePerEnemy) or 0.0
+			-- Mirror Official spreadRain() (1-storm baseline) + maxHitRatePerEnemy clamp (`rain_bolt_spread`).
+			local rainLimit = ({ FirestormPlayer = 1, IcestormPlayer = 1, RainOfArrowsPlayer = 1 })[ge.id]
+			if rainLimit then
+				local r1 = cleanNumOrNil(sData.radius)
+				local r2 = cleanNumOrNil(sData.radiusSecondary)
+				local baseDelay = hitTimeOv
+				if ge.id == "IcestormPlayer" and (not r2 or baseDelay <= 0) then
+					r2 = r2 or 26
+					if baseDelay <= 0 then baseDelay = 0.15 end
+				end
+				if r1 and r2 and baseDelay > 0 then
+					local impact = math.min(r1, r2)
+					local storm = math.max(r1, r2)
+					local delay = baseDelay / math.min(1, ((impact + 5) / storm) ^ 2)
+					hitTimeOv = math.max(delay / rainLimit, math.min(baseDelay, maxHitRate))
+				end
+			end
+			if hitTimeOv > 0 and maxHitRate > 0 and hitTimeOv < maxHitRate then
+				hitTimeOv = maxHitRate
+			end
 			local storedUses = cleanNumOrNil(gl.storedUses) or cleanNumOrNil(sl.storedUses) or 1
 			local reqLvl = cleanNumOrNil(gl.levelRequirement) or 0
 

@@ -4092,6 +4092,326 @@ def test_v339_c8_charge_lost_staged_divisors_gathering_storm_and_official_full_l
     assert clk_exp.lost == pytest.approx(0.5)
 
 
+# ===========================================================================
+# Commit 9 (Audit Waves R & S — 13 Priority-3 Rules)
+# ===========================================================================
+
+
+# ---------------------------------------------------------------------------
+# 85. `rain_bolt_spread`: Icestorm statSet 2 spread fallback, 1-storm Official
+#     vs 3-storm Experimental, storm_keeps_falling gate & p_dt budget check
+# ---------------------------------------------------------------------------
+
+def test_v339_c9_rain_bolt_spread_icestorm_statset2_official_1_storm_and_p_dt_budget(gd, pob_worker):
+    from poe2_engine import optimizer
+    from poe2_engine.research_search import experiment
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+
+    ice = gd.find_gem("Icestorm")
+    # 1. `_default_stat_set_for_gem` MUST pin Icestorm to statSet=1 even when has_freeze_enabler=True!
+    assert optimizer._default_stat_set_for_gem(ice, has_freeze_enabler=True) == 1
+    # 2. Direct probe of Icestorm statSet=2 ("Improved Bolt") MUST still apply bolt-spread reduction (NOT 6.67 hits/s spam)!
+    base_spec = {
+        "classId": 1, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    ev_s1 = pob_worker.evaluate_spec({
+        **base_spec, "skills": [{"gems": [{"name": "Icestorm", "level": 20, "statSet": 1}]}],
+    })
+    ev_s2 = pob_worker.evaluate_spec({
+        **base_spec, "skills": [{"gems": [{"name": "Icestorm", "level": 20, "statSet": 2}]}],
+    })
+    assert ev_s1.ok and ev_s2.ok
+    rate_s1 = ev_s1.stats.total_dps / max(1e-9, ev_s1.stats.average_damage)
+    rate_s2 = ev_s2.stats.total_dps / max(1e-9, ev_s2.stats.average_damage)
+    # Official 1-storm Icestorm statSet 1: (1/0.15) * ((9+5)/26)^2 = 1.933/s (NOT 5.80/s 3-storm!)
+    assert rate_s1 == pytest.approx((1.0 / 0.15) * ((14.0 / 26.0) ** 2), rel=0.02)
+    # StatSet 2 (radius=18, fallback storm=26, baseDelay=0.15): (1/0.15) * ((18+5)/26)^2 = 5.217/s (< 6.667/s unspread!)
+    assert rate_s2 == pytest.approx((1.0 / 0.15) * ((23.0 / 26.0) ** 2), rel=0.02)
+    assert rate_s2 < 6.0
+    # 3. Experimental 3-storm Icestorm opens cleanly and restores afterward
+    with experiment({"rain_bolt_spread"}):
+        ev_s1_exp = pob_worker.evaluate_spec({
+            **base_spec, "skills": [{"gems": [{"name": "Icestorm", "level": 20, "statSet": 1}]}],
+        })
+        assert ev_s1_exp.ok
+        rate_exp = ev_s1_exp.stats.total_dps / max(1e-9, ev_s1_exp.stats.average_damage)
+        assert rate_exp == pytest.approx(3.0 * rate_s1, rel=0.02)
+    # 4. `storm_keeps_falling` partner `p_dt` budget check: when raw_util_overhead + partner_frac + 1/(speed*falls) > 1,
+    #    `p_dt` MUST NOT be zeroed out even under experimental `rain_bolt_spread`!
+    fs = gd.find_gem("Firestorm")
+    main_fs = GroupWitness(index=1, label="Main", gem_name="Firestorm", speed=0.22)
+    curse = GroupWitness(index=2, label="Curse", gem_name="Flammability", speed=1.0, is_curse=True)
+    partner = GroupWitness(index=3, label="Combo (Exposure)", gem_name="Solar Orb", speed=0.5)
+    st_fs = _stats(effective_dps=100_000.0, speed=0.22, skill_duration=6.0, storm_seconds=6.0)
+    # 1/(0.22*6.0)=0.758, raw_util=0.068 (sum=0.826<=1 -> storm_keeps_falling=True), partner_frac=2/(4+2)=0.333 -> total=1.159 > 1!
+    with experiment({"rain_bolt_spread"}):
+        paid_over = evaluate_paid_boss_cycle(fs, [], st_fs, [main_fs, curse, partner], gd)
+        paid_no_partner = evaluate_paid_boss_cycle(fs, [], st_fs, [main_fs, curse], gd)
+        assert paid_over.duty_cycle_mult < paid_no_partner.duty_cycle_mult * 0.90
+
+
+# ---------------------------------------------------------------------------
+# 86. `covenant_zone_and_tribute`: Official suppresses Beidat/Ghorr/K'Tash
+#     free 100% GlobalEffect buffs; Beidat Mana & Ghorr Life drain billed when active
+# ---------------------------------------------------------------------------
+
+def test_v339_c9_covenant_official_suppression_and_beidat_ghorr_drain(gd, pob_worker):
+    from poe2_engine.research_search import experiment
+
+    witch = gd.find_class("Witch")
+    inf = gd.find_ascendancy(witch, "Infernalist")
+    # 1. Beidat Mana drain (5%/s + 25%/30s) and Ghorr Life drain (5%/s + standing_life_degen) when active
+    st_beidat = _stats(mana=2000.0, speed=1.0, mana_cost=10.0, active_buffs=["Covenant of Beidat"])
+    assert st_beidat.effective_mana_drain_per_sec(1.0) == pytest.approx(10.0 + 0.05 * 2000.0 + 0.25 * 2000.0 / 30.0, rel=1e-4)
+    st_ghorr = _stats(
+        life=3000.0, energy_shield=0.0, mana=1000.0, mana_unreserved=1000.0, speed=1.0, life_cost=0.0,
+        life_regen=40.0, fire_res=75.0, cold_res=75.0, lightning_res=75.0, chaos_res=75.0,
+        phys_max_hit=20000.0, min_ele_max_hit=40000.0, chaos_max_hit=20000.0,
+        active_buffs=["Covenant of Ghorr"],
+    )
+    assert st_ghorr.effective_life_drain_per_sec(1.0) == pytest.approx(0.05 * 3000.0, rel=1e-4)
+    hc_ghorr = sim.run_deterministic_hc_stress_test(st_ghorr, tier_name="endgame")
+    assert "standing_life_degen" in hc_ghorr.failed_checks
+
+    # 2. Live PoB2: Infernalist allocating Covenant of Beidat MUST earn 0% free MORE Spell DPS in Official mode,
+    #    and +15% MORE Spell DPS only under experimental `covenant_zone_and_tribute`!
+    all_inf = [nid for nid, nd in gd.nodes.items() if str(nd.get("ascendancyName", "")) == "Infernalist"]
+    spec_cov = {
+        "classId": witch.id, "ascendancyId": inf.id, "level": 90, "nodes": all_inf, "items": [], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Arc", "level": 20}]}, {"gems": [{"name": "Covenant of Beidat", "level": 20}]}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    ev_off = pob_worker.evaluate_spec(spec_cov)
+    assert ev_off.ok and "Covenant of Beidat" not in (ev_off.stats.active_buffs or [])
+    with experiment({"covenant_zone_and_tribute"}):
+        ev_exp = pob_worker.evaluate_spec(spec_cov)
+        assert ev_exp.ok
+        assert ev_exp.stats.effective_dps == pytest.approx(1.15 * ev_off.stats.effective_dps, rel=0.02)
+        assert "Covenant of Beidat" in (ev_exp.stats.active_buffs or [])
+    # Cleanly suppressed again after leaving experiment:
+    ev_off2 = pob_worker.evaluate_spec(spec_cov)
+    assert ev_off2.stats.effective_dps == pytest.approx(ev_off.stats.effective_dps, rel=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# 87. `own_second_part`: Official blocks solo Earthquake Aftershock RageHit,
+#     Shield Wall + Earthquake delayed Aftershock, & skill_profiles_v2 statSet 2 trap
+# ---------------------------------------------------------------------------
+
+def test_v339_c9_own_second_part_solo_rage_shatter_gate_and_statset_pins(gd):
+    from poe2_engine import optimizer, skill_profiles
+    from poe2_engine.rage_actions import rage_schedule
+    from poe2_engine.research_search import experiment
+
+    # 1. Solo Earthquake MUST NOT attach delayed Aftershock RageHit in Official mode (only under experiment)!
+    eq = gd.find_gem("Earthquake")
+    st_eq = _stats(speed=1.5, hit_chance=100.0, rage_on_hit=4.0, maximum_rage=30.0, can_gain_rage=True)
+    gw_eq = GroupWitness(
+        index=1, label="Main", gem_name="Earthquake", speed=1.5, own_dps=50_000.0, hit_chance=100.0,
+        rage_on_hit=4.0, detonation_damage=200_000.0, detonation_limit=4, detonation_time=4.0,
+    )
+    sched_off = rage_schedule(eq, st_eq, [gw_eq], gd)
+    assert sched_off is not None and all(h.patch_limit == 0 for a in sched_off.actions for h in a.hits)
+    with experiment({"own_second_part"}):
+        sched_exp = rage_schedule(eq, st_eq, [gw_eq], gd)
+        assert sched_exp is not None and any(h.patch_limit == 4 for a in sched_exp.actions for h in a.hits)
+
+    # 2. `_default_stat_set_for_gem` pins delayed-part skills to statSet 1 (even if skill_profiles_v2 exists!)
+    for name in ("Earthquake", "Stormcaller Arrow", "Siege Cascade", "Ice Shards"):
+        assert optimizer._default_stat_set_for_gem(gd.find_gem(name)) == 1, name
+    # Explosive Spear: statSet 1 without Frenzy, statSet 3 (Frenzy-Charged) with Frenzy, NEVER mislabeled statSet 2!
+    es = gd.find_gem("Explosive Spear")
+    assert optimizer._default_stat_set_for_gem(es, has_frenzy_charges=False) == 1
+    assert optimizer._default_stat_set_for_gem(es, has_frenzy_charges=True) == 3
+    assert skill_profiles.classify_part_condition("Explosion", "", es.description or "") != "frenzy_charges"
+    assert skill_profiles.classify_part_condition("Frenzy-Charged", "", es.description or "") == "frenzy_charges"
+
+
+# ---------------------------------------------------------------------------
+# 88. `breach_flame_uptime` / `dark_whispers_boss_contact` / `demon_form_weapon_transition`:
+#     Direct XML imports neutralize omitted purpleFlameStacks=10 & Unbound/Infusion flags
+# ---------------------------------------------------------------------------
+
+def test_v339_c9_direct_xml_neutralizes_omitted_purple_flames_and_unverified_flags(gd, pob_worker):
+    import re
+
+    # 1. Acolyte of Chayula XML with <Input name="purpleFlameStacks"/> STRIPPED MUST still get 0 stacks on evaluate_xml & inspect_xml!
+    spec_ch = {
+        "classId": 10, "ascendancyId": 3, "level": 90, "nodes": [50098], "items": [], "mainSocketGroup": 1,
+        "includeExports": True,
+        "skills": [{"gems": [{"name": "Comet", "level": 20}]}, {"gems": [{"name": "Into the Breach", "level": 20}]}],
+        "config": {"enemyIsBoss": "Pinnacle", "purpleFlameStacks": 0},
+    }
+    ev_zero = pob_worker.evaluate_spec(spec_ch)
+    ev_ten = pob_worker.evaluate_spec({**spec_ch, "config": {"enemyIsBoss": "Pinnacle", "purpleFlameStacks": 10}})
+    assert ev_zero.ok and ev_ten.ok and ev_zero.pob_xml and ev_ten.stats.effective_dps > ev_zero.stats.effective_dps * 1.4
+    xml_omitted = re.sub(r'<Input[^>]*name="purpleFlameStacks"[^>]*/>', "", ev_zero.pob_xml)
+    ev_xml = pob_worker.evaluate_xml(xml_omitted)
+    insp_xml = pob_worker.inspect_xml(xml_omitted)
+    assert ev_xml.ok and insp_xml.get("ok")
+    assert ev_xml.stats.effective_dps == pytest.approx(ev_zero.stats.effective_dps, rel=1e-4)
+    assert float(insp_xml["stats"]["effectiveDPS"]) == pytest.approx(ev_zero.stats.effective_dps, rel=1e-4)
+
+    # 2. Invoker XML with <Input name="Unbound" boolean="true"/> MUST be neutralized on evaluate_xml!
+    monk = gd.find_class("Monk")
+    inv = gd.find_ascendancy(monk, "Invoker")
+    spec_inv = {
+        "classId": monk.id, "ascendancyId": inv.id, "level": 90, "nodes": [64031], "items": [], "mainSocketGroup": 1,
+        "includeExports": True,
+        "skills": [{"gems": [{"name": "Eye of Winter", "level": 20}]}, {"gems": [{"name": "Unbound Avatar", "level": 20}]}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    ev_inv_off = pob_worker.evaluate_spec(spec_inv)
+    ev_inv_on = pob_worker.evaluate_spec({**spec_inv, "config": {"enemyIsBoss": "Pinnacle", "Unbound": True}})
+    assert ev_inv_off.ok and ev_inv_on.ok and ev_inv_on.pob_xml
+    assert ev_inv_on.stats.effective_dps > ev_inv_off.stats.effective_dps * 1.4
+    ev_inv_xml = pob_worker.evaluate_xml(ev_inv_on.pob_xml)
+    assert ev_inv_xml.ok and ev_inv_xml.stats.effective_dps == pytest.approx(ev_inv_off.stats.effective_dps, rel=1e-4)
+
+
+# ---------------------------------------------------------------------------
+# 89. `grasp_of_darkness_explosion`: Blade of Night Ambushing cache trap closed
+# ---------------------------------------------------------------------------
+
+def test_v339_c9_blade_of_night_ambushing_classified_and_pinned_to_statset_1(gd):
+    from poe2_engine import optimizer, skill_profiles
+
+    assert skill_profiles.classify_part_condition("Ambushing", "", "") == "stealth"
+    bon = gd.find_gem("Blade of Night")
+    assert optimizer._default_stat_set_for_gem(bon) == 1
+    # Even if a cached SkillProfile has best=statSet 2 ("Ambushing"), active_record() MUST return base (statSet 1)!
+    base_rec = skill_profiles.SubSkillRecord(1, "Blade of Night", 1, "Normal Strikes", 1, "", 3210.0, {"Physical": 1.0}, {})
+    amb_rec = skill_profiles.SubSkillRecord(1, "Blade of Night", 2, "Ambushing", 1, "", 4226.0, {"Physical": 1.0}, {})
+    prof = skill_profiles.SkillProfile(bon.id, bon.name, best=amb_rec, base=base_rec, payoff_condition="stealth", parts=(base_rec, amb_rec))
+    assert prof.active_record().stat_set == 1
+
+
+# ---------------------------------------------------------------------------
+# 90. `living_bomb_fire_pickup`: solo Living Bomb 0 map clear, hit_chance & mana
+#     hardening, Incinerate statSet 2 witness, & synergy zero unverified flags
+# ---------------------------------------------------------------------------
+
+def test_v339_c9_living_bomb_solo_map_block_cycle_hardening_and_incinerate_set2(gd, pob_worker):
+    from poe2_engine import synergy
+    from poe2_engine.research_search import experiment
+    from poe2_engine.rotation_optimizer import living_bomb_cycle
+
+    lb = gd.find_gem("Living Bomb")
+    # 1. Solo Living Bomb MUST get 0 pack uptime and ineligible PackClearOption!
+    st_lb = _stats(effective_dps=200_000.0, speed=1.6, mana=500.0)
+    assert sim._skill_pack_uptime_factor(lb, st_lb, has_hitting_partner=False) == 0.0
+    opt_solo = sim.PackClearOption(mode="main", gem=lb, stats=st_lb, combo_rotation_mult=0.0)
+    assert opt_solo.eligible_for_clear() is False
+    prep_solo = sim._prepare_clear_option(opt_solo)
+    assert prep_solo[7] == 0.0 and prep_solo[1] == 1.0
+
+    # 2. `living_bomb_cycle` accounts for partner hit_chance and single-cast mana affordability (and Official gate!)
+    low_acc = GroupWitness(index=2, label="Combo", gem_name="Spark", speed=2.0, average_damage=60_000.0, hit_chance=50.0, mana_cost=50.0)
+    full_acc = replace(low_acc, hit_chance=100.0)
+    unaffordable = replace(full_acc, mana_cost=900.0)
+    assert living_bomb_cycle(st_lb, [full_acc]) is None  # Official mode blocked!
+    with experiment({"living_bomb_fire_pickup"}):
+        assert living_bomb_cycle(st_lb, [unaffordable]) is None
+        _, _, hits_100 = living_bomb_cycle(st_lb, [full_acc])
+        _, _, hits_50 = living_bomb_cycle(st_lb, [low_acc])
+        assert hits_100 == 3 and hits_50 == 5  # ceil(142606/60000)=3 vs ceil(142606/30000)=5!
+
+    # 3. `synergy.py` fire_infusion emits ZERO unverified conditionInfusionConsumedRecently / conditionEnemyIgnited!
+    comet = gd.find_gem("Comet")
+    pairs = synergy.get_synergy_graph(gd).candidate_combo_partners(comet)
+    for cp in pairs:
+        if cp.mechanic == "fire_infusion":
+            assert not (cp.earned_config or {}).get("conditionInfusionConsumedRecently")
+            assert not (cp.earned_config or {}).get("conditionEnemyIgnited")
+
+    # 4. External XML / witness of Incinerate statSet=2 ("Ignited Ground") detects infusionElement="fire" & base DPS!
+    ev_inc2 = pob_worker.evaluate_spec({
+        "classId": 1, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "includeGroupWitness": True,
+        "skills": [{"gems": [{"name": "Incinerate", "level": 20, "statSet": 2}]}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    })
+    assert ev_inc2.ok and ev_inc2.group_witnesses
+    assert ev_inc2.group_witnesses[0].infusion_element == "fire"
+    assert ev_inc2.group_witnesses[0].infusion_base_dps > 0.0
+
+
+# ---------------------------------------------------------------------------
+# 91. `siphon_fire_pickup`: Official Spirit pools exclude Siphon Elements &
+#     experimental rotation uses gem-witnessed siphon_fire (7% @ 20q, no 0.15 cap)
+# ---------------------------------------------------------------------------
+
+def test_v339_c9_siphon_elements_official_spirit_gate_and_experimental_20q_rate(gd):
+    from poe2_engine import optimizer
+    from poe2_engine.research_search import experiment
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle
+
+    comet = gd.find_gem("Comet")
+    # 1. Official mode excludes 30-Spirit Siphon Elements from Spirit compatibility & flags it zero official credit!
+    assert optimizer._spirit_buff_compatible("Siphon Elements", comet) is False
+    assert optimizer._spirit_gem_zero_official_credit("Siphon Elements", comet) is True
+    with experiment({"siphon_fire_pickup"}):
+        assert optimizer._spirit_buff_compatible("Siphon Elements", comet) is True
+        assert optimizer._spirit_gem_zero_official_credit("Siphon Elements", comet) is False
+
+    # 2. Experimental `siphon_fire_pickup` reads `gw.siphon_fire` (7% @ 20q > 5% @ 0q, no artificial 0.15 cap!)
+    st_c = _stats(effective_dps=100_000.0, speed=5.0, ignite_chance=100.0)
+    main_c = GroupWitness(index=1, label="Main", gem_name="Comet", speed=5.0, stat_set=2)
+    siph_q0 = GroupWitness(index=2, label="Spirit", gem_name="Siphon Elements", is_reservation=True, siphon_fire=5.0)
+    siph_q20 = replace(siph_q0, siphon_fire=7.0)
+    # Using Fireball statSet 3 (Firebolts) via fallback path where `selected` is None:
+    fb = gd.find_gem("Fireball")
+    main_fb = GroupWitness(index=1, label="Main", gem_name="Fireball", speed=5.0, stat_set=3)
+    with experiment({"siphon_fire_pickup"}):
+        p_q0 = evaluate_paid_boss_cycle(fb, [], st_c, [main_fb, siph_q0], gd)
+        p_q20 = evaluate_paid_boss_cycle(fb, [], st_c, [main_fb, siph_q20], gd)
+        assert p_q20.duty_cycle_mult >= p_q0.duty_cycle_mult
+
+
+# ---------------------------------------------------------------------------
+# 92. `unbound_cross_ailments`: audit.py flags Unbound even on Invoker officially
+# ---------------------------------------------------------------------------
+
+def test_v339_c9_audit_flags_unbound_on_invoker_officially(gd, tmp_path):
+    import base64
+    import json
+    import zlib
+    from poe2_engine import audit
+
+    xml = (
+        '<PathOfBuilding><Build level="90" className="Monk" ascendClassName="Invoker" mainSocketGroup="1"/>'
+        '<Skills><SkillSet><Skill enabled="true"><Gem nameSpec="Eye of Winter" level="20" enabled="true"/></Skill></SkillSet></Skills>'
+        '<Tree activeSpec="1"><Spec nodes="64031"/></Tree>'
+        '<Items><ItemSet id="1"/></Items>'
+        '<Config activeConfigSet="1"><ConfigSet id="1"><Input name="Unbound" boolean="true"/></ConfigSet></Config>'
+        '</PathOfBuilding>'
+    )
+    pob_code = base64.urlsafe_b64encode(zlib.compress(xml.encode("utf-8"))).decode("ascii")
+    bdir = tmp_path / "builds"
+    bdir.mkdir()
+    (bdir / "inv_test.json").write_text(json.dumps({
+        "id": "inv_test", "class": "Monk", "ascendancy": "Invoker", "mainSkill": "Eye of Winter",
+        "pobCode": pob_code,
+    }), encoding="utf-8")
+    rep = audit.audit_site_exports(bdir, gd)
+    assert any("Unbound on Invoker" in msg for msg in rep.violations.get("unverified_config_flag", []))
+
+
+# ---------------------------------------------------------------------------
+# 93. `visage_overlap`: Oracle tree_optimizer no longer awards +3.0 bias to
+#     unverified Converging Paths / Moment of Vulnerability
+# ---------------------------------------------------------------------------
+
+def test_v339_c9_oracle_tree_optimizer_removes_unverified_converging_paths_bias():
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[1] / "src" / "poe2_engine" / "tree_optimizer.py").read_text(encoding="utf-8")
+    assert '"converging paths"' not in src.lower()
+    assert '"moment of vulnerability"' not in src.lower()
+
+
+
 
 
 

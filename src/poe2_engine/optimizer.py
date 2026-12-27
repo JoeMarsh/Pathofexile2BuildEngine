@@ -2039,6 +2039,12 @@ def _spirit_buff_compatible(
     if b in ("mana remnants", "clarity i", "clarity ii"):
         return is_spell and not is_minion and "totem" not in tags and not has_infernal_flame and not has_blood_magic
     if b == "siphon elements":
+        from .official_credit import allowed as _siphon_allowed
+        if not (
+            _siphon_allowed("siphon_fire_pickup", "fire_pickup", actor="Siphon Elements", source="optimizer")
+            or _siphon_allowed("infusion_remnant_supply_rates", "supply_rate", actor="Siphon Elements", source="optimizer")
+        ):
+            return False
         return is_spell and has_ele and not is_minion
     if b == "trinity":
         # Trinity requires multi-elemental Hit damage (tri-ele attacks / Painter's Servant / Elemental Twister) to build >100 Resonance!
@@ -2180,6 +2186,11 @@ def _spirit_gem_zero_official_credit(
         return not boss_in_presence(main_gem, eval_stats)
     if b == "attrition":
         return True
+    if b == "siphon elements":
+        return not (
+            allowed("siphon_fire_pickup", "fire_pickup", actor="Siphon Elements", source="optimizer")
+            or allowed("infusion_remnant_supply_rates", "supply_rate", actor="Siphon Elements", source="optimizer")
+        )
     if b == "overwhelming presence":
         return not allowed(
             "overwhelming_presence_threshold",
@@ -2733,10 +2744,12 @@ def _default_stat_set_for_gem(
     has_grown_pustules: bool = False,
 ) -> int | None:
     """Pick the primary damaging statSet index for PoE2 multi-statSet skills strictly from earned combat conditions."""
+    low = gem.name.lower()
+    if low == "blade of night":
+        return 1  # Normal Strikes; statSet 2 ("Ambushing") requires Stealth (`stealth_from_shroud`).
     ss = gem.stat_sets or []
     if len(ss) < 2:
         return None
-    low = gem.name.lower()
     labels = [(int(x.get("index", i + 1)), str(x.get("label", "")).lower()) for i, x in enumerate(ss)]
     from .combat_mechanics import requires_fire_infusion
     if requires_fire_infusion(gem):
@@ -2816,6 +2829,12 @@ def _default_stat_set_for_gem(
         return 2 if has_detonator else 1
     if low == "shockwave totem":
         return 1  # Its slam makes Jagged Ground erupt but cannot create any.
+    if low == "icestorm":
+        return 1  # Base Storm; statSet 2 ("Improved Bolt") consumes Chill/Freeze without verified count limit.
+    if low in ("earthquake", "stormcaller arrow", "siege cascade", "ice shards"):
+        return 1  # Delayed second parts are gated (`own_second_part`); never let skill_profiles_v2 flip to statSet 2.
+    if low == "explosive spear":
+        return 3 if has_frenzy_charges else 1  # statSet 2 is uncharged 2.5s Explosion; statSet 3 is Frenzy-Charged.
     if low == "siege ballista":
         for idx, lbl in labels:
             if "explosion" in lbl:
@@ -3794,6 +3813,10 @@ def _build_spec_dict(
 ) -> dict[str, Any]:
     spec_cfg: dict[str, Any] = dict(config or {})
     spec_cfg["purpleFlameStacks"] = 0
+    spec_cfg.pop("multiplierDarkWhisper", None)
+    spec_cfg.pop("demonFormStacks", None)
+    if spec_cfg.get("inDemonForm") is not True:
+        spec_cfg["inDemonForm"] = False
     # Gear swaps and replayed archives can bypass the initial Spirit picker.
     # Filter before allocating links, estimating spare Spirit or wrapping Comet.
     spirit_gems = [
@@ -6686,7 +6709,7 @@ def optimize_spirit_gems(
     if gear.offense_profile == "chaos_dot" or mlow in ("essence drain", "contagion", "dark effigy"):
         cand_names.extend(["Withering Presence", "Convalescence", "Grim Feast", "Ghost Dance", "Wind Dancer"])
     if mlow == "spark" or (is_spell and "lightning" in eff_tags and "chaos" not in eff_tags):
-        cand_names.extend(["Archmage", "Siphon Elements", "Elemental Conflux", "Mana Remnants", "Convalescence", "Grim Feast"])
+        cand_names.extend(["Archmage", "Elemental Conflux", "Mana Remnants", "Convalescence", "Grim Feast"])
     if mlow == "comet":
         # Allow Comet to evaluate Cast on Critical / Cast on Elemental Ailment meta-trigger setups vs self-cast!
         cand_names.extend(["Cast on Critical", "Cast on Elemental Ailment", "Archmage"])
@@ -6728,7 +6751,7 @@ def optimize_spirit_gems(
     if is_ele:
         cand_names.extend(["Trinity", "Elemental Conflux", "Herald of Thunder", "Herald of Ice", "Herald of Ash"])
     if is_spell:
-        cand_names.extend(["Archmage", "Elemental Conflux", "Siphon Elements", "Raging Spirits", "Convalescence", "Mana Remnants"])
+        cand_names.extend(["Archmage", "Elemental Conflux", "Raging Spirits", "Convalescence", "Mana Remnants"])
     # Withered raises all Damage over Time since 1.0, not only Chaos Damage.
     from .boss_states import boss_in_presence
 
@@ -7014,7 +7037,7 @@ def optimize_spirit_gems(
     if any(g.name.lower() == "archmage" for g in best_list) and _est_spirit_mana_uptime(best_eval, best_list) < 0.65:
         no_arch = [g for g in best_list if g.name.lower() != "archmage"]
         drop_trials: list[list[GemInfo]] = [no_arch]
-        for repl_nm in ("Elemental Conflux", "Siphon Elements", "Convalescence", "Mana Remnants"):
+        for repl_nm in ("Elemental Conflux", "Convalescence", "Mana Remnants"):
             if any(g.name.lower() == repl_nm.lower() for g in no_arch):
                 continue
             rg = game_data.gems_by_name.get(repl_nm)

@@ -371,8 +371,11 @@ class BuildStats:
         # minimum. Native costs already include the actual cooldown-limited rate.
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
         minion_mps = max(0.0, float(getattr(self, "minion_mana_paid_per_second", 0.0) or 0.0))
+        buffs_low = {str(b).lower() for b in (self.active_buffs or ())}
+        # Covenant of Beidat: 25% max Mana cast cost (30s CD) + 300%/min (5%/s) max Mana drain while active (`GE[691]`, `BD[1470]`).
+        cov_beidat_mps = (0.05 * max(0.0, self.mana) + 0.25 * max(0.0, self.mana) / 30.0) if "covenant of beidat" in buffs_low else 0.0
         if self.skill_flags.get("channel") and self.mana_per_second_cost > 0:
-            return self.mana_per_second_cost + minion_mps  # the cost per use is paid once, when the channel starts
+            return self.mana_per_second_cost + minion_mps + cov_beidat_mps  # the cost per use is paid once, when the channel starts
         if self.mana_per_second_cost > 0 and 0 < self.speed < 0.2:
             rate = min(rate, self.speed)
         hits_per_use = self.hits_per_use()
@@ -382,7 +385,7 @@ class BuildStats:
         if (self.mana_cost > 0.0 or pct_use > 0.0) and hits_per_use > 1.0:
             mps = mps / hits_per_use
         ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.mana_cost <= 0.0 and pct_use <= 0.0 and mps > 0.0) else 1.0
-        return max(per_use, mps * ch_duty) * self.upkeep_share(rate, every_use) + minion_mps
+        return max(per_use, mps * ch_duty) * self.upkeep_share(rate, every_use) + minion_mps + cov_beidat_mps
 
     def effective_life_cost_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
         """Active true Life-cost drain/sec (excluding Life Loss such as Event Horizon)."""
@@ -412,10 +415,13 @@ class BuildStats:
         return (loss_use / hits_per_use) * rate * self.upkeep_share(rate, every_use)
 
     def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
-        """Active life drain/sec across true Life costs, Blood Magic, and Life Loss on skill use."""
+        """Active life drain/sec across true Life costs, Blood Magic, Life Loss on skill use, and Covenant of Ghorr (5%/s max Life)."""
+        buffs_low = {str(b).lower() for b in (self.active_buffs or ())}
+        cov_ghorr_lps = (0.05 * max(0.0, self.life)) if "covenant of ghorr" in buffs_low else 0.0
         return (
             self.effective_life_cost_per_sec(eff_cast_rate, every_use)
             + self.life_loss_per_sec(eff_cast_rate, every_use)
+            + cov_ghorr_lps
         )
 
     def effective_es_drain_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
@@ -1383,6 +1389,8 @@ class PoBWorker:
         self._kurgals_leash_open = False
         self._gas_detonation_open = False
         self._conditional_triggered_open = False
+        self._rain_bolt_spread_open = False
+        self._covenant_buff_open = False
         self._has_export_xml_fast: bool | None = None
         self._boot()
 
@@ -1551,6 +1559,24 @@ class PoBWorker:
             self._conditional_triggered_open = open_flag
             self._call_json("ENGINE_CONDITIONAL_TRIGGERED_PARTS", "1" if open_flag else "0")
 
+    def _set_rain_bolt_spread(self) -> None:
+        """Gate 3-storm simultaneous Icestorm overlap behind `rain_bolt_spread`."""
+        from .official_credit import allowed
+
+        open_flag = bool(allowed("rain_bolt_spread", "multi_storm", actor="Icestorm", source="pob_runtime"))
+        if open_flag != self._rain_bolt_spread_open:
+            self._rain_bolt_spread_open = open_flag
+            self._call_json("ENGINE_RAIN_BOLT_SPREAD", "1" if open_flag else "0")
+
+    def _set_covenant_buff(self) -> None:
+        """Gate auto-enabled tree Covenant GlobalEffect buffs (Beidat/Ghorr/K'Tash) behind `covenant_zone_and_tribute`."""
+        from .official_credit import allowed
+
+        open_flag = bool(allowed("covenant_zone_and_tribute", "zone_buff", actor="Covenant", source="pob_runtime"))
+        if open_flag != self._covenant_buff_open:
+            self._covenant_buff_open = open_flag
+            self._call_json("ENGINE_COVENANT_BUFF", "1" if open_flag else "0")
+
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
         if arg and any(name in arg for name in STRIKES_PER_USE):
             self._open_strikes()
@@ -1593,6 +1619,16 @@ class PoBWorker:
             or (arg and any(tok in arg for tok in ("Shadow Assault", "Shred", "IceFragments", "ShadowAssault")))
         ):
             self._set_conditional_triggered()
+        if fn_name != "ENGINE_RAIN_BOLT_SPREAD" and (
+            self._rain_bolt_spread_open
+            or (arg and any(tok in arg for tok in ("Icestorm", "Firestorm", "Rain of Arrows")))
+        ):
+            self._set_rain_bolt_spread()
+        if fn_name != "ENGINE_COVENANT_BUFF" and (
+            self._covenant_buff_open
+            or (arg and any(tok in arg for tok in ("Covenant", "18158", "60556", "60557", "60558", "Infernalist")))
+        ):
+            self._set_covenant_buff()
         if self._use_wasm:
             if _WASM_BRIDGE is None:
                 raise PoBRuntimeError("WASM Lua bridge is not registered")

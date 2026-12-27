@@ -99,9 +99,11 @@ def classify_part_condition(stat_set_label: str, part_name: str, gem_desc: str =
         return "freeze"
     if "shock" in lbl and ("consum" in dlow or "vs shocked" in lbl or "shocked enemy" in lbl):
         return "shock"
+    if "ambushing" in lbl:
+        return "stealth"
     if "empowered" in lbl and "power charge" in dlow:
         return "power_charges"
-    if ("frenzy" in lbl or "explosion" in lbl) and "consumes a frenzy charge" in dlow:
+    if "frenzy" in lbl and "consumes a frenzy charge" in dlow:
         return "frenzy_charges"
     if any(k in lbl for k in ("fire-infused", "cold-infused", "lightning-infused", "ignited ground", "firebolts", "lightning bolts")) and "infusion" in dlow:
         return "infusion"
@@ -119,6 +121,12 @@ def classify_part_condition(stat_set_label: str, part_name: str, gem_desc: str =
         return "poison_proc"
     if "explosion" in lbl and any(k in dlow for k in ("detonator", "ignited", "ignite", "detonate")):
         return "detonator"
+    if lbl.strip() in ("aftershock", "bolt", "shard") and any(
+        k in dlow for k in ("aftershock", "after a short delay", "after a duration", "lightning bolt", "crystal", "shard")
+    ):
+        return "delayed_detonation"
+    if "explosion" in lbl and any(k in dlow for k in ("after a short delay", "after a duration", "after a delay", "fuse")):
+        return "delayed_detonation"
     return ""
 
 
@@ -377,7 +385,8 @@ def build_skill_profile_cache(
                     p for p in parts
                     if not classify_part_condition(p.stat_set_label, p.part_name, gem.description or "")
                 ]
-                base_rec = max(ungated, key=lambda p: p.effective_dps) if ungated else parts[0]
+                primary_ungated = [p for p in ungated if p.stat_set == 1 and p.effective_dps > 0.0]
+                base_rec = primary_ungated[0] if primary_ungated else (max(ungated, key=lambda p: p.effective_dps) if ungated else parts[0])
                 prof = SkillProfile(
                     gem_id=gem.id,
                     gem_name=gem.name,

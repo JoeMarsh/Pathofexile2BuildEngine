@@ -1132,8 +1132,6 @@ def optimize_ascendancy_nodes_live(
                     bonus += 8.0 if is_minion else 4.0
                 elif "entwined realities" in nlow:
                     bonus += 3.0
-                elif "converging paths" in nlow or "moment of vulnerability" in txt:
-                    bonus += 3.0
                 elif "fateful vision" in nlow:
                     bonus -= 4.0
                 elif "the lesser harm" in nlow:
@@ -1624,8 +1622,6 @@ def optimize_ascendancy_nodes_live(
                     elif "the unseen path" in nlow:
                         adj_v += 8.0 if is_minion else 4.0
                     elif "entwined realities" in nlow:
-                        adj_v += 3.0
-                    elif "converging paths" in nlow or "moment of vulnerability" in txt:
                         adj_v += 3.0
                     elif "fateful vision" in nlow:
                         adj_v -= 4.0

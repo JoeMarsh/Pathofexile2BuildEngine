@@ -48,11 +48,14 @@ def _contact(w: GroupWitness, offset: float) -> tuple[RageHit, ...]:
 
 def _use(w: GroupWitness, duration: float, hits: tuple[RageHit, ...]) -> RageAction:
     if w.detonation_time > 0 and w.detonation_limit >= 1:
-        # A patch can do damage even when its hit cannot grant Rage. Its
-        # accuracy is already included in the native AverageDamage.
-        arrival = duration + w.detonation_time
-        delayed = _contact(w, arrival) or (RageHit(arrival, 0),)
-        hits += (replace(delayed[0], patch_limit=int(w.detonation_limit), patch_group=w.index),)
+        from .official_credit import allowed as _own_second_allowed
+
+        if _own_second_allowed("own_second_part", "share_on_boss", actor=w.gem_name, source="rage_actions"):
+            # A patch can do damage even when its hit cannot grant Rage. Its
+            # accuracy is already included in the native AverageDamage.
+            arrival = duration + w.detonation_time
+            delayed = _contact(w, arrival) or (RageHit(arrival, 0),)
+            hits += (replace(delayed[0], patch_limit=int(w.detonation_limit), patch_group=w.index),)
     return RageAction(duration, cost=w.rage_cost, skip_chance=_prob(w.rage_skip_chance), hits=hits)
 
 

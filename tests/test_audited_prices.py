@@ -471,12 +471,17 @@ def rate(result):
 
 def test_a_storm_drops_most_bolts_beside_a_lone_boss(worker):
     """Firestorm: a bolt every 0.2 s within 3 m, impact 1 m. Rain of Arrows: every 0.08 s within 3.6 m, impact 0.7 m."""
+    from poe2_engine.research_search import experiment
+
     bow = {"slot": "Weapon 1", "raw": "Rarity: NORMAL\nShortbow\nImplicits: 0"}
     ring = lambda area: rare("Ring 1", "Iron Ring", area)
     storm = lambda *items: rate(price(worker, group("Firestorm"), items=items))
     assert storm() == pytest.approx(5 * (15 / 30) ** 2, rel=.01)
     assert rate(price(worker, group("Rain of Arrows"), items=[bow])) == pytest.approx(12.5 * (12 / 36) ** 2, rel=.01)
-    assert rate(price(worker, group("Icestorm"))) == pytest.approx(3 / .15 * (14 / 26) ** 2, rel=.01), "three at once"
+    # Official mode: Icestorm caps at 1 overlapping storm until `rain_bolt_spread` is verified; experimental allows 3!
+    assert rate(price(worker, group("Icestorm"))) == pytest.approx(1 / .15 * (14 / 26) ** 2, rel=.01), "one storm officially"
+    with experiment({"rain_bolt_spread"}):
+        assert rate(price(worker, group("Icestorm"))) == pytest.approx(3 / .15 * (14 / 26) ** 2, rel=.01), "three experimentally"
     wide = storm(ring("300% increased Area of Effect"))
     assert 5 / 9 < wide < storm(), "a larger storm spreads the bolts, larger impacts bring back part of it"
     small = storm(ring("80% reduced Area of Effect"))
@@ -486,12 +491,16 @@ def test_a_storm_drops_most_bolts_beside_a_lone_boss(worker):
 
 
 def test_one_use_pays_for_as_long_as_the_storm_falls(worker):
-    """Only one storm may fall at a time (Icestorm three), so a boss fight needs one use per storm. Each pack needs its own."""
+    """Only one storm may fall at a time (Icestorm three experimentally), so a boss fight needs one use per storm. Each pack needs its own."""
+    from poe2_engine.research_search import experiment
     from poe2_engine.rotation_optimizer import mana_sustainability_factor
     bow = {"slot": "Weapon 1", "raw": "Rarity: NORMAL\nShortbow\nImplicits: 0"}
     fire, ice = price(worker, group("Firestorm")).stats, price(worker, group("Icestorm")).stats
     assert fire.storm_seconds == pytest.approx(fire.skill_duration) and fire.skill_duration >= 6
-    assert ice.storm_seconds == pytest.approx(ice.skill_duration / 3)
+    assert ice.storm_seconds == pytest.approx(ice.skill_duration)
+    with experiment({"rain_bolt_spread"}):
+        ice_exp = price(worker, group("Icestorm")).stats
+        assert ice_exp.storm_seconds == pytest.approx(ice_exp.skill_duration / 3)
     assert fire.effective_mana_drain_per_sec() == pytest.approx(fire.mana_cost / fire.storm_seconds)
     assert fire.effective_mana_drain_per_sec(every_use=True) == pytest.approx(fire.mana_cost * fire.speed)
     curse = mana_sustainability_factor(fire.mana_cost + 10, fire.speed, fire)[1]
@@ -511,14 +520,19 @@ def test_quality_makes_the_arrows_of_a_rain_fall_faster(worker):
 
 
 def test_other_casts_fit_into_a_falling_storm(gd):
+    from poe2_engine.research_search import experiment
+
     main = lambda name: GroupWitness(index=1, label="Main", gem_name=name, speed=2.)
     curse = GroupWitness(index=2, label="Curse", gem_name="Flammability", speed=1., is_curse=True)
     duty = lambda name, **kw: evaluate_paid_boss_cycle(
         gd.find_gem(name), [], stats(skillDuration=6., **kw), [main(name), curse], gd).duty_cycle_mult
-    assert duty("Firestorm") > duty("Comet"), "the storm goes on during the curse"
-    assert duty("Firestorm", speed=.17) < duty("Firestorm"), "no time left when the storm must be recast all the time"
-    assert duty("Rain of Arrows", stormSeconds=3.) > duty("Rain of Arrows"), "40 arrows also fall without the player"
-    assert duty("Rain of Arrows", stormSeconds=.5) == duty("Rain of Arrows"), "the next rain needs all the time"
+    # Official mode: unverified `rain_bolt_spread` does NOT waive utility overhead!
+    assert duty("Firestorm") == pytest.approx(duty("Comet"))
+    with experiment({"rain_bolt_spread"}):
+        assert duty("Firestorm") > duty("Comet"), "the storm goes on during the curse"
+        assert duty("Firestorm", speed=.17) < duty("Firestorm"), "no time left when the storm must be recast all the time"
+        assert duty("Rain of Arrows", stormSeconds=3.) > duty("Rain of Arrows"), "40 arrows also fall without the player"
+        assert duty("Rain of Arrows", stormSeconds=.5) == duty("Rain of Arrows"), "the next rain needs all the time"
 
 
 def test_only_splash_and_deadly_poison_spread_a_kill():
@@ -1067,14 +1081,19 @@ def test_an_energy_shield_cost_is_paid_from_the_pool_and_its_recharge():
 
 
 def test_a_living_bomb_needs_another_hit_that_sets_it_off(gd):
+    from poe2_engine.research_search import experiment
+
     gem, st = gd.find_gem("Living Bomb"), stats()
     main = GroupWitness(index=1, label="Main", gem_name="Living Bomb", speed=2.)
     bolt = GroupWitness(index=2, label="Combo (Comet)", gem_name="Comet", speed=1., average_damage=50_000.)
     pay = lambda *groups, **kw: evaluate_paid_boss_cycle(gem, [], st, [main, *groups], gd, **kw)
     assert pay().realized_paid_dps == pay(bolt, one_button=True).realized_paid_dps == 0
-    # 142,606 damage take three hits: half a second to plant, three to fill, for one blast and the three hits.
-    assert pay(bolt).realized_paid_dps == pytest.approx((5e5 + 1.5e5) / 3.5, rel=.02)
-    assert pay(replace(bolt, average_damage=5_000.)).realized_paid_dps == 0, "the seed is gone after 15 seconds"
+    # Official mode: unverified `living_bomb_fire_pickup` boss threshold detonation earns 0 until verified!
+    assert pay(bolt).realized_paid_dps == 0.0
+    # Experimental mode: 142,606 damage take three hits: half a second to plant, three to fill, for one blast and the three hits.
+    with experiment({"living_bomb_fire_pickup"}):
+        assert pay(bolt).realized_paid_dps == pytest.approx((5e5 + 1.5e5) / 3.5, rel=.02)
+        assert pay(replace(bolt, average_damage=5_000.)).realized_paid_dps == 0, "the seed is gone after 15 seconds"
 
 
 def test_a_burn_outlasts_the_release_of_flameblast(gd):
@@ -1663,11 +1682,16 @@ def test_a_partner_costs_the_time_of_its_action_and_not_its_cooldown(gd):
 
 
 def test_a_storm_keeps_falling_while_the_partner_is_cast(gd):
+    from poe2_engine.research_search import experiment
+
     storm = stats(speed=1., skillDuration=6.)
     pay = lambda s, *g: evaluate_paid_boss_cycle(gd.find_gem("Firestorm"), [], s, list(g), gd).realized_paid_dps
-    assert pay(storm, partner("Fireball")) == pay(storm)
-    short = replace(storm, skill_duration=.9)
-    assert pay(short, partner("Fireball")) < pay(short), "a storm that ends sooner loses the time of the cast"
+    # Official mode: unverified `rain_bolt_spread` bills the partner cast time!
+    assert pay(storm, partner("Fireball")) < pay(storm)
+    with experiment({"rain_bolt_spread"}):
+        assert pay(storm, partner("Fireball")) == pay(storm)
+        short = replace(storm, skill_duration=.9)
+        assert pay(short, partner("Fireball")) < pay(short), "a storm that ends sooner loses the time of the cast"
 
 
 def test_snap_is_paid_for_the_ailments_its_partner_supplies(gd):

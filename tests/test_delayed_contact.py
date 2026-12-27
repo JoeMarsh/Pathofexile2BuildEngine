@@ -72,6 +72,7 @@ def test_patch_cost_uses_the_balance_at_launch_even_during_warmup():
 
 def test_shatter_costs_both_actions_and_never_multiplies_delayed_damage_by_wall_overlap(gd, monkeypatch):
     from poe2_engine import official_credit
+    from poe2_engine.research_search import experiment
     monkeypatch.setattr(official_credit, "cautious_rate", lambda rule: 1.0)  # the counted share has its own test
     gem = gd.find_gem("Shield Wall")
     stats = replace(BuildStats.from_dict(dict(speed=1, hitChance=100, effectiveDPS=100)),
@@ -80,19 +81,25 @@ def test_shatter_costs_both_actions_and_never_multiplies_delayed_damage_by_wall_
     slam = GroupWitness(2, "Co-DPS (attack)", "Earthquake", speed=1, own_dps=20, hit_chance=100,
                         mana_cost=120, detonation_damage=40, detonation_limit=2, detonation_time=4)
     groups = [wall, slam]
-    paid = evaluate_paid_boss_cycle(gem, [], stats, groups, gd)
-    assert paid.mana_throttle_mult == 0.5
-    assert paid.utility_overhead_frac == 0
-    expected_direct = (100 * paid.shatter_overlap + 20) / 4
-    assert paid.shatter_delayed_dps == pytest.approx(40/4)
-    assert paid.realized_paid_dps == pytest.approx(expected_direct + 10, abs=0.01)
-    ev = SimpleNamespace(stats=stats, ok=True, group_witnesses=groups, active_weapon_set=1,
-                         main_skill_name=gem.name)
-    curve = RageCurve(gd, gem, (), ev, lambda n: replace_event(ev, n))
-    assert curve.price(seconds=4).dps == pytest.approx(expected_direct, abs=0.01)
-    assert curve.price(seconds=8).dps == pytest.approx(expected_direct + 5, abs=0.01)
-    assert curve.price(warmup=4, seconds=8).dps == pytest.approx(expected_direct + 10, abs=0.01)
-    assert curve.price(seconds=14, active_window=4, gap=6).dps == pytest.approx(expected_direct, abs=0.01)
+    # Official mode: unverified `own_second_part` earns 0 delayed Aftershock damage!
+    paid_off = evaluate_paid_boss_cycle(gem, [], stats, groups, gd)
+    assert paid_off.shatter_delayed_dps == 0.0
+    assert paid_off.realized_paid_dps == pytest.approx((100 * paid_off.shatter_overlap + 20) / 4, abs=0.01)
+    # Experimental mode (`own_second_part`): pays delayed Aftershock without multiplying it by wall overlap!
+    with experiment({"own_second_part"}):
+        paid = evaluate_paid_boss_cycle(gem, [], stats, groups, gd)
+        assert paid.mana_throttle_mult == 0.5
+        assert paid.utility_overhead_frac == 0
+        expected_direct = (100 * paid.shatter_overlap + 20) / 4
+        assert paid.shatter_delayed_dps == pytest.approx(40/4)
+        assert paid.realized_paid_dps == pytest.approx(expected_direct + 10, abs=0.01)
+        ev = SimpleNamespace(stats=stats, ok=True, group_witnesses=groups, active_weapon_set=1,
+                             main_skill_name=gem.name)
+        curve = RageCurve(gd, gem, (), ev, lambda n: replace_event(ev, n))
+        assert curve.price(seconds=4).dps == pytest.approx(expected_direct, abs=0.01)
+        assert curve.price(seconds=8).dps == pytest.approx(expected_direct + 5, abs=0.01)
+        assert curve.price(warmup=4, seconds=8).dps == pytest.approx(expected_direct + 10, abs=0.01)
+        assert curve.price(seconds=14, active_window=4, gap=6).dps == pytest.approx(expected_direct, abs=0.01)
 
 
 def replace_event(ev, n):

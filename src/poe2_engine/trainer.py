@@ -1386,7 +1386,7 @@ def _build_pack_clear_options(
             main_first_corpse = first_corpse_seconds(map_eval.stats) if requires_corpse(main_gem) else 0.0
             main_rot_mult = (
                 float(combo_rotation_mult or 0.0)
-                if is_pure_multi_ailment_consumer(main_gem, map_eval.stats)
+                if (is_pure_multi_ailment_consumer(main_gem, map_eval.stats) or main_gem.name == "Living Bomb")
                 else 1.0
             )
             options.append(PackClearOption(
@@ -1402,7 +1402,7 @@ def _build_pack_clear_options(
         main_first_corpse = first_corpse_seconds(boss_eval.stats) if requires_corpse(main_gem) else 0.0
         main_rot_mult = (
             float(combo_rotation_mult or 0.0)
-            if is_pure_multi_ailment_consumer(main_gem, boss_eval.stats)
+            if (is_pure_multi_ailment_consumer(main_gem, boss_eval.stats) or main_gem.name == "Living Bomb")
             else 1.0
         )
         options.append(PackClearOption(

@@ -241,7 +241,9 @@ def test_synergy_graph_ascendancy_skills_affinity_and_one_button(tmp_path: Path,
 
     arc_pair = sg.resolve_combo_partner(gd.find_gem("Arc"))
     assert arc_pair is not None and arc_pair.partner_skill == "Orb of Storms"
-    assert arc_pair.earned_config.get("arcLightningInfused") is True
+    # Unverified infusion config flags (arcLightningInfused / conditionInfusionConsumedRecently) are NOT emitted by synergy.py!
+    assert not arc_pair.earned_config.get("arcLightningInfused")
+    assert not arc_pair.earned_config.get("conditionInfusionConsumedRecently")
     assert arc_pair.include_partner_in_full_dps is False
 
     ent_pair = sg.resolve_combo_partner(gd.find_gem("Entangle"))

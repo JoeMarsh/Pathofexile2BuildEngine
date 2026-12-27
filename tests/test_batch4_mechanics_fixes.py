@@ -152,7 +152,13 @@ def test_e18_eclipse_never_claims_stealth_and_eldritch_empowerment_is_wired():
     cfg_no, _ = witness_earned_config({}, gem, [], [], st_no_stealth, supports=[sup])
     assert not cfg_no.get("conditionInStealth")
     assert not cfg_no.get("conditionAmbushing")
-    assert cfg_no.get("eldritchEmpowermentSacrifice") is True
+    # Attacks cannot pay Eldritch Empowerment's Non-Channelling Spell ES sacrifice; Spells can!
+    assert not cfg_no.get("eldritchEmpowermentSacrifice")
+    spell = MagicMock()
+    spell.name = "Arc"
+    spell.tags = ("spell", "lightning")
+    cfg_sp, _ = witness_earned_config({}, spell, [], [], st_no_stealth, supports=[])
+    assert cfg_sp.get("eldritchEmpowermentSacrifice") is True
 
 
 def test_e18_no_unearned_isolated_leak_in_optimizer():

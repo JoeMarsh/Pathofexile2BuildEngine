@@ -865,16 +865,13 @@ class ProducerConsumerGraph:
             elif mech == "drenched_plant":
                 earned["conditionEnemyShocked"] = True
             elif mech == "lightning_infusion":
-                earned["conditionInfusionConsumedRecently"] = True
-                if main_gem.name.lower() == "arc":
-                    earned["arcLightningInfused"] = True
+                # Do not emit unverified conditionInfusionConsumedRecently / arcLightningInfused without witnessed supply!
                 earned["conditionEnemyShocked"] = True
             elif mech == "cold_infusion":
-                earned["conditionInfusionConsumedRecently"] = True
                 earned["conditionEnemyChilled"] = True
             elif mech == "fire_infusion":
-                earned["conditionInfusionConsumedRecently"] = True
-                earned["conditionEnemyIgnited"] = True
+                # Living Bomb deals 0 hit damage when planted and fire_infusion pickup is unverified; emit no free config flags.
+                pass
             elif mech == "chaos_dot":
                 include_full = True
                 role = "co_dps_payoff"

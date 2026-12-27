@@ -159,6 +159,13 @@ EARNED_CAPABILITY_CONFIG_VARS: frozenset[str] = frozenset({
     "buffQuicksandHourglass",
     "SecondsSinceInevitableCrit",
     "purpleFlameStacks",
+    "multiplierDarkWhisper",
+    "demonFormStacks",
+    "inDemonForm",
+    "conditionInfusionConsumedRecently",
+    "conditionHaveFireInfusion",
+    "conditionCollectedFireInfusionInPast8Sec",
+    "firestormFireInfused",
 })
 
 
@@ -1046,9 +1053,15 @@ def audit_site_exports(
         if mlow == "ancestral warrior totem" and "lingering illusion" in all_gems:
             violations["lingering_illusion_on_endurance_totem"].append(f"{bid}: Lingering Illusion on Endurance-only Ancestral Warrior Totem")
 
-        # 9. Wrong-ascendancy config flags
-        if cfg.get("Unbound") and asc != "Invoker":
-            violations["wrong_ascendancy_config"].append(f"{bid}: Unbound on {asc}")
+        # 9. Wrong-ascendancy & unverified config flags
+        if cfg.get("Unbound"):
+            if asc != "Invoker":
+                violations["wrong_ascendancy_config"].append(f"{bid}: Unbound on {asc}")
+            else:
+                from .official_credit import allowed as _unbound_allowed
+
+                if not _unbound_allowed("unbound_cross_ailments", "", actor="Unbound Avatar", source="audit"):
+                    violations["unverified_config_flag"].append(f"{bid}: Unbound on Invoker without verified Fury supply")
         if cfg.get("buffQuicksandHourglass") and asc != "Chronomancer":
             violations["wrong_ascendancy_config"].append(f"{bid}: QuicksandHourglass on {asc}")
         if cfg.get("multiplierTailwind") and asc != "Deadeye":

@@ -1061,3 +1061,128 @@ fn test_dps_more_shattering_palm_and_deal_no_damage_conditional_parts() {
     assert_eq!(out_nodmg.total_dps, 0.0);
     assert_eq!(out_nodmg.combined_dps, 0.0);
 }
+
+#[test]
+fn test_rain_max_hit_rate_clamp_and_unbound_all_damage_ignite() {
+    let mut names = make_names();
+    names.push("AllDamageContributesToElementalAilments".to_string());
+    names.push("CannotIgnite".to_string());
+
+    // 1. Rain of Arrows maxHitRatePerEnemy clamp (0.08 s -> 0.12 s -> 8.33/s max instead of 12.5/s)
+    let mut sk_rain = ActiveSkillConfig::default();
+    sk_rain.base_min[0] = 100.0;
+    sk_rain.base_max[0] = 100.0;
+    sk_rain.base_time = 1.0;
+    sk_rain.base_crit = 0.0;
+    sk_rain.hit_time_override = 0.08;
+    sk_rain.max_hit_rate_per_enemy = 0.12;
+    sk_rain.flags.attack = true;
+    sk_rain.flags.projectile = true;
+    sk_rain.flags.area = true;
+    sk_rain.flags.hit = true;
+    sk_rain.flags.cannot_be_evaded = true;
+    let mut env_rain = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk_rain,
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_rain = run_full_calc(&mut env_rain);
+    let eff_rate = out_rain.total_dps / out_rain.average_damage.max(1e-9);
+    assert!(
+        (eff_rate - 1.0 / 0.12).abs() < 1e-4,
+        "expected maxHitRatePerEnemy 1/0.12=8.333/s clamp, got {}",
+        eff_rate
+    );
+
+    // 2. Unbound cross-element Ignite: pure Cold spell cannot ignite normally, CAN ignite under AllDamageContributesToElementalAilments,
+    //    and STILL respects CannotIgnite (Elemental Focus).
+    let mut sk_cold = ActiveSkillConfig::default();
+    sk_cold.base_min[2] = 5000.0; // Cold
+    sk_cold.base_max[2] = 5000.0;
+    sk_cold.base_time = 1.0;
+    sk_cold.base_crit = 0.0;
+    sk_cold.flags.spell = true;
+    sk_cold.flags.hit = true;
+    let mut raw = RawEnvInputs::default();
+    raw.enemy_ailment_threshold = 1000.0;
+
+    let mut env_cold_base = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk_cold.clone(),
+        raw.clone(),
+        vec![],
+    );
+    let out_cold_base = run_full_calc(&mut env_cold_base);
+    assert_eq!(out_cold_base.ignite_dps, 0.0);
+
+    let mut env_cold_unbound = CalcEnv::new(
+        &names,
+        ModDB::from_mods(
+            names.len(),
+            vec![Mod::new(
+                sid(&names, "AllDamageContributesToElementalAilments"),
+                ModType::Flag,
+                1.0,
+                0,
+                0,
+                0,
+            )],
+            vec![],
+            vec![],
+            vec![],
+        ),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk_cold.clone(),
+        raw.clone(),
+        vec![],
+    );
+    let out_cold_unbound = run_full_calc(&mut env_cold_unbound);
+    assert!(
+        out_cold_unbound.ignite_dps > 500.0,
+        "expected cross-element Ignite DPS under AllDamageContributesToElementalAilments, got {}",
+        out_cold_unbound.ignite_dps
+    );
+
+    let mut env_cold_blocked = CalcEnv::new(
+        &names,
+        ModDB::from_mods(
+            names.len(),
+            vec![Mod::new(
+                sid(&names, "AllDamageContributesToElementalAilments"),
+                ModType::Flag,
+                1.0,
+                0,
+                0,
+                0,
+            )],
+            vec![],
+            vec![],
+            vec![],
+        ),
+        ModDB::from_mods(
+            names.len(),
+            vec![Mod::new(sid(&names, "CannotIgnite"), ModType::Flag, 1.0, 0, 0, 0)],
+            vec![],
+            vec![],
+            vec![],
+        ),
+        ModDB::default(),
+        EvalContext::default(),
+        sk_cold,
+        raw,
+        vec![],
+    );
+    let out_cold_blocked = run_full_calc(&mut env_cold_blocked);
+    assert_eq!(out_cold_blocked.ignite_dps, 0.0);
+}

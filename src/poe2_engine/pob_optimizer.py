@@ -2451,8 +2451,21 @@ def optimize_pob_xml(
             progress_cb(msg)
 
     _emit("Decoding & evaluating original PoB2 build...")
-    # Neutralize stale inputs and the implicit ten-stack default before scoring either side.
-    orig_xml = _upsert_xml_config_inputs(load_xml_or_code(source), {"purpleFlameStacks": 0})
+    # Neutralize stale inputs and implicit PoB2 defaults before scoring either side.
+    orig_xml = _upsert_xml_config_inputs(
+        load_xml_or_code(source),
+        {
+            "purpleFlameStacks": 0,
+            "multiplierDarkWhisper": 0,
+            "demonFormStacks": 0,
+            "inDemonForm": False,
+            "Unbound": False,
+            "conditionInfusionConsumedRecently": False,
+            "conditionHaveFireInfusion": False,
+            "conditionCollectedFireInfusionInPast8Sec": False,
+            "firestormFireInfused": False,
+        },
+    )
     auto_filled_notes: list[str] = []
 
     # poe.ninja exports set all 9 permanent endgame campaign quest flags (Spirit +100, Ele Res +10%,
@@ -4062,7 +4075,21 @@ def optimize_pob_xml(
                             if not ev_p0.ok:
                                 return None, None, False
                             from .combat_mechanics import restrict_unproven_config
-                            cfg_p = dict(_cand_cp.earned_config or {})
+                            # Never leak raw unverified elemental/infusion config flags from synergy pairs into XMLs!
+                            _RAW_ELE_OR_INF_SKIP = {
+                                "conditionEnemyIgnited",
+                                "conditionEnemyShocked",
+                                "conditionEnemyChilled",
+                                "conditionInfusionConsumedRecently",
+                                "conditionHaveFireInfusion",
+                                "conditionCollectedFireInfusionInPast8Sec",
+                                "firestormFireInfused",
+                                "arcLightningInfused",
+                            }
+                            cfg_p = {
+                                k: v for k, v in dict(_cand_cp.earned_config or {}).items()
+                                if k not in _RAW_ELE_OR_INF_SKIP
+                            }
                             cfg_p.update(_earned_cfg_delta(chosen_spirits, trial_p_utils, ev_p0.stats))
                             restrict_unproven_config(cfg_p, main_gem)
                             if cfg_p:

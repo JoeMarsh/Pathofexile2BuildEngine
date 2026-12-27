@@ -676,7 +676,8 @@ class PackClearOption:
         if (_rotation_optimizer.requires_wall_shatter(self.gem, self.geometry)
                 or _rotation_optimizer.requires_crystal_break(self.gem)):
             return self.mode == "combo" and self.shatter_group_index > 1
-        if _rotation_optimizer.is_pure_multi_ailment_consumer(self.gem, self.stats):
+        if (_rotation_optimizer.is_pure_multi_ailment_consumer(self.gem, self.stats)
+                or (self.gem is not None and self.gem.name == "Living Bomb")):
             return float(self.combo_rotation_mult or 0.0) > 0.0
         return True
 
@@ -2029,10 +2030,18 @@ def _skill_boss_uptime_factor(main_gem: GemInfo | None, stats: BuildStats, hits_
     return realized_cycle_dps_multiplier(main_gem, stats.speed, 0.0 if hits_only else lasting_share(stats))
 
 
-def _skill_pack_uptime_factor(gem: GemInfo | None, stats: BuildStats, *, hits_only: bool = False) -> float:
-    """The same against a pack. A Living Bomb there waits about 1.5 seconds for the hits that set it off."""
+def _skill_pack_uptime_factor(
+    gem: GemInfo | None,
+    stats: BuildStats,
+    *,
+    hits_only: bool = False,
+    has_hitting_partner: bool | None = None,
+) -> float:
+    """The same against a pack. A Living Bomb deals 0 damage on plant and requires a hitting partner to detonate."""
     share = _skill_boss_uptime_factor(gem, stats, hits_only=hits_only)
     if gem is not None and gem.name == "Living Bomb":
+        if has_hitting_partner is False:
+            return 0.0
         share /= 1.0 + 1.5 * max(0.25, stats.speed)
     return share * stats.pack_share
 
@@ -4398,7 +4407,7 @@ def run_deterministic_hc_stress_test(
     if not chaos_immune and stats.chaos_res < min_chaos_floor:
         failed.append(f"low_chaos_res_{stats.chaos_res:.0f}")
     es_cost_drain_ps = stats.effective_es_drain_per_sec(max(0.2, stats.speed))
-    if stats.life > 1.0 and stats.life_regen < -1.0:
+    if stats.life > 1.0 and (stats.life_regen < -1.0 or ("covenant of ghorr" in buffs_low and stats.life_regen < 0.05 * max_life)):
         failed.append("standing_life_degen")
     if stats.energy_shield > 10.0 and (stats.es_regen < -1.0 or ("covenant of k'tash" in buffs_low and stats.es_regen < 0.05 * max_es)):
         failed.append("standing_es_degen")
@@ -4680,11 +4689,20 @@ def _simulate_interleaved_waystone_route(
     )) * _rotation_optimizer.timed_release_factor(pack_gem, stats, "pack")
     if clear_gem is not None:
         pack_rot = 1.0
-    elif _rotation_optimizer.is_pure_multi_ailment_consumer(pack_gem, stats) and float(combo_rotation_mult or 0.0) <= 0.0:
+    elif (_rotation_optimizer.is_pure_multi_ailment_consumer(pack_gem, stats)
+          or (pack_gem is not None and pack_gem.name == "Living Bomb")) and float(combo_rotation_mult or 0.0) <= 0.0:
         pack_rot = 0.0
     else:
         pack_rot = max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
-    sk_up_pack = _skill_pack_uptime_factor(pack_gem, stats)
+    _lb_partner_ok: bool | None = None
+    if pack_gem is not None and pack_gem.name == "Living Bomb":
+        if clear_gem is not None:
+            _lb_partner_ok = False
+        elif group_witnesses is not None:
+            _lb_partner_ok = bool(_rotation_optimizer._manual_hits(group_witnesses))
+        else:
+            _lb_partner_ok = float(combo_rotation_mult or 0.0) > 0.0 and bool(stats.skill_flags.get("paid_contact_cycle"))
+    sk_up_pack = _skill_pack_uptime_factor(pack_gem, stats, has_hitting_partner=_lb_partner_ok)
     if pack_gem is not None and "payoff" in set(pack_gem.tags) and sk_up_pack == 0.72 and not getattr(stats, "projectiles_not_fired", False):
         sk_up_pack = 1.0
     meta_dps_pack = honest_meta_dps_multiplier(pack_gem, stats, for_pack=True)
@@ -5735,12 +5753,14 @@ def _prepare_clear_option(opt):
         target="pack",
         main_gem=gem,
     )) * _rotation_optimizer.timed_release_factor(gem, st, "pack")
-    if _rotation_optimizer.is_pure_multi_ailment_consumer(gem, st) and float(opt.combo_rotation_mult or 0.0) <= 0.0:
+    if (_rotation_optimizer.is_pure_multi_ailment_consumer(gem, st)
+            or (gem is not None and gem.name == "Living Bomb")) and float(opt.combo_rotation_mult or 0.0) <= 0.0:
         rot = 0.0
     else:
         rot = 1.0 if opt.mode in ("partner", "main") else max(0.45, min(1.0, float(opt.combo_rotation_mult or 1.0)))
-    sk_up = _skill_pack_uptime_factor(gem, st)
-    sk_up_hits = _skill_pack_uptime_factor(gem, st, hits_only=True)
+    _opt_lb_ok = (float(opt.combo_rotation_mult or 0.0) > 0.0) if (gem is not None and gem.name == "Living Bomb") else None
+    sk_up = _skill_pack_uptime_factor(gem, st, has_hitting_partner=_opt_lb_ok)
+    sk_up_hits = _skill_pack_uptime_factor(gem, st, hits_only=True, has_hitting_partner=_opt_lb_ok)
     if gem is not None and "payoff" in set(gem.tags) and sk_up == 0.72 and not getattr(st, "projectiles_not_fired", False):
         sk_up = 1.0
         sk_up_hits = 1.0
@@ -6359,11 +6379,18 @@ class _PreparedMapOption:
         )) * _rotation_optimizer.timed_release_factor(pack_gem, stats, "pack")
         if clear_gem is not None:
             pack_rot = 1.0
-        elif _rotation_optimizer.is_pure_multi_ailment_consumer(pack_gem, stats) and float(combo_rotation_mult or 0.0) <= 0.0:
+        elif (_rotation_optimizer.is_pure_multi_ailment_consumer(pack_gem, stats)
+              or (pack_gem is not None and pack_gem.name == "Living Bomb")) and float(combo_rotation_mult or 0.0) <= 0.0:
             pack_rot = 0.0
         else:
             pack_rot = max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
-        sk_up_pack = _skill_pack_uptime_factor(pack_gem, stats)
+        _lb_ok: bool | None = None
+        if pack_gem is not None and pack_gem.name == "Living Bomb":
+            _lb_ok = bool(
+                (chosen_pack is not None and chosen_pack.mode == "combo" and chosen_pack.shatter_group_index > 1)
+                or (clear_gem is None and float(combo_rotation_mult or 0.0) > 0.0 and bool(stats.skill_flags.get("paid_contact_cycle")))
+            )
+        sk_up_pack = _skill_pack_uptime_factor(pack_gem, stats, has_hitting_partner=_lb_ok)
         if pack_gem is not None and "payoff" in set(pack_gem.tags) and sk_up_pack == 0.72 and not getattr(stats, "projectiles_not_fired", False):
             sk_up_pack = 1.0
         base_eff_dps = max(1.0, stats.effective_dps * sg_pack * meta_dps_mult * sk_up_pack * pack_rot)

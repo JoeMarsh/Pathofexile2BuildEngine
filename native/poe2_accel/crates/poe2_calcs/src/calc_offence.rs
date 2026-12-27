@@ -1231,7 +1231,7 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
         }
         let eff_time = if speed > 0.0 { 1.0 / speed } else { 0.0 };
         if sk.hit_time_override > 0.0 {
-            hit_time = sk.hit_time_override;
+            hit_time = f64_max(sk.hit_time_override, sk.max_hit_rate_per_enemy);
             hit_speed = 1.0 / hit_time;
         } else if sk.hit_time_multiplier > 0.0 && eff_time > 0.0 {
             hit_time = eff_time * sk.hit_time_multiplier;
@@ -1500,8 +1500,11 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
     } else {
         0.0
     };
+    let all_ele_ailments = ex.all_dmg_contributes_to_ele_ailments != STAT_UNSET
+        && sv.flag(ex.all_dmg_contributes_to_ele_ailments);
+    let fire_cannot_ignite = ex.fire_cannot_ignite != STAT_UNSET && sv.flag(ex.fire_cannot_ignite);
     let cannot_ignite = (ex.cannot_ignite != STAT_UNSET && sv.flag(ex.cannot_ignite))
-        || (ex.fire_cannot_ignite != STAT_UNSET && sv.flag(ex.fire_cannot_ignite));
+        || (!all_ele_ailments && fire_cannot_ignite);
     let cannot_bleed = (ex.cannot_bleed != STAT_UNSET && sv.flag(ex.cannot_bleed))
         || (ex.phys_cannot_bleed != STAT_UNSET && sv.flag(ex.phys_cannot_bleed));
     let cannot_poison = (ex.cannot_poison != STAT_UNSET && sv.flag(ex.cannot_poison))
@@ -1708,12 +1711,32 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
         (chance_pct, duration, dps)
     };
 
-    // Default PoE2 scaling sources: Ignite <- Fire(3), Bleed <- Phys(0), Poison <- Phys(0)+Chaos(4)
+    // Default PoE2 scaling sources: Ignite <- Fire(3) (or all 5 types when AllDamageContributesToElementalAilments),
+    // Bleed <- Phys(0), Poison <- Phys(0)+Chaos(4)
     let (ig_ch, ig_dur, ig_dps) = if cannot_ignite || sk.flags.fake_hit {
         (0.0, IGNITE_DURATION_BASE, 0.0)
     } else {
         let fire_i = DamageType::Fire as usize;
-        let ig_spans = [hit_max[fire_i] - hit_min[fire_i]];
+        let (ig_min, ig_max, ig_spans_vec, ig_span_len) = if all_ele_ailments {
+            let mut smin = 0.0;
+            let mut smax = 0.0;
+            let mut sp = [0.0f64; 5];
+            let mut n = 0usize;
+            for d in 0..5 {
+                if d == fire_i && fire_cannot_ignite {
+                    continue;
+                }
+                smin += hit_min[d];
+                smax += hit_max[d];
+                sp[n] = hit_max[d] - hit_min[d];
+                n += 1;
+            }
+            (smin, smax, sp, n)
+        } else {
+            let mut sp = [0.0f64; 5];
+            sp[0] = hit_max[fire_i] - hit_min[fire_i];
+            (hit_min[fire_i], hit_max[fire_i], sp, 1)
+        };
         calc_ailment(
             ex.ignite_chance,
             ex.ignite_duration,
@@ -1721,9 +1744,9 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
             ex.ignite_slower,
             IGNITE_PERCENT_BASE,
             IGNITE_DURATION_BASE,
-            hit_min[fire_i],
-            hit_max[fire_i],
-            &ig_spans,
+            ig_min,
+            ig_max,
+            &ig_spans_vec[..ig_span_len],
             1.0,
             fire_i,
             false,

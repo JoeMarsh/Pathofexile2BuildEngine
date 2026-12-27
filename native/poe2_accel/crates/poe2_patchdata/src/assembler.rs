@@ -2160,6 +2160,7 @@ impl PatchData {
             hit_time_multiplier: stage_time_mult,
             min_channel_time: glvl.min_channel_time as f64,
             hit_time_override: glvl.hit_time_override as f64,
+            max_hit_rate_per_enemy: 0.0,
             time_override: 0.0,
             reload_time: if is_crossbow { weapon1.reload_time } else { 0.0 },
             shots_per_reload: if is_crossbow { 1.0 } else { 0.0 },

@@ -161,14 +161,31 @@ def living_bomb_cycle(stats, groups, one_button=False):
     """Hitting partner, seconds and hits until the seed explodes, or None if it never does.
 
     "Dealing enough damage to the enemy ... causes the seed to explode." Nothing shows that burning counts, so another
-    Hit has to fill it before the seed runs out.
+    Hit has to fill it before the seed runs out. Accounts for partner hit chance, single-cast Mana affordability,
+    and gates boss threshold detonation behind `living_bomb_fire_pickup`.
     """
     if one_button or stats.speed <= 0:
         return None
-    partner = max(_manual_hits(groups), key=lambda g: g.average_damage * g.speed, default=None)
-    if partner is None:
+    from .official_credit import allowed
+
+    if not allowed("living_bomb_fire_pickup", "boss_detonation", actor="Living Bomb", source="rotation_optimizer"):
         return None
-    hits = math.ceil(LIVING_BOMB_DAMAGE / partner.average_damage)
+    max_mana = float(getattr(stats, "mana", 0.0) or 0.0)
+    uses_mana = max_mana > 0.0 and not getattr(stats, "blood_magic", False) and not getattr(stats, "has_infernal_flame", False)
+    cands = []
+    for g in _manual_hits(groups):
+        if uses_mana and float(getattr(g, "mana_cost", 0.0) or 0.0) > max_mana:
+            continue
+        hc = float(getattr(g, "hit_chance", 0.0) or 0.0)
+        eff_hc = max(0.01, min(1.0, hc / 100.0)) if hc > 0.0 else 1.0
+        eff_avg = g.average_damage * eff_hc
+        if eff_avg <= 0.0:
+            continue
+        cands.append((g, eff_avg))
+    if not cands:
+        return None
+    partner, eff_avg = max(cands, key=lambda pair: pair[1] * pair[0].speed)
+    hits = math.ceil(LIVING_BOMB_DAMAGE / eff_avg)
     swap = 2 * WEAPON_OR_SKILL_SWAP_SECONDS if partner.weapon_set not in (0, 1) else 0.
     if hits / partner.speed + swap > LIVING_BOMB_SECONDS:
         return None
@@ -1243,10 +1260,17 @@ def _paid_boss_cycle(
     )
     util_overhead = min(0.28, raw_util_overhead)
     storm_keeps_falling = False
-    # Three Icestorms may fall at once. An arrow rain has no duration, its arrows fall one after the other.
-    storms = {"Firestorm": 1, "Icestorm": 3}.get(main_gem.name, 0)
+    # Three Icestorms may fall at once only when `rain_bolt_spread` is verified/allowed.
+    from .official_credit import allowed as _rain_allowed
+
+    rain_spread_ok = False
+    if main_gem.name in ("Firestorm", "Icestorm", "Rain of Arrows"):
+        rain_spread_ok = _rain_allowed(
+            "rain_bolt_spread", "storm_keeps_falling", actor=main_gem.name, source="rotation_optimizer",
+        )
+    storms = {"Firestorm": 1, "Icestorm": (3 if rain_spread_ok else 1)}.get(main_gem.name, 0)
     falls = stats.storm_seconds or (stats.skill_duration / storms if storms else 0.0)
-    if stats.speed > 0 and falls > 0:
+    if rain_spread_ok and stats.speed > 0 and falls > 0:
         # The storm keeps falling during the other casts, as long as they and the next storm fit into its duration.
         if raw_util_overhead + 1 / (stats.speed * falls) <= 1:
             util_overhead = 0.0
@@ -1407,8 +1431,10 @@ def _paid_boss_cycle(
                     p_dt = (1.0 / max(0.35, gw.speed, gw.action_rate)) + (CROSSBOW_AMMO_SWITCH_SECONDS * 2.0 if is_xbow_main else 0.0)
                     # Periodic 4.0s debuff/infusion/rod refresh overhead
                     interval = max(4.0, gw.cooldown)
-                    if storm_keeps_falling:
-                        p_dt = 0.0  # the storm falls on during the cast
+                    partner_frac = p_dt / (interval + p_dt)
+                    if storm_keeps_falling and stats.speed > 0 and falls > 0:
+                        if raw_util_overhead + partner_frac + 1.0 / (stats.speed * falls) <= 1.0:
+                            p_dt = 0.0  # the storm falls on during the cast AND fits within 100% action budget
                     partner_mult *= min(1.0, interval / (interval + p_dt))
                     # A wall pays its trigger below. Curses, Marks and Offerings are upkeep already.
                     if gw.mana_cost > 0 and not (gw.trigger_rate or shatter_pair or utility_upkeep([gw])):
@@ -1484,7 +1510,7 @@ def _paid_boss_cycle(
             and "infusion" in dlow_m
             and "consume" in dlow_m
             and "storm" not in main_tags
-            and "channelling" not in main_tags
+            and ("channelling" not in main_tags or main_gem.name.lower() == "incinerate")
         ):
             from poe2_engine.skill_profiles import get_skill_profile
 
@@ -1534,15 +1560,18 @@ def _paid_boss_cycle(
                         # No verified pickup sequence on legacy snapshots.
                         continue
                     if gwl in ("siphon elements", "orb of storms", "frost bomb", "snap"):
+                        is_fire_siphon = gwl == "siphon elements" and ("fire" in needed_elems or has_ee)
+                        rule_key = "siphon_fire_pickup" if is_fire_siphon else "infusion_remnant_supply_rates"
+                        part_key = "fire_pickup" if is_fire_siphon else "supply_rate"
                         if not _credit(
-                            "infusion_remnant_supply_rates", "supply_rate", actor=str(gw.gem_name),
+                            rule_key, part_key, actor=str(gw.gem_name),
                             action=main_gem.name, amount=1.0, unit="remnants_per_s", source="rotation_optimizer",
                         ):
                             # Until the rule is verified an enabled supplier supplies nothing: every cast is uninfused.
                             supply_denied = True
                             continue
                         if gwl == "siphon elements":
-                            # 1.0.1 Siphon Elements: 5% base proc on matching inflicted ailment (0 if Elemental Focus blocks ailments).
+                            # 1.0.1 Siphon Elements: read gem-witnessed proc chance (5% base + 2% at 20q = 7%; 0 if blocked).
                             ail_terms: list[float] = []
                             if ("cold" in needed_elems or has_ee) and can_freeze_inf:
                                 ail_terms.append(max(0.0, float(stats.freeze_chance or 0.0)) / 100.0)
@@ -1551,8 +1580,9 @@ def _paid_boss_cycle(
                             if ("lightning" in needed_elems or has_ee) and can_shock_inf:
                                 ail_terms.append(max(0.0, float(stats.shock_chance or 0.0)) / 100.0)
                             ail_p = min(1.0, sum(ail_terms))
+                            siphon_chance = (float(getattr(gw, "siphon_fire", 0.0) or 0.0) / 100.0) or 0.05
                             if ail_p > 0.0:
-                                inf_supply_per_s += min(0.15, ail_p * max(0.35, stats.speed) * 0.05)
+                                inf_supply_per_s += ail_p * max(0.35, stats.speed) * siphon_chance
                             else:
                                 supply_denied = True
                         elif not one_button:
@@ -1641,10 +1671,16 @@ def _paid_boss_cycle(
                     hit = 0.0
                 extra = fraction = 0.0
                 if partner.detonation_time > 0 and partner.detonation_limit >= 1:
-                    # The time between impacts determines available ground slots.
-                    period = math.ceil(partner.detonation_time * eta * (1 - util_overhead) / cycle - 1e-8)
-                    fraction = min(1.0, int(partner.detonation_limit) / max(1, period))
-                    extra = partner.detonation_damage
+                    from .official_credit import allowed as _own_second_allowed
+
+                    if _own_second_allowed(
+                        "own_second_part", "share_on_boss",
+                        actor=partner.gem_name, action=main_gem.name, source="rotation_optimizer",
+                    ):
+                        # The time between impacts determines available ground slots.
+                        period = math.ceil(partner.detonation_time * eta * (1 - util_overhead) / cycle - 1e-8)
+                        fraction = min(1.0, int(partner.detonation_limit) / max(1, period))
+                        extra = partner.detonation_damage
                 base = (wall_hit + hit + extra * fraction) / cycle
                 if base * eta > best_paid:
                     best_paid = base * eta

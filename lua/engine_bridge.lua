@@ -405,38 +405,84 @@ end
 -- every bolt hit. The largest ladder bosses have a radius of about half a metre. The numbers are the storms allowed.
 local RAINS = { FirestormPlayer = 1, IcestormPlayer = 3, RainOfArrowsPlayer = 1 }
 local RAIN_TARGET = 5
+local allowRainBoltSpread = false
+local allowCovenantBuff = false
+local COVENANT_BUFF_SKILLS = {
+	CovenantOfBeidatPlayer = true,
+	CovenantOfGhorrPlayer = true,
+	CovenantOfKtashPlayer = true,
+}
+local COVENANT_BUFF_NAMES = {
+	["Covenant of Beidat"] = true,
+	["Covenant of Ghorr"] = true,
+	["Covenant of K'Tash"] = true,
+}
+
+local function rainStormLimit(geId)
+	local base = RAINS[geId]
+	if not base then return nil end
+	if geId == "IcestormPlayer" and not allowRainBoltSpread then
+		return 1
+	end
+	return base
+end
 
 local function spreadRain(activeSkill)
 	local effect, skill = activeSkill.activeEffect, activeSkill.skillData
-	if not (effect and RAINS[effect.grantedEffect.id] and skill and skill.radius and skill.radiusSecondary) then
+	local geId = effect and effect.grantedEffect and effect.grantedEffect.id
+	local limit = geId and rainStormLimit(geId)
+	if not (effect and limit and skill and skill.radius) then
+		return
+	end
+	local r2 = skill.radiusSecondary
+	-- Icestorm statSet 2 ("Improved Bolt") omits radiusSecondary & hitTimeOverride; inherit statSet 1 so it cannot bypass bolt spread!
+	if geId == "IcestormPlayer" and (not r2 or not skill.hitTimeOverride) then
+		r2 = r2 or 26
+	end
+	if not r2 then
 		return
 	end
 	if not activeSkill.rainDelay then
-		activeSkill.rainDelay = skill.hitTimeOverride
+		local baseDelay = skill.hitTimeOverride
+		if geId == "IcestormPlayer" and (not baseDelay or baseDelay <= 0) then
+			baseDelay = 0.15
+		end
+		activeSkill.rainDelay = baseDelay
 		if not activeSkill.rainDelay then
 			return
 		end
-		if effect.grantedEffect.id == "RainOfArrowsPlayer" then
+		if geId == "RainOfArrowsPlayer" then
 			-- Quality: "Arrows fall 1% faster". The game's panel shows the shorter interval. Preview does not read the stat.
 			activeSkill.rainDelay = activeSkill.rainDelay / (1 + safeNum(effect.quality) / 100)
 		end
 	end
 	local scale = math.sqrt(math.max(0.01, calcLib.mod(activeSkill.skillModList, activeSkill.skillCfg, "AreaOfEffect")))
-	local impact = math.min(skill.radius, skill.radiusSecondary) * scale
-	local storm = math.max(skill.radius, skill.radiusSecondary) * scale
+	local rawImpact = math.min(skill.radius, r2)
+	local rawStorm = math.max(skill.radius, r2)
+	-- Fire-Infused Firestorm widens storm radius by +1.5 m (30 -> 45, 2.25x area); account for it when active.
+	if geId == "FirestormPlayer" then
+		local infused = (activeSkill.skillModList and activeSkill.skillModList:Flag(activeSkill.skillCfg, "Condition:FirestormFireInfused"))
+			or (activeSkill.actor and activeSkill.actor.modDB and activeSkill.actor.modDB:Flag(nil, "Condition:FirestormFireInfused"))
+		if infused and rawStorm < 45 then
+			rawStorm = rawStorm + 15
+		end
+	end
+	local impact = rawImpact * scale
+	local storm = rawStorm * scale
 	local delay = activeSkill.rainDelay / math.min(1, ((impact + RAIN_TARGET) / storm) ^ 2)
-	delay = math.max(delay / RAINS[effect.grantedEffect.id], math.min(activeSkill.rainDelay, skill.maxHitRatePerEnemy or 0))
+	delay = math.max(delay / limit, math.min(activeSkill.rainDelay, skill.maxHitRatePerEnemy or 0))
 	-- CalcOffence reads the base list last.
 	activeSkill.baseSkillModList:NewMod("SkillData", "LIST", { key = "hitTimeOverride", value = delay }, "Rain")
 end
 
 -- How long one use keeps falling, shared by the storms allowed at once. More uses than that add nothing.
 local function stormSeconds(activeSkill, out)
-	local limit = activeSkill and activeSkill.rainDelay and RAINS[activeSkill.activeEffect.grantedEffect.id]
+	local geId = activeSkill and activeSkill.activeEffect and activeSkill.activeEffect.grantedEffect and activeSkill.activeEffect.grantedEffect.id
+	local limit = activeSkill and activeSkill.rainDelay and geId and rainStormLimit(geId)
 	if not limit then
 		return 0
 	end
-	local arrows = activeSkill.activeEffect.grantedEffect.id == "RainOfArrowsPlayer"
+	local arrows = geId == "RainOfArrowsPlayer"
 	return (arrows and safeNum(out.ProjectileCount) * activeSkill.rainDelay or safeNum(out.Duration)) / limit
 end
 
@@ -838,6 +884,18 @@ function ENGINE_CONDITIONAL_TRIGGERED_PARTS(on)
 	return '{"ok":true}'
 end
 
+function ENGINE_RAIN_BOLT_SPREAD(on)
+	allowRainBoltSpread = (on == true or on == "true" or on == "1")
+	wipeGlobalCache()
+	return '{"ok":true}'
+end
+
+function ENGINE_COVENANT_BUFF(on)
+	allowCovenantBuff = (on == true or on == "true" or on == "1")
+	wipeGlobalCache()
+	return '{"ok":true}'
+end
+
 function ENGINE_SPECTRE_SPIRIT_DISCOUNT(on)
 	allowSpectreSpiritDiscount = (on == true or on == "true" or on == "1")
 	if data and data.spectres then
@@ -872,6 +930,10 @@ local function compoundIgnites()
 		local origGetSkillBuffs = calcs.getSkillBuffs
 		if origGetSkillBuffs then
 			function calcs.getSkillBuffs(env, activeSkill, skillModList)
+				local geId = activeSkill and activeSkill.activeEffect and activeSkill.activeEffect.grantedEffect and activeSkill.activeEffect.grantedEffect.id
+				if geId and COVENANT_BUFF_SKILLS[geId] and not allowCovenantBuff then
+					return { }
+				end
 				local types = activeSkill and activeSkill.skillTypes
 				local grp = activeSkill and activeSkill.socketGroup
 				if types and grp and env and env.weaponSet and grp["set" .. env.weaponSet] == false then
@@ -3389,6 +3451,10 @@ local UNEARNED_DEFAULTS = {
 	"multiplierDarkWhisper", "multiplierLeviathanScale", "multiplierSacrificialFlame",
 	"demonFormStacks", "multiplierSwarmsAdvance",
 }
+local UNVERIFIED_XML_FLAGS = {
+	"Unbound", "conditionInfusionConsumedRecently", "conditionHaveFireInfusion",
+	"conditionCollectedFireInfusionInPast8Sec", "firestormFireInfused",
+}
 local function dropUnearnedDefaults(explicitInput)
 	local set = build.configTab.configSets[build.configTab.activeConfigSetId]
 	for _, name in ipairs(UNEARNED_DEFAULTS) do set.placeholder[name] = 0 end
@@ -3397,6 +3463,18 @@ local function dropUnearnedDefaults(explicitInput)
 	if not (explicitInput and explicitInput["inDemonForm"] == true) then
 		set.input["inDemonForm"] = false
 		set.placeholder["inDemonForm"] = false
+	end
+	-- PoB2 defaults purpleFlameStacks=10 (free +70%-150% Extra Chaos on omitted XML inputs).
+	-- Clear it unless explicitly provided in spec.config / patch.config.
+	if not (explicitInput and explicitInput["purpleFlameStacks"] ~= nil) then
+		set.input["purpleFlameStacks"] = 0
+		set.placeholder["purpleFlameStacks"] = 0
+	end
+	-- External XML imports (explicitInput == nil) must not sneak unverified Unbound / Fire-Infusion flags past Official scoring.
+	if explicitInput == nil then
+		for _, flagName in ipairs(UNVERIFIED_XML_FLAGS) do
+			set.input[flagName] = false
+		end
 	end
 end
 
@@ -3838,6 +3916,8 @@ local function collectActiveBuffs(mainEnv, out, activeWs, allowDemonMagusSpells)
 							end
 							if isBlockedMagus and g ~= first and not isSupport then
 								-- Do not leak auto-enabled Demon Magus curses/buffs into activeBuffs while unverified.
+							elseif (not allowCovenantBuff) and gname and COVENANT_BUFF_NAMES[gname] then
+								-- Unverified Covenant GlobalEffect buffs are suppressed in Official mode.
 							elseif gname and not seenBuffs[gname] and (not payload or (next(payload) and
 								(g == first or payload[gname] or isSupport))) then
 								seenBuffs[gname] = true
@@ -5534,9 +5614,10 @@ local function collectGroupWitnesses(targetIndices)
 			-- Keep use speed, commitment and infusion supply independent. Never
 			-- infer a fire remnant from a shock or from an unlinked reservation.
 			local infusionElement, infusionBaseDps, infusionBaseIgnite, siphonFire, manaFuel, flammability
-			if gwSs and gwSs.stats and gwGe == ge and ge.statSets and #ge.statSets == 2 and ge.statSets[2].label == "Fire-Infused"
+			local FIRE_INFUSED_LABELS = { ["Fire-Infused"] = true, ["Ignited Ground"] = true, ["Firebolts"] = true }
+			if gwSs and gwSs.stats and gwGe == ge and ge.statSets and #ge.statSets >= 2
 				and isValueInArray(gwSs.stats, "active_skill_consumes_a_fire_infusion") then
-				infusionElement = gwSs.label == "Fire-Infused" and "fire" or "base"
+				infusionElement = (gwSsIdx > 1 and FIRE_INFUSED_LABELS[gwSs.label]) and "fire" or "base"
 			end
 			if ge and gwSs and (ge.id == "SiphonElementsPlayer" or ge.id == "IncineratePlayer") then
 				local env = build.calcsTab.mainEnv
@@ -5578,7 +5659,7 @@ local function collectGroupWitnesses(targetIndices)
 				end
 			end
 			if not alternateSet and infusionElement == "fire" and gIdx == savedMainGrp and gwGe == ge
-				and ge.statSets and #ge.statSets == 2 and gwSsIdx == 2 then
+				and ge.statSets and #ge.statSets >= 2 and gwSsIdx > 1 then
 				alternateSet = 1
 			end
 			-- Ice Nova and Spark take a Cold Infusion. Their infused part is only of interest next to a supplier.

@@ -319,7 +319,8 @@ def test_infusion_supply_rates_are_gated():
     gate = src.index('"infusion_remnant_supply_rates"')
     for deleted in ("inf_supply_per_s += 0.35", "inf_supply_per_s += 0.28", "inf_supply_per_s += 0.32"):
         assert deleted not in src, f"disproved fixed rate {deleted} must be deleted"
-    for rate in ("inf_supply_per_s += min(0.15", "inf_supply_per_s += 1.0 / oos_dur",
+    for rate in ("inf_supply_per_s += ail_p * max(0.35, stats.speed) * siphon_chance",
+                 "inf_supply_per_s += 1.0 / oos_dur",
                  "inf_supply_per_s += 1.0 / fb_cd", "inf_supply_per_s += 0.20"):
         assert src.index(rate) > gate, "every bounded rate sits behind the gate"
     assert "if fire_payoff or supply_denied or inf_supply_per_s > 0.0:" in src, \

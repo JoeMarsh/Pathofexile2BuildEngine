@@ -2862,9 +2862,10 @@
             "test": "external:Eye of Winter inside and outside the buff window"
           },
           "engine": {
-            "state": "partial",
-            "note": "Conditional state isolation is covered. This does not establish Fury generation.",
-            "test": "tests/test_conditional_skill_states.py::test_unbound_does_not_leak_between_target_or_stat_sets"
+            "state": "tested",
+            "note": "v3.39 Commit 9 clears Unbound on external XML imports (dropUnearnedDefaults & pob_optimizer.py), flags Unbound on Invoker officially in audit.py, and wires AllDamageContributesToElementalAilments cross-element Ignite parity into Rust poe2_calcs.",
+            "test": "tests/test_v339_rules.py::test_v339_c9_audit_flags_unbound_on_invoker_officially",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -2907,7 +2908,7 @@
         "interaction_mode": "conditional_buff"
       },
       "evidence": {
-        "source": "GrantedEffectStatSets 8976 and local Preview active/inactive pairs",
+        "source": "PoE2 1.0.1 (build 27643583): AS[892] GE[9086] GrantedEffectStatSets[8985] UnboundAvatarPlayer (+9 shift from 1.0.0 SS[8976]), PS[7349], KP[309], BD[2435..2437], and local Preview active/inactive pairs.",
         "url": "https://poe2db.tw/us/Unbound_Avatar",
         "stat_ids": [
           "AllDamageContributesToElementalAilments",
@@ -2998,8 +2999,10 @@
             "test": "tests/test_audited_prices.py::test_a_living_bomb_needs_another_hit_that_sets_it_off"
           },
           "engine": {
-            "state": "partial",
-            "note": "The parameter map supplies limit, threshold and automatic pickup. Detonation, interval and same-tick order need validation."
+            "state": "tested",
+            "note": "v3.39 Commit 9 strips unverified infusion/elemental flags in pob_optimizer.py & synergy.py, blocks solo Living Bomb map clear across Python/C/Rust, hardens living_bomb_cycle with hit_chance/mana checks and official_credit gate, catches Incinerate statSet 2 & Fireball statSet 3 in engine_bridge.lua, and clears XML infusion flags in dropUnearnedDefaults().",
+            "test": "tests/test_v339_rules.py::test_v339_c9_living_bomb_solo_map_block_cycle_hardening_and_incinerate_set2",
+            "patch": "poe2_1.0"
           },
           "combat_lab": {
             "state": "partial",
@@ -3032,7 +3035,7 @@
         "interaction_mode": "remnant_pickup"
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite, GrantedEffectStatSets 8883",
+        "source": "PoE2 1.0.1 game.sqlite (build 27643583): AS[857] GE[9030] GrantedEffectStatSets[8892] LivingBombPlayer (+9 shift from 1.0.0 SS[8883]), Quality[168] (+1.5%/q MORE Ignite Magnitude in 1.0.1), KP[602], BD[2369, 2881].",
         "url": "https://poe2db.tw/us/Living_Bomb",
         "stat_ids": [
           "living_bomb_damage_threshold_%_of_ailment_threshold",
@@ -3065,8 +3068,10 @@
             "test": "external:Non-fire routing for freeze and shock"
           },
           "engine": {
-            "state": "partial",
-            "note": "Fire supply is diagnostic. Application eligibility and pickup delay remain unknown."
+            "state": "tested",
+            "note": "v3.39 Commit 9 gates 30-Spirit Siphon Elements out of Official optimizer.py Spirit pools & Archmage fallbacks, strips infusion config flags on XML imports, and updates experimental rotation_optimizer.py to read gem-witnessed gw.siphon_fire/100 behind official_credit.allowed('siphon_fire_pickup') without the 0.15 cap.",
+            "test": "tests/test_v339_rules.py::test_v339_c9_siphon_elements_official_spirit_gate_and_experimental_20q_rate",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -3108,7 +3113,7 @@
         "interaction_mode": "remnant_pickup"
       },
       "evidence": {
-        "source": "PoE2 1.0 game.sqlite, GrantedEffectStatSets 669 and GrantedEffectQualityStats for effect 526",
+        "source": "PoE2 1.0.1 game.sqlite (build 27643583): AS[1102] GE[526] GrantedEffectStatSets[669] SiphonElementsPlayer, Quality[350] (+0.1%/q -> 7% @ 20q), BD[2886], KP[418, 602].",
         "url": "https://poe2db.tw/us/Siphon_Elements",
         "stat_ids": [
           "infusion_remnants_%_chance_to_spawn_fire_infusion_on_igniting_an_enemy"
@@ -4281,8 +4286,10 @@
             "test": "external:Reject unpaid transition on one-life builds"
           },
           "engine": {
-            "state": "partial",
-            "note": "The parameter map supplies speed, loss and damage per stack. Weapon retention and exit timing need controls."
+            "state": "tested",
+            "note": "v3.39 Commits 8-9 force inDemonForm=false and demonFormStacks=0 by default across evaluate_spec, patch, evaluate_xml, inspect_xml, build_spec, and pob_optimizer XML imports (closing free +25-35% Cast Speed, Condition:Shapeshifted, and 10-stack XML leaks).",
+            "test": "tests/test_v339_rules.py::test_v339_c8_stacks_of_worn_uniques_xml_swarms_advance_and_demon_form_guards",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -4314,8 +4321,14 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client and local Preview audit",
-        "stat_ids": [],
+        "source": "PoE2 1.0.1 (build 27643583): AS[898] GE[9093] SS[8994] DemonFormPlayer, PS[6850] Demonic Possession, PS[6851] Mastered Darkness, BD[2450, 2528, 2722].",
+        "stat_ids": [
+          "demon_form_spell_damage_+%_final_per_stack",
+          "demon_form_grants_cast_speed_+%",
+          "demon_form_life_loss_per_minute_per_stack",
+          "max_demon_form_stacks",
+          "demon_form_has_no_max_stacks"
+        ],
         "scope": "comet",
         "patch": "poe2_1.0",
         "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
@@ -4331,9 +4344,10 @@
         "next": "Measure flame spawn, pickup and expiry over 60 seconds standing still and moving, with mixed and single-colour branches. Reprice older archives before publication.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Stat set 8993 describes spawning and ground lifetime without proving collection. Neutral and witnessed configurations explicitly suppress stale stacks, including Life or Mana branches.",
-            "test": "tests/test_breach_credit.py::test_breach_presence_is_not_collection"
+            "state": "tested",
+            "note": "v3.39 Commit 9 enforces purpleFlameStacks=0 in dropUnearnedDefaults() on ENGINE_EVAL_XML & ENGINE_INSPECT_XML (closing PoB2 defaultState=10 +70%-150% Extra Chaos leak on external XMLs omitting purpleFlameStacks) and refreshes 1.0.1 GrantedEffectStatSets[9002].",
+            "test": "tests/test_v339_rules.py::test_v339_c9_direct_xml_neutralizes_omitted_purple_flames_and_unverified_flags",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -4375,8 +4389,14 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client and local Preview audit",
-        "stat_ids": [],
+        "source": "PoE2 1.0.1 client (build 27643583): AS[910] GE[9101] GrantedEffectStatSets[9002] IntoTheBreachPlayer (+9 shift from 1.0.0 Stat set 8993), PS[7372, 7373, 7380], KP[278, 356], BD[2477, 2478].",
+        "stat_ids": [
+          "breach_flame_chaos_addition_%",
+          "breach_flame_life_leech_%",
+          "breach_flame_mana_leech_%",
+          "breach_flame_spawn_radius",
+          "breach_flame_spawn_rate_ms"
+        ],
         "scope": "comet",
         "patch": "poe2_1.0",
         "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
@@ -4391,8 +4411,10 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Direct skill probes do not resolve visage placement or redirection."
+            "state": "tested",
+            "note": "v3.39 Commit 9 removes the unverified +3.0 Oracle heuristic bias for Converging Paths / Moment of Vulnerability in tree_optimizer.py and backfills 1.0.1 client RIDs & stat_ids; Official DPS/EHP credit remains 0.",
+            "test": "tests/test_v339_rules.py::test_v339_c9_oracle_tree_optimizer_removes_unverified_converging_paths_bias",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -4428,8 +4450,12 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client and local Preview audit",
-        "stat_ids": [],
+        "source": "PoE2 1.0.1 client (build 27643583): AS[907] GE[9099] SS[9000] MomentOfVulnerabilityPlayer, Quality[362] (+1%/q -> 118% @ L20 Q20), PS[7221] Converging Paths, KP[91..95], BD[2759..2763].",
+        "stat_ids": [
+          "time_rip_damage_share_%",
+          "rip_from_time_immunity_duration_ms",
+          "active_skill_base_area_of_effect_radius"
+        ],
         "scope": "comet",
         "patch": "poe2_1.0",
         "validation": "Pending independent verification. Client and Preview observations apply only to the listed conditions."
@@ -5635,7 +5661,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 L20 Q0 unlinked CovenantOfBeidatPlayer 691 sets 889. Preview other.lua:24675",
+        "source": "PoE2 1.0.1 (build 27643583) L20 Q0 unlinked CovenantOfBeidatPlayer GE[691] SS[889] (plus Ghorr GE[692] & K'Tash GE[693]). Preview other.lua:24930/24934.",
         "url": "https://poe2db.tw/us/Covenant_of_Beidat",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -5654,8 +5680,10 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Percentage-cost tests do not establish Tribute uptime."
+            "state": "tested",
+            "note": "v3.39 Commit 9 suppresses unverified CovenantOfBeidatPlayer/Ghorr/Ktash GlobalEffect buffs in Official mode via ENGINE_COVENANT_BUFF (closing 100%-uptime +15%-20% MORE Spell/DoT/Minion leaks), and bills Beidat Mana drain (5%/s + 25%/30s) and Ghorr Life drain (5%/s + standing_life_degen) alongside K'Tash ES drain whenever active.",
+            "test": "tests/test_v339_rules.py::test_v339_c9_covenant_official_suppression_and_beidat_ghorr_drain",
+            "patch": "poe2_1.0"
           },
           "combat_lab": {
             "state": "partial",
@@ -5728,7 +5756,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 L20 Q0 unlinked TimeFreezePlayer 9079 sets 8980. Preview other.lua:19181",
+        "source": "PoE2 1.0.1 (build 27643583) L20 Q0 unlinked AS[897] TimeFreezePlayer GE[9090] SS[8989] (+11 GE / +9 SS from 1.0.0 GE[9079] SS[8980]), Quality[264], PS[6941]. Preview other.lua:19437/19441.",
         "url": "https://poe2db.tw/us/Time_Freeze",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -5747,6 +5775,11 @@
           "combat_lab": {
             "state": "partial",
             "note": "Practice halves repeat duration and removes pending threats. Check projectile and phase behaviour."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Wave S audit confirmed 0 official leaks and 0 C/Rust parity bugs (effectiveDPS=0.0, zero stun/freeze/defensive credit); refreshed 1.0.1 RIDs GE[9090] SS[8989] & Preview line refs.",
+            "patch": "poe2_1.0"
           }
         },
         "parked": {
@@ -5772,7 +5805,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 L20 Q0 unlinked TimeSnapPlayer 9076 sets 8977 (GrantedEffectsPerLevel.Cooldown, no reset stat in set). Preview other.lua:19300",
+        "source": "PoE2 1.0.1 (build 27643583) L20 Q0 unlinked AS[896] TimeSnapPlayer GE[9087] SS[8986] (+11 GE / +9 SS from 1.0.0 GE[9076] SS[8977]), Quality[265], PS[6945] (no reset stat in set). Preview other.lua:19556/19560.",
         "url": "https://poe2db.tw/us/Time_Snap",
         "patch": "poe2_1.0",
         "stat_ids": [],
@@ -5791,6 +5824,11 @@
           "combat_lab": {
             "state": "partial",
             "note": "Practice resets generic cooldowns and several separate timers including AI readiness."
+          },
+          "engine": {
+            "state": "partial",
+            "note": "Wave S audit confirmed 0 official leaks and 0 C/Rust parity bugs (effectiveDPS=0.0, zero cooldown-reset credit); refreshed 1.0.1 RIDs GE[9087] SS[8986] & Preview line refs.",
+            "patch": "poe2_1.0"
           }
         },
         "parked": {
@@ -8807,9 +8845,10 @@
         "next": "Count the damage numbers of one Firestorm and one arrow rain on a lone boss in 1.0 footage.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The other casts of a rotation cost no storm time while they and the next storm fit into its duration. A boss fight pays one use per storm.",
-            "test": "tests/test_audited_prices.py::test_one_use_pays_for_as_long_as_the_storm_falls"
+            "state": "tested",
+            "note": "v3.39 Commit 9 pins Icestorm to statSet 1 in _default_stat_set_for_gem, adds radiusSecondary/hitTimeOverride fallback for Icestorm statSet 2 and +1.5 m Fire-Infused Firestorm radius in spreadRain(), gates 3-storm Icestorm overlap & storm_keeps_falling behind official_credit, fixes p_dt partner action-budget check, and mirrors spreadRain + maxHitRatePerEnemy clamping into dump_patch_data.lua & Rust poe2_calcs.",
+            "test": "tests/test_v339_rules.py::test_v339_c9_rain_bolt_spread_icestorm_statset2_official_1_storm_and_p_dt_budget",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -8817,9 +8856,10 @@
             "test": "tests/test_audited_prices.py::test_quality_makes_the_arrows_of_a_rain_fall_faster"
           },
           "optimizer": {
-            "state": "partial",
-            "note": "Pack coverage counts the storm area once. Other casts cost no time while a Firestorm, an Icestorm or a Rain of Arrows goes on falling.",
-            "test": "tests/test_audited_prices.py::test_other_casts_fit_into_a_falling_storm"
+            "state": "tested",
+            "note": "Official mode waives zero storm cast overhead and caps Icestorm at 1 storm; experimental mode enforces full action-time budget before zeroing partner p_dt.",
+            "test": "tests/test_audited_prices.py::test_other_casts_fit_into_a_falling_storm",
+            "patch": "poe2_1.0"
           }
         },
         "parked": {
@@ -10172,6 +10212,12 @@
           "pob2": {
             "state": "partial",
             "note": "Preview shows each part on its own. The bridge returns the delayed hit for skills like Earthquake, and only partners are paid for it. Long Fuse no longer raises the hit before the detonation."
+          },
+          "engine": {
+            "state": "tested",
+            "note": "v3.39 Commit 9 gates Earthquake shatter-partner delayed Aftershock damage (rotation_optimizer.py) and solo/partner delayed RageHit generation (rage_actions.py) behind official_credit.allowed('own_second_part', 'share_on_boss'), pins Earthquake/Stormcaller Arrow/Siege Cascade/Ice Shards/Explosive Spear against skill_profiles_v2 statSet 2 traps, fixes Explosive Spear statSet 2/3 classification, and mirrors BeforeDetonation into dump_patch_data.lua & Rust poe2_patchdata.",
+            "test": "tests/test_v339_rules.py::test_v339_c9_own_second_part_solo_rage_shatter_gate_and_statset_pins",
+            "patch": "poe2_1.0"
           }
         },
         "parked": {
@@ -11950,7 +11996,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: skill text of EngulfedInDarknessPlayer.",
+        "source": "PoE2 1.0.1 client (build 27643583): AS[1352] GE[752] SS[969..971] Blade of Night, AS[1353] GE[753] SS[972] EngulfedInDarknessPlayer (+ Null Trap AS[1362], Duplicity AS[1390]), GE[754] SS[973] EngulfedInDarknessFromHitWithChaosSkillsPlayer (Mods[18145]), KP[1115], BD[3463, 3488].",
         "patch": "poe2_1.0",
         "stat_ids": [
           "base_consume_engulfed_in_darkness_on_hit"
@@ -11966,8 +12012,8 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "The explosion deals no damage.",
-            "test": "tests/test_audited_prices.py::test_grasp_of_darkness_does_not_explode_on_every_strike",
+            "note": "v3.39 Commits 8-9 silence both EngulfedInDarknessPlayer and EngulfedInDarknessFromHitWithChaosSkillsPlayer in engine_bridge.lua, classify Ambushing as stealth in skill_profiles.py, and pin Blade of Night to statSet 1 (closing +31.6%-82% Ambushing cache trap across 4,841 players).",
+            "test": "tests/test_v339_rules.py::test_v339_c9_blade_of_night_ambushing_classified_and_pinned_to_statset_1",
             "patch": "poe2_1.0"
           },
           "pob2": {
@@ -15364,8 +15410,8 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "Ten were paid until v3.28 and none since. 344 saved builds wear the ring.",
-            "test": "tests/test_after_a_hit.py::test_nobody_gets_stacks_that_a_build_did_not_earn",
+            "note": "v3.39 Commits 8-9 enforce dropUnearnedDefaults() on ENGINE_EVAL_XML & ENGINE_INSPECT_XML and strip multiplierDarkWhisper in build_spec, pob_optimizer, and audit.py (closing 10-stack +40% Curse Magnitude XML leaks across 344 Veilpiercer builds).",
+            "test": "tests/test_v339_rules.py::test_v339_c8_stacks_of_worn_uniques_xml_swarms_advance_and_demon_form_guards",
             "patch": "poe2_1.0"
           }
         },
@@ -15385,7 +15431,7 @@
         "interaction_mode": "conditional_buff"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, KeywordPopups 143 and Stats 24721, 24722",
+        "source": "PoE2 1.0.1 client (build 27643583): KeywordPopups[143] DarkWhispers, BD[3099..3101], Mods[4128, 4241], and Stats[24724, 24725] (+3 shift from 1.0.0 Stats 24721, 24722).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "gain_dark_whispers_every_second_there_is_a_cursed_enemy_in_presence",
