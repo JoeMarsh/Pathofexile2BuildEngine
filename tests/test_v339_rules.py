@@ -24,6 +24,8 @@ Covers positive and negative controls for all 19 v3.39 fixes across Commit 1 (1-
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from contextlib import closing
 from dataclasses import replace
 
@@ -1258,3 +1260,470 @@ def test_armour_between_consumptions_blocks_leap_slam_armour_implosion_and_syner
     if cp_leap is not None and cp_leap.mechanic == "armour_break":
         assert not cp_leap.earned_config.get("conditionEnemyArmourBroken")
     assert sunder is not None
+
+
+# ---------------------------------------------------------------------------
+# 20. Sniper's Mark: hosted containers, Rage builds, Eternal Mark gate, conditionCastMarkRecently
+# ---------------------------------------------------------------------------
+
+
+def test_snipers_mark_hosted_rage_eternal_and_recent_cast_guards(gd, monkeypatch):
+    from poe2_engine import mark_search, pob_optimizer
+
+    arc = gd.find_gem("Arc")
+    # (a) suspend_mark_buffs suppresses Sniper's Mark inside Called Shots & Hand of Chayula and
+    #     restore_earned_mark_buffs NEVER restores Sniper's Mark unconditionally.
+    hosted_skills = [
+        {"gems": [{"name": "Ice Shot", "level": 20}]},
+        {"gems": [{"name": "Called Shots", "level": 20}, {"name": "Sniper's Mark", "level": 20, "enableGlobal1": True}]},
+        {"gems": [{"name": "Hand of Chayula", "level": 20}, {"name": "Sniper's Mark", "level": 20, "enableGlobal1": True}]},
+    ]
+    sup = verifier.suspend_mark_buffs(hosted_skills)
+    assert len(sup) == 2 and all(not g["enableGlobal1"] for g in sup)
+    ev_n = EvaluationResult(True, 90, "", "", "Ice Shot", 0, 0, _stats(), group_witnesses=[
+        GroupWitness(2, "", "Called Shots", is_meta=True, gems=["Called Shots", "Sniper's Mark"]),
+    ])
+    verifier.restore_earned_mark_buffs(sup, verifier.FreezeDutyCycle(), ev_n, False)
+    assert all(not g["enableGlobal1"] for g in sup)
+
+    # (b) mark_search.measure_socket_setup locates hosted Called Shots (Sniper's Mark) AND gates Eternal Mark 2x!
+    def _run_hosted_sniper(eternal_open: bool) -> float:
+        spec = dict(
+            skills=[
+                {"gems": [{"name": "Ice Shot", "level": 20}]},
+                {"gems": [{"name": "Called Shots", "level": 20}, {"name": "Sniper's Mark", "level": 20}, {"name": "Eternal Mark", "level": 1}]},
+            ],
+            config={"enemyIsBoss": "Pinnacle"},
+        )
+        def probe(skills, *, config, include_group_witness):
+            sm = skills[1]["gems"][1]
+            marked = sm.get("enableGlobal1", True)
+            return EvaluationResult(
+                True, 90, "", "", "Ice Shot", 0, 0,
+                _stats(speed=1.0, hit_chance=100.0, crit_chance=100.0, average_damage=100.0,
+                       effective_dps=200.0 if marked else 100.0, skill_flags={"attack": True}),
+                group_witnesses=[
+                    GroupWitness(1, "", "Ice Shot", speed=1.0, hit_chance=100.0, average_damage=100.0),
+                    GroupWitness(2, "", "Called Shots", is_meta=True, gems=["Called Shots", "Sniper's Mark", "Eternal Mark"]),
+                ],
+            )
+        real_allowed = official_credit.allowed
+        monkeypatch.setattr(
+            official_credit, "allowed",
+            lambda r, p="", *a, **k: (r == "snipers_mark_activation_reward" and p == "preserved_activation" and eternal_open) or real_allowed(r, p, *a, **k),
+        )
+        monkeypatch.setattr(
+            mark_search, "evaluate_paid_boss_cycle",
+            lambda gem, sups, st, *a, **k: rotation_optimizer.PaidBossRotationMetrics(realized_paid_dps=st.effective_dps),
+        )
+        res = mark_search.measure_socket_setup(
+            SimpleNamespace(evaluate_skills_fast=probe), gd, spec, gd.find_gem("Ice Shot"), [], False, "Ice Shot", mark_search.SNIPER,
+        )
+        monkeypatch.setattr(official_credit, "allowed", real_allowed)
+        assert res is not None
+        return res[1]
+
+    dps_off = _run_hosted_sniper(False)
+    dps_exp = _run_hosted_sniper(True)
+    # 1 of 6 hits marked officially (100 + 100/6 = 116.67) vs 2 of 6 hits when Eternal Mark allowed (133.33)!
+    assert dps_off == pytest.approx(100.0 + 100.0 / 6.0, rel=1e-2)
+    assert dps_exp == pytest.approx(100.0 + 200.0 / 6.0, rel=1e-2)
+    assert dps_exp > dps_off + 10.0
+
+    # (c) pob_optimizer._with_sniper_states MUST NOT skip Rage-priced or hosted Called Shots Sniper's Mark builds!
+    called = []
+    monkeypatch.setattr(pob_optimizer, "_ImportedLoadout", lambda w, gd_, g, x: SimpleNamespace(spec={"skills": []}))
+    monkeypatch.setattr(pob_optimizer, "measure_socket_setup", lambda *a, **k: (
+        called.append(True) or (EvaluationResult(True, 90, "", "", "Arc", 0, 0, _stats(effective_dps=200.0)), 116.67, None, None)
+    ))
+    ev_cs = EvaluationResult(
+        True, 90, "", "", "Arc", 0, 0, _stats(effective_dps=200.0),
+        group_witnesses=[GroupWitness(2, "", "Called Shots", is_meta=True, gems=["Called Shots", "Sniper's Mark"])],
+    )
+    _, _, w_dps, w_duty, w_rage = pob_optimizer._with_sniper_states(
+        SimpleNamespace(evaluate_xml=lambda *a: None), gd, arc, [], ("<xml/>", ev_cs, 200.0, 1.0, {"payment": "rage", "dps": 200.0}),
+    )
+    assert called and w_dps == pytest.approx(116.67, rel=1e-3) and w_rage["dps"] == pytest.approx(116.67, rel=1e-3)
+
+    # (d) conditionCastMarkRecently denied on Called Shots, Sniper's Mark (6s CD), and one_button; earned on manual Freezing Mark!
+    assert not verifier.has_manual_recent_mark([{"gems": [{"name": "Called Shots"}, {"name": "Sniper's Mark"}]}], game_data=gd)
+    assert not verifier.has_manual_recent_mark([{"gems": [{"name": "Sniper's Mark"}]}], game_data=gd)
+    assert not verifier.has_manual_recent_mark([{"gems": [{"name": "Freezing Mark"}]}], one_button=True, game_data=gd)
+    assert verifier.has_manual_recent_mark([{"gems": [{"name": "Freezing Mark"}]}], one_button=False, game_data=gd)
+
+
+# ---------------------------------------------------------------------------
+# 21. Clip Support firing share: cold start, ChanceToNotConsumeAmmo, >12 reloads, 4s window & parity
+# ---------------------------------------------------------------------------
+
+
+def test_clip_support_cold_start_no_consume_window_pruning_and_parity(gd, monkeypatch):
+    from poe2_engine import audit, sim_native
+
+    # (a) audit.py carries multiplierBoltsReloadedPer4Seconds (Rapid Clip), NOT dead Per6Seconds!
+    assert "multiplierBoltsReloadedPer4Seconds" in audit.EARNED_CAPABILITY_CONFIG_VARS
+    assert "multiplierBoltsReloadedPer6Seconds" not in audit.EARNED_CAPABILITY_CONFIG_VARS
+
+    # (b) Official _ClipClock starts cold (reloads == []), whereas opening_reload allowed seeds [(-1.0, size)].
+    st_rapid = _stats(
+        bolt_count=100.0, effective_bolt_count=200.0, chance_to_not_consume_ammo=50.0,
+        firing_rate=10.0, reload_time=1.0, effective_reload_time=1.0,
+        clip_bonus=0.80, clip_parts=[[4.0, 2.0]],
+    )
+    c_off = sim._ClipClock(st_rapid)
+    assert c_off.reloads == [] and not c_off.head_start
+    assert c_off.consume_factor == pytest.approx(0.5)
+    # Firing 1s drains only 5 ammo (50% not consumed), never inflating more / steady > 1.0!
+    c_off.advance(1.0, 1.0)
+    assert c_off.ammo == pytest.approx(95.0, abs=0.1)
+    c_exp = sim._ClipClock(st_rapid, head_start=True)
+    assert len(c_exp.reloads) == 1 and c_exp.reloads[0] == (-1.0, 100.0)
+
+    # (c) Fast 1-bolt crossbow (>12 reloads inside Fresh Clip's 8.0s window) does NOT truncate to 12!
+    st_fast = _stats(
+        bolt_count=1.0, firing_rate=10.0, reload_time=0.20, effective_reload_time=0.20,
+        clip_bonus=0.25, clip_parts=[[8.0, 1.0]],
+    )
+    c_fast = sim._ClipClock(st_fast)
+    for _ in range(32):  # 8.0s -> ~26 reloads
+        c_fast.advance(0.25, 1.0)
+    assert len(c_fast.reloads) > 12
+
+    # (d) _cold_clip respects Rapid Clip 4.0s expiry: gap >= 4.0s on 100-bolt Rapid Shot yields 0% bonus (returns full)!
+    assert sim._cold_clip(0.5, 4.5, 2.0, window=4.0, clip_cycle_s=10.0) == pytest.approx(1.5)
+    # With 8s Fresh Clip, gap = 4.5s still carries partial history (< 1.5s), and _cold_clip is continuous & monotonic across gap = window!
+    assert sim._cold_clip(0.5, 4.5, 2.0, window=8.0, clip_cycle_s=10.0) < 1.5
+    assert sim._cold_clip(2.0, 7.99, 1.5, window=8.0) <= sim._cold_clip(2.0, 8.01, 1.5, window=8.0) <= 5.0
+    assert sim._cold_clip(2.0, 3.0, 1.5, window=4.0, clip_cycle_s=5.0) > sim._cold_clip(2.0, 3.0, 1.5, window=8.0, clip_cycle_s=5.0)
+
+    # (e) Bit-exact Python vs C parity for _ClipClock (ChanceToNotConsumeAmmo + cold start) and map _cold_clip!
+    st_par = replace(
+        st_rapid,
+        effective_dps=320_000.0, total_dps=320_000.0, life=4_000.0, armour=10_000.0,
+        phys_max_hit=8_000.0, min_ele_max_hit=20_000.0, fire_max_hit=20_000.0,
+        cold_max_hit=20_000.0, lightning_max_hit=20_000.0, chaos_max_hit=8_000.0,
+    )
+    xbow_gem = gd.find_gem("Rapid Shot")
+    orig_avail = sim_native.is_available
+    monkeypatch.setattr(sim_native, "is_available", lambda: False)
+    py_boss = sim.simulate_boss_encounter(st_par, "map_boss_t15", runs=15, seed=901, main_gem=xbow_gem)
+    py_map = sim.simulate_map_run(st_par, main_gem=xbow_gem, profile="waystone_t15", runs=8, seed=902)
+    monkeypatch.setattr(sim_native, "is_available", orig_avail)
+    assert sim_native.is_available()
+    c_boss = sim.simulate_boss_encounter(st_par, "map_boss_t15", runs=15, seed=901, main_gem=xbow_gem)
+    c_map = sim.simulate_map_run(st_par, main_gem=xbow_gem, profile="waystone_t15", runs=8, seed=902)
+    assert py_boss == c_boss
+    assert py_map == c_map
+
+
+# ---------------------------------------------------------------------------
+# 22. Incinerate: cold opening fuel, spender affordability filter, unrelated upkeep, one_button guard
+# ---------------------------------------------------------------------------
+
+
+def test_incinerate_cold_opening_fuel_spender_filter_upkeep_and_one_button(gd):
+    incin = gd.find_gem("Incinerate")
+    main = GroupWitness(index=1, label="Main", gem_name="Incinerate", mana_fuel=2.0, ignite_duration=5.0, flammability=12.0)
+    too_costly = GroupWitness(index=2, label="Combo (Expensive)", gem_name="Comet", mana_cost=2000.0, speed=2.0)
+    affordable = GroupWitness(index=3, label="Combo (Spender)", gem_name="Flame Wall", mana_cost=300.0, speed=2.0)
+    curse = GroupWitness(index=4, label="Curse (Elemental Weakness)", gem_name="Elemental Weakness", is_curse=True, mana_cost=120.0, speed=1.4, duration=9.0)
+    st = _stats(mana=1000.0, mana_regen=120.0, ignite_dps=1_000_000.0, effective_dps=1_000_000.0, total_dot_dps=1_000_000.0, upkeep_mana=20.0)
+
+    # (a) Official BurnFight starts empty (0 free pre-fight fuel!), NOT full 5.0s tank!
+    burn = combat_mechanics.compounding_burn(st, [main, too_costly, affordable, curse], 60.0, 0.18)
+    assert burn is not None, "too_costly (2000 > 1000 mana) must NOT mask affordable 300-mana spender!"
+    assert burn.spender_index == 3 and burn.cost == 300.0
+    bf_off = burn.fight()
+    assert bf_off.fuel == 0.0 and not bf_off.channelling
+    assert burn.average(60.0) < burn.average(60.0, start_full=True)
+
+    # (b) Unrelated Curse overhead is NOT zeroed when a different skill refuels Incinerate!
+    paid = rotation_optimizer.evaluate_paid_boss_cycle(incin, [], st, [main, affordable, curse], game_data=gd, one_button=False)
+    assert paid.utility_overhead_frac >= 0.06
+
+    # (c) _with_burn enforces one_button=True guard (0.0 compounding share in 1-button mode)!
+    ev_inc = EvaluationResult(True, 90, "", "", "Incinerate", 0, 0, st, group_witnesses=[main, affordable])
+    _, share_1b = sim._with_burn(ev_inc, incin, 1.0, one_button=True)
+    _, share_2b = sim._with_burn(ev_inc, incin, 1.0, one_button=False)
+    assert share_1b == 0.0 and share_2b > 0.0
+
+
+# ---------------------------------------------------------------------------
+# 23. Trap limit: room < 0 caps primary throws proportionally
+# ---------------------------------------------------------------------------
+
+
+def test_trap_limit_caps_primary_throws_when_room_negative(gd, monkeypatch):
+    from poe2_engine import hazard_rotation
+
+    monkeypatch.setattr(official_credit, "allowed", lambda r, *a, **k: r == hazard_rotation.IN_TURN)
+    monkeypatch.setattr(official_credit, "cautious_rate", lambda r: 0.5 if r == hazard_rotation.IN_TURN else 1.0)
+    # trap_limit = 5, main batch = 4 at 2.0/s (8 traps/s > 5!) + partner -> total_lying > trap_limit (room < 0)!
+    main = GroupWitness(
+        1, "Main", "Freezing Trap", speed=2.0, action_rate=3.0, cooldown=0.5, stored_uses=3,
+        average_damage=1000.0, own_dps=2000.0, mana_cost=10.0, weapon_set=1, hit_chance=100.0,
+        trap_limit=5, trap_batch=4, included_in_full_dps=True,
+    )
+    fire = GroupWitness(
+        2, "", "Fire Trap", speed=0.5, action_rate=2.0, cooldown=2.0, stored_uses=2,
+        average_damage=2000.0, mana_cost=10.0, weapon_set=1, hit_chance=100.0, trap_batch=4,
+    )
+    ev = SimpleNamespace(
+        ok=True, active_weapon_set=1, group_witnesses=[main, fire],
+        stats=_stats(speed=2.0, effective_dps=2000.0, total_dps=2000.0, mana_cost=10.0, mana_unreserved=600.0, mana_regen=100.0, equipped_weapon1_type="Trap"),
+    )
+    st_capped, _, events = hazard_rotation.traps_in_turn(gd, main, ev, False)
+    # Primary hits MUST be scaled down by primary_kept = 5 / (1.0 * 8) = 0.625 (<= 5/8 of uncapped 1.0/s)!
+    assert events[0][1] <= 0.5 * 2.0 * (5.0 / 8.0) + 1e-6
+    assert st_capped.effective_dps < 0.5 * 2000.0
+
+
+# ---------------------------------------------------------------------------
+# 24. Wind Dancer: zero official Spirit waste + audit.py padding hygiene
+# ---------------------------------------------------------------------------
+
+
+def test_wind_dancer_zero_official_spirit_waste_and_audit_padding(gd):
+    from poe2_engine import audit, site_exporter
+
+    assert "windDancerStacks" not in audit.EARNED_CAPABILITY_CONFIG_VARS
+    ice_shot = gd.find_gem("Ice Shot")
+    assert optimizer._spirit_gem_zero_official_credit("Wind Dancer", ice_shot, experimental_search=False) is True
+    assert optimizer._spirit_gem_zero_official_credit("Wind Dancer", ice_shot, experimental_search=True) is False
+    chosen = optimizer._pick_spirit_gems(gd, ice_shot, max_spirit=60, defense_profile="life_evasion")
+    assert all(g.name != "Wind Dancer" for g in chosen)
+    # Leveling Spirit picker must also skip Wind Dancer officially!
+    lvl_pick = site_exporter._resolve_early_stage_spirit_fallback(gd, ice_shot, "Bow", 30, 30, "physical")
+    assert lvl_pick is None or lvl_pick.name != "Wind Dancer"
+
+
+# ---------------------------------------------------------------------------
+# 25. Manual Curse pack delivery: all 4 white-pack leaks closed
+# ---------------------------------------------------------------------------
+
+
+def test_manual_curse_pack_delivery_closes_all_four_white_pack_leaks(gd):
+    from poe2_engine import trainer
+
+    # (a) _hand_curse_on_packs returns 0.90 (NOT 1.0!) when curse_by_hand=True, and 0.82 when False!
+    assert sim._hand_curse_on_packs(_stats(curse_by_hand=True)) == 0.90
+    assert sim._hand_curse_on_packs(_stats(curse_by_hand=False)) == 0.82
+
+    # (b) Mixed Blasphemy (Enfeeble) + manual Despair STILL discounts manual Despair!
+    st_mixed = _stats(active_buffs=["Blasphemy", "Enfeeble", "Despair"], blasphemy_curses=["Enfeeble"], curse_by_hand=True)
+    assert sim._pack_curse_factor(st_mixed, {"blasphemy", "enfeeble", "despair"}) == 0.90
+    st_aura = _stats(active_buffs=["Blasphemy", "Despair"], blasphemy_curses=["Despair"])
+    assert sim._pack_curse_factor(st_aura, {"blasphemy", "despair"}) == 1.0
+
+    # (c) _manual_curse_pack_spec strips Despair, Vulnerability, 3+ link Ele Weakness, and dual curses!
+    def _grp(*names, **kw):
+        return {"gems": [{"name": n, "level": 20} for n in names], **kw}
+
+    for extra_groups in (
+        [_grp("Despair", "Prolonged Duration II", label="Curse (Despair)")],
+        [_grp("Vulnerability", "Magnified Area II", label="Curse (Vulnerability)")],
+        [_grp("Elemental Weakness", "Heightened Curse", "Prolonged Duration II", "Inspiration", label="Curse (Elemental Weakness)")],
+        [_grp("Elemental Weakness", label="Curse (Elemental Weakness)"), _grp("Enfeeble", label="Curse (Enfeeble)")],
+    ):
+        sp = {"mainSocketGroup": 1, "skills": [_grp("Comet"), *extra_groups], "config": {"enemyIsBoss": "Pinnacle", "conditionEnemyCursed": True}}
+        trial = trainer._manual_curse_pack_spec(sp)
+        assert trial is not None
+        assert all(not g["enabled"] for g in trial["skills"][1:])
+        assert "conditionEnemyCursed" not in trial["config"]
+
+    # (d) _solo_pack_config strips conditionEnemyCursed / Recently unless has_blasphemy=True!
+    solo_no = rotation_optimizer._solo_pack_config({"conditionEnemyCursed": True, "conditionCursedEnemyRecently": True}, 82, "Arc")
+    assert "conditionEnemyCursed" not in solo_no and "conditionCursedEnemyRecently" not in solo_no
+    solo_bl = rotation_optimizer._solo_pack_config({"conditionEnemyCursed": True}, 82, "Arc", has_blasphemy=True)
+    assert solo_bl.get("conditionEnemyCursed") is True
+
+    # (e) Live PoBWorker: _army_against_packs strips standalone manual Despair on white packs!
+    sniper_gem = gd.find_gem("Skeletal Sniper")
+    base_spec = dict(
+        classId=1, ascendancyId=0, level=90, nodes=[], items=[], mainSocketGroup=1,
+        config={"enemyIsBoss": "Pinnacle", "enemyLevel": 82, "conditionEnemyCursed": True},
+        skills=[
+            {"gems": [{"name": "Skeletal Sniper", "level": 20, "count": 4}], "includeInFullDPS": True},
+            {"label": "Curse (Despair)", "gems": [{"name": "Despair", "level": 20}]},
+        ],
+    )
+    plain_spec = {**base_spec, "skills": [base_spec["skills"][0]], "config": {"enemyIsBoss": "None", "enemyLevel": 82}}
+    with closing(PoBWorker()) as w:
+        boss_ev = w.evaluate_spec(base_spec)
+        plain_pack = w.evaluate_spec(plain_spec)
+        army_pack = trainer._army_against_packs(w, sniper_gem, base_spec, boss_ev, boss_ev)
+        assert army_pack is not None
+        assert army_pack.stats.effective_dps == pytest.approx(plain_pack.stats.effective_dps, rel=0.02)
+
+
+# ---------------------------------------------------------------------------
+# 26. Pain Offering: cast-time overhead, 1-button exclusion, pool check, Unwilling Offering
+# ---------------------------------------------------------------------------
+
+
+def test_pain_offering_bills_cast_time_enforces_one_button_pool_and_unwilling_offering(gd):
+    from poe2_engine import offering
+
+    sniper = gd.find_gem("Skeletal Sniper")
+    army = GroupWitness(1, "Main", "Skeletal Sniper", is_minion=True, skeletons=6, revival_time=6.0, speed=1.5)
+    po_gw = GroupWitness(2, "Pain Offering", "Pain Offering", is_minion=True, skewered=1, duration=6.0, speed=1.0 / 0.6, mana_cost=110.0)
+    st = _stats(effective_dps=100_000.0, total_dps=100_000.0, speed=1.5, mana=300.0, mana_unreserved=300.0, mana_regen=50.0)
+
+    paid = rotation_optimizer.evaluate_paid_boss_cycle(sniper, [], st, [army, po_gw], game_data=gd, one_button=False)
+    assert paid.utility_overhead_frac == pytest.approx(0.10, abs=0.01)
+
+    # 1-button mode MUST exclude Pain Offering even though is_minion=True, while keeping passive Skeletons!
+    w_1b = verifier.boss_witnesses([army, po_gw], one_button=True)
+    assert [w.gem_name for w in w_1b] == ["Skeletal Sniper"]
+
+    # Lich Unwilling Offering (node 36863) bypasses Skeleton requirement; without it, 0 Skeletons fails!
+    skills = [{"gems": [{"name": "Arc"}]}, {"gems": [{"name": "Pain Offering"}]}]
+    assert offering.missing_offering_targets(gd, skills) == {1: (0, 2)}
+    assert offering.missing_offering_targets(gd, skills, nodes={offering.UNWILLING_OFFERING_NODE}) == {}
+
+
+# ---------------------------------------------------------------------------
+# 27. Trap weapon eligibility: Null Trap + Dagger FullDPS blocked & all 11 Trap skills guarded
+# ---------------------------------------------------------------------------
+
+
+def test_trap_weapon_eligibility_blocks_null_trap_dagger_fulldps_and_all_11_skills(gd, monkeypatch):
+    from poe2_engine import hazard_rotation
+
+    # (a) All 11 WeaponRequirements=61 skills require a Trap weapon; granted/triggered trap skills do NOT.
+    for nm in ("Weaver's Trap", "Contingency Plan", "Detonate", "Null Trap", "Freezing Trap"):
+        g = gd.find_gem(nm)
+        if g is not None:
+            assert verifier.skill_requires_trap_weapon(g) is True, nm
+    for nm in ("Dart Traps", "Izaro's Prototype"):
+        g = gd.find_gem(nm)
+        if g is not None:
+            assert verifier.skill_requires_trap_weapon(g) is False, nm
+
+    # (b) hazard_rotation.traps_in_turn rejects Weaver's Trap on Dagger builds!
+    monkeypatch.setattr(official_credit, "allowed", lambda r, *a, **k: r == hazard_rotation.IN_TURN)
+    weaver_w = GroupWitness(1, "Main", "Weaver's Trap", speed=1.0, action_rate=1.0, cooldown=2.0, average_damage=500.0, weapon_set=1)
+    fire_w = GroupWitness(2, "", "Fire Trap", speed=0.5, action_rate=1.0, cooldown=2.0, average_damage=500.0, weapon_set=1)
+    ev_dag = SimpleNamespace(ok=True, active_weapon_set=1, group_witnesses=[weaver_w, fire_w], stats=_stats(equipped_weapon1_type="Dagger"))
+    assert hazard_rotation.traps_in_turn(gd, weaver_w, ev_dag, False) is None
+
+    # (c) Live PoBWorker: Null Trap + Dagger + secondary FullDPS Arc MUST yield effective_dps == 0 (no FullDPS leak!),
+    #     and verify_build_spec rejects unarmed / Dagger trap builds including secondary Contingency Plan!
+    dagger = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Dagger\nGlass Shank\nAdds 20 to 40 Physical Damage\n"}
+    with closing(PoBWorker()) as w:
+        ev_nt = w.evaluate_spec(dict(
+            classId=4, ascendancyId=0, level=90, nodes=[], items=[dagger],
+            skills=[
+                {"gems": [{"name": "Null Trap", "level": 20}], "includeInFullDPS": True},
+                {"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True},
+            ],
+            config={"customMods": "+200 to Intelligence\n+200 to Dexterity"}, mainSocketGroup=1, activeWeaponSet=1,
+        ))
+        assert ev_nt.ok and ev_nt.stats.effective_dps == 0.0
+
+        # Secondary Contingency Plan on an unarmed build MUST trigger incompatible_trap_weapon!
+        rep = verifier.verify_build_spec(
+            w, gd,
+            dict(
+                classId=4, ascendancyId=0, level=90, nodes=[], items=[],
+                skills=[
+                    {"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True},
+                    {"gems": [{"name": "Contingency Plan", "level": 20}]},
+                ],
+                config={"customMods": "+200 to Intelligence\n+200 to Dexterity"}, mainSocketGroup=1, activeWeaponSet=1,
+            ),
+            gd.find_gem("Arc"), run_partner_ablation=False, inspect_roundtrip_xml=False,
+        )
+        assert any("incompatible_trap_weapon:Contingency Plan" in v for v in rep.hard_violations)
+
+
+# ---------------------------------------------------------------------------
+# 28. Map monster contact: waystone_t1 4.3s & Irradiated Lv80 +2.96% damage + accuracy parity
+# ---------------------------------------------------------------------------
+
+
+def test_map_monster_contact_t1_boss_interval_and_irradiated_lv80_scaling(gd, monkeypatch):
+    from poe2_engine import map_device, sim_native
+
+    assert sim.MAP_PROFILES["waystone_t1"].boss_profile.hit_interval == pytest.approx(4.3)
+    base_plan = map_device.generate_map(preset="juiced", seed=1)
+    plan_irr = {**base_plan, "irradiated": True}
+    plan_std = {**base_plan, "irradiated": False}
+    sc = sim.T15_MAP_SCENARIOS[0]
+    mp_irr, _ = sim._device_profile(plan_irr, sc)
+    mp_std, _ = sim._device_profile(plan_std, sc)
+
+    assert mp_irr.pack_hit == pytest.approx(mp_std.pack_hit * sim.IRRADIATED_DAMAGE, rel=1e-6)
+    assert mp_irr.rare_burst_hit == pytest.approx(mp_std.rare_burst_hit * sim.IRRADIATED_DAMAGE, rel=1e-6)
+    assert mp_irr.boss_profile.base_phys_hit == pytest.approx(mp_std.boss_profile.base_phys_hit * sim.IRRADIATED_DAMAGE, rel=1e-6)
+    assert mp_irr.boss_profile.enemy_level == mp_std.boss_profile.enemy_level + 1 == 80
+    assert mp_irr.boss_profile.enemy_accuracy > mp_std.boss_profile.enemy_accuracy
+
+    # Bit-exact Python vs C parity on T15 Waystone suite (which mixes Irradiated & Non-Irradiated maps)!
+    st = _stats(
+        effective_dps=420_000.0, total_dps=420_000.0, life=4_000.0, evasion=12_000.0, armour=8_000.0,
+        phys_max_hit=8_000.0, min_ele_max_hit=22_000.0, fire_max_hit=22_000.0, cold_max_hit=22_000.0,
+        lightning_max_hit=22_000.0, chaos_max_hit=8_000.0,
+    )
+    arc = gd.find_gem("Arc")
+    orig_avail = sim_native.is_available
+    monkeypatch.setattr(sim_native, "is_available", lambda: False)
+    py_s = sim.simulate_map_suite(st, main_gem=arc, profile="waystone_t15_juiced", runs=14, seed=4242)
+    monkeypatch.setattr(sim_native, "is_available", orig_avail)
+    c_s = sim.simulate_map_suite(st, main_gem=arc, profile="waystone_t15_juiced", runs=14, seed=4242)
+    assert py_s == c_s
+
+
+# ---------------------------------------------------------------------------
+# 29. Elemental Conflux 0-Spirit Weapon-Set-2 swap leak closed & Bind Spectre Spirit gate
+# ---------------------------------------------------------------------------
+
+
+def test_elemental_conflux_zero_spirit_swap_blocked_and_spectre_spirit_gated(gd, monkeypatch):
+    # (a) optimizer drops zero-EV Prolonged Duration II on Elemental Conflux!
+    assert optimizer.SPIRIT_SUPPORT_MAP["elemental conflux"] == []
+
+    # (b) Live PoBWorker: Elemental Conflux on set1=False, set2=True MUST give 0 Spirit reserved AND 0% MORE damage on Set 1!
+    with closing(PoBWorker()) as w:
+        base_kw = dict(
+            classId=1, ascendancyId=0, level=90, nodes=[], items=[],
+            config={"customMods": "+200 to Intelligence\n+100 to Spirit"}, mainSocketGroup=1, activeWeaponSet=1,
+        )
+        ev_none = w.evaluate_spec({**base_kw, "skills": [
+            {"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True},
+        ]})
+        ev_off_set = w.evaluate_spec({**base_kw, "skills": [
+            {"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True},
+            {"gems": [{"name": "Elemental Conflux", "level": 20}], "set1": False, "set2": True},
+        ]})
+        ev_active = w.evaluate_spec({**base_kw, "skills": [
+            {"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True},
+            {"gems": [{"name": "Elemental Conflux", "level": 20}], "set1": True, "set2": True},
+        ]})
+        assert ev_none.ok and ev_off_set.ok and ev_active.ok
+        assert ev_off_set.stats.spirit_unreserved == pytest.approx(ev_none.stats.spirit_unreserved)
+        assert ev_off_set.stats.effective_dps == pytest.approx(ev_none.stats.effective_dps, rel=1e-4)
+        assert ev_active.stats.spirit_unreserved == pytest.approx(ev_none.stats.spirit_unreserved - 60.0)
+        assert ev_active.stats.effective_dps > ev_none.stats.effective_dps * 1.15
+
+        # (c) Bind Spectre Spirit discount is gated behind captured_monster_values/spirit!
+        drone = next(s.id for s in gd.spectres if s.id.endswith("/BloodDrone"))
+        def _drone_cost():
+            res = [w.evaluate_spec(dict(
+                classId=1, ascendancyId=0, level=90, nodes=[], items=[], config={}, mainSocketGroup=1,
+                skills=[{"enabled": True, "includeInFullDPS": True, "gems": [
+                    {"name": "Summon Spectre", "level": 20, "quality": 0, "count": n, "skillMinion": drone},
+                ]}],
+            )) for n in (1, 2)]
+            assert all(r.ok for r in res)
+            return res[0].stats.spirit_unreserved - res[1].stats.spirit_unreserved
+
+        assert _drone_cost() == pytest.approx(29.0, abs=0.5)
+        real_allowed = official_credit.allowed
+        monkeypatch.setattr(
+            official_credit, "allowed",
+            lambda r, p="", *a, **k: (r == "captured_monster_values" and p == "spirit") or real_allowed(r, p, *a, **k),
+        )
+        assert _drone_cost() == pytest.approx(19.0, abs=0.5)
+        monkeypatch.setattr(official_credit, "allowed", real_allowed)
+        assert _drone_cost() == pytest.approx(29.0, abs=0.5)

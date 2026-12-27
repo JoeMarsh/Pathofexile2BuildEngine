@@ -1543,6 +1543,7 @@ def _resolve_early_stage_spirit_fallback(
         else:
             cand_names = ["Mana Remnants", "Arctic Armour", "Convalescence"]
 
+    from poe2_engine.official_credit import allowed as _credit_allowed
     for nm in cand_names:
         g = gd.gems_by_name.get(nm)
         if g is None or g.is_support or g.spirit_cost <= 0 or g.spirit_cost > avail_spirit:
@@ -1550,6 +1551,10 @@ def _resolve_early_stage_spirit_fallback(
         if g.unlock_level > max_level:
             continue
         if not _weapon_matches_gem(wt, g.weapon_types):
+            continue
+        if nm.lower() == "wind dancer" and not _credit_allowed(
+            "wind_dancer_stage_loss", "average_stages", actor="Wind Dancer", source="site_exporter"
+        ):
             continue
         if nm.lower() == "mana remnants" and (off == "chaos_dot" or not bool(set(tags) & {"fire", "cold", "lightning"})):
             continue

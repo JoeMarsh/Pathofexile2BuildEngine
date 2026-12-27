@@ -268,12 +268,15 @@ class CompoundingBurn:
     swap: float = 0.0
     channel: float = BURN_TANK
     mean: float = 0.0
+    spender_index: int = 0
+    spender_is_util: bool = False
+    spender_upkeep_mana: float = 0.0
 
-    def fight(self):
-        return BurnFight(self)
+    def fight(self, *, start_full: bool | None = None):
+        return BurnFight(self, start_full=start_full)
 
-    def average(self, horizon):
-        fight, ticks = self.fight(), round(horizon / BURN_TICK)
+    def average(self, horizon, *, start_full: bool | None = None):
+        fight, ticks = self.fight(start_full=start_full), round(horizon / BURN_TICK)
         return sum(fight.tick() for _ in range(ticks)) / ticks
 
     def fresh_target(self, seconds):
@@ -288,20 +291,29 @@ class CompoundingBurn:
             return max(seconds, ignites * BURN_TICK)
         return max(seconds, self.channel + (work - full * (full + 1) / 2) * BURN_TICK / self.mean)
 
-    def planned(self, horizon):
+    def planned(self, horizon, *, start_full: bool | None = None):
         """The same burn with the channel length that burns best."""
         plans = [replace(self, channel=seconds) for seconds in (1.0, 2.1, 3.0, 4.0, 5.0)]
-        return max((replace(plan, mean=plan.average(horizon)) for plan in plans), key=lambda plan: plan.mean)
+        return max((replace(plan, mean=plan.average(horizon, start_full=start_full)) for plan in plans),
+                   key=lambda plan: plan.mean)
+
+
+def _burn_opening_full() -> bool:
+    from .official_credit import allowed
+    return bool(allowed("incinerate_ground_and_compounding", "opening_fuel",
+                        actor="Incinerate", action="boss_start", source="combat_mechanics"))
 
 
 class BurnFight:
     """One fight of a CompoundingBurn, tick by tick."""
 
-    def __init__(self, burn):
-        self.burn, self.now, self.mana, self.fuel = burn, 0.0, burn.mana, BURN_TANK
+    def __init__(self, burn, *, start_full: bool | None = None):
+        prefueled = _burn_opening_full() if start_full is None else bool(start_full)
+        self.burn, self.now, self.mana = burn, 0.0, burn.mana
+        self.fuel = BURN_TANK if prefueled else 0.0
         self.regen = burn.regen  # zero where a simulator keeps the mana pool itself
         self.flames = deque()  # when each stack of Flammability ends
-        self.count, self.used, self.channelling, self.busy = 0, 0.0, True, 0.0
+        self.count, self.used, self.channelling, self.busy = 0, 0.0, prefueled, 0.0
         self.enough = burn.channel  # fuel for the next use
         self.new = self.old = (0, -1.0)  # Ignites compounded, when it ends
         self.left = 0.0
@@ -357,25 +369,48 @@ class BurnFight:
 
 
 @lru_cache(maxsize=4096)
-def _planned_burn(horizon, *values):
-    return CompoundingBurn(*values).planned(horizon)
+def _planned_burn(horizon, start_full, *values):
+    return CompoundingBurn(*values).planned(horizon, start_full=start_full)
 
 
 def compounding_burn(stats, groups, horizon, swap):
     """The best burn a build can pay for, or None when nothing refuels it."""
+    from .rotation_optimizer import utility_upkeep
+
     main = next((g for g in groups if g.index == 1), None)
     if not main or min(main.mana_fuel, main.ignite_duration, main.flammability) <= 0:
         return None
-    spender = max((g for g in groups if g.index != 1 and min(g.mana_cost, g.speed) > 0 and not (
-        g.is_reservation or g.is_herald or g.is_minion or g.trigger_rate
-        or str(g.label or "").strip().lower().startswith(("clear", "set-2 clear")))),
-        key=lambda g: g.mana_cost * min(3.0, g.speed), default=None)
-    if spender is None or spender.mana_cost > stats.mana:
+    # Filter affordable spenders BEFORE taking max() so an uncastable skill never hides a castable one.
+    spender = max(
+        (
+            g for g in groups
+            if g.index != 1
+            and min(g.mana_cost, g.speed) > 0
+            and g.mana_cost <= stats.mana
+            and not (
+                g.is_reservation or g.is_herald or g.is_minion or g.trigger_rate
+                or str(g.label or "").strip().lower().startswith(("clear", "set-2 clear"))
+            )
+        ),
+        key=lambda g: g.mana_cost * min(3.0, g.speed),
+        default=None,
+    )
+    if spender is None:
         return None
     swap = swap if {spender.weapon_set, main.weapon_set} == {1, 2} else 0.0
-    burn = _planned_burn(horizon, main.flammability, main.ignite_duration, stats.mana, max(0.0, stats.mana_regen),
-                         main.mana_fuel / 1000, spender.mana_cost, 1 / min(3.0, spender.speed), swap)
-    return burn if burn.mean > 0 else None
+    prefueled = _burn_opening_full()
+    burn = _planned_burn(horizon, prefueled, main.flammability, main.ignite_duration, stats.mana,
+                         max(0.0, stats.mana_regen), main.mana_fuel / 1000, spender.mana_cost,
+                         1 / min(3.0, spender.speed), swap)
+    if burn.mean <= 0:
+        return None
+    sp_upkeep = float(utility_upkeep([spender]))
+    return replace(
+        burn,
+        spender_index=int(spender.index or 0),
+        spender_is_util=bool(spender.is_curse or spender.is_mark or spender.skewered > 0 or sp_upkeep > 0.0),
+        spender_upkeep_mana=sp_upkeep,
+    )
 
 
 def restrict_unproven_config(cfg, gem):
@@ -385,7 +420,9 @@ def restrict_unproven_config(cfg, gem):
     cfg.pop("Unbound", None)
     if requires_fire_infusion(gem) or not training_verified("infusion_remnant_supply_rates"):
         cfg.pop("conditionInfusionConsumedRecently", None)
-    if not (training_verified("incendiary_shot_heat_supply") or allowed("incendiary_shot_heat_supply", "supply")):
+    if "incendiaryShotConsumedHeat" in cfg and not (
+        training_verified("incendiary_shot_heat_supply") or allowed("incendiary_shot_heat_supply", "supply")
+    ):
         cfg.pop("incendiaryShotConsumedHeat", None)
 
 

@@ -40,7 +40,8 @@ def test_a_curse_cast_by_hand_counts_for_its_share(monkeypatch):
 
 def test_packs_lose_the_curse_once():
     stats = BuildStats.from_dict({"curseByHand": True})
-    assert (sim._hand_curse_on_packs(stats), sim._hand_curse_on_packs(BuildStats.from_dict({}))) == (1.0, 0.82)
+    # Rules v3.39: boss-discounted manual curses still keep 49% shred, so unstripped packs take 0.90 (not 1.0).
+    assert (sim._hand_curse_on_packs(stats), sim._hand_curse_on_packs(BuildStats.from_dict({}))) == (0.90, 0.82)
 
 
 def test_open_rules_pay_nothing():

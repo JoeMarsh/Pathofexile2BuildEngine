@@ -316,7 +316,7 @@ SPIRIT_SUPPORT_MAP: dict[str, list[tuple[str, int]]] = {
     "savage fury": [("Prolonged Duration II", 0)],
     "raging spirits": [("Feeding Frenzy II", 0), ("Elemental Army", 0)],
     "lingering illusion": [("Prolonged Duration II", 0)],
-    "elemental conflux": [("Prolonged Duration II", 0)],
+    "elemental conflux": [],
     "siphon elements": [("Clarity II", 20)],
     "shard scavenger": [("Prolonged Duration II", 0)],
     "overwhelming presence": [],
@@ -2150,6 +2150,13 @@ def _spirit_gem_zero_official_credit(
             actor="Overwhelming Presence",
             source="optimizer",
         )
+    if b == "wind dancer":
+        return not allowed(
+            "wind_dancer_stage_loss",
+            "average_stages",
+            actor="Wind Dancer",
+            source="optimizer",
+        )
     if b == "blink":
         return not allowed(
             "blink_roll_availability",
@@ -3478,7 +3485,8 @@ def infer_earned_config(
     ):
         cfg["conditionEnemyCursed"] = True
         cfg["conditionCursedEnemyRecently"] = True
-    if any(n.endswith(" mark") for n in equipped_names):
+    from .verifier import has_manual_recent_mark
+    if has_manual_recent_mark(utility_groups, group_witnesses, one_button=one_button):
         cfg["conditionCastMarkRecently"] = True
     if bool(skill_flags.get("warcry")) or "warcry" in tags or any(n.endswith(" cry") for n in equipped_names):
         cfg["conditionUsedWarcryRecently"] = True

@@ -860,13 +860,30 @@ static inline double flask_fraction(double instant, double duration, double seco
     return instant + (1.0 - instant) * ratio;
 }
 
-static inline double cold_clip(double seconds, double gap, double bonus) {
+static inline double cold_clip(double seconds, double gap, double bonus, double window, double clip_cycle_s) {
     if (bonus <= 0.0 || seconds <= 0.0 || gap <= 0.0) {
         return seconds;
     }
     double full = seconds * (1.0 + bonus);
     double b = gap - full;
-    return (sqrt(b * b + 4.0 * (1.0 + bonus) * full * gap) - b) / (2.0 * (1.0 + bonus));
+    double t_share = (sqrt(b * b + 4.0 * (1.0 + bonus) * full * gap) - b) / (2.0 * (1.0 + bonus));
+    if (window <= 0.0) {
+        return t_share;
+    }
+    double t_cold;
+    if (clip_cycle_s > 0.0) {
+        t_cold = (full <= clip_cycle_s) ? full : (clip_cycle_s + (full - clip_cycle_s) / (1.0 + bonus));
+    } else {
+        t_cold = full;
+    }
+    if (t_cold <= t_share) {
+        return t_share;
+    }
+    double carry = 1.0 - gap / window;
+    if (carry <= 0.0) {
+        return t_cold;
+    }
+    return carry * t_share + (1.0 - carry) * t_cold;
 }
 
 static inline double burn_fresh_target(double seconds, double burn_mean, double burn_channel) {
@@ -893,7 +910,7 @@ static inline double burn_fresh_target(double seconds, double burn_mean, double 
 #define MAX_LANDING        64
 #define MAX_PHASE_BREAKS   16
 #define MAX_CLIP_PARTS     16
-#define MAX_CLIP_RELOADS   16
+#define MAX_CLIP_RELOADS   64
 #define MAX_STAGGER_ITEMS  256
 
 typedef struct {
@@ -1136,6 +1153,11 @@ typedef struct {
     int32_t ghost_timer_runs_at_cap;
     int32_t reset_ghost_shrouds;
     int32_t _pad_gd;
+
+    /* Clip clock parity extensions (ABI v4) */
+    double clip_consume_factor;
+    int32_t clip_head_start;
+    int32_t _pad_clip;
 } BossTrialParams;
 
 typedef struct {
@@ -1175,6 +1197,8 @@ typedef struct {
     double reload_t;
     double steady;
     double firing_share;
+    double consume_factor;
+    double max_window;
     int n_parts;
     const double *part_window;
     const double *part_percent;
@@ -1184,6 +1208,16 @@ typedef struct {
     ClipReloadItem reloads[MAX_CLIP_RELOADS];
 } ClipClockState;
 
+static inline void clip_clock_prune(ClipClockState *c) {
+    int w = 0;
+    for (int i = 0; i < c->n_reloads; i++) {
+        if (c->time - c->reloads[i].at < c->max_window) {
+            c->reloads[w++] = c->reloads[i];
+        }
+    }
+    c->n_reloads = w;
+}
+
 static inline void clip_clock_reset(ClipClockState *c, const BossTrialParams *p) {
     c->size = p->clip_size;
     c->ammo = p->clip_size;
@@ -1191,27 +1225,41 @@ static inline void clip_clock_reset(ClipClockState *c, const BossTrialParams *p)
     c->reload_t = p->clip_reload;
     c->steady = p->clip_steady;
     c->firing_share = p->clip_firing_share;
+    c->consume_factor = (p->clip_consume_factor > 0.0) ? p->clip_consume_factor : 1.0;
     c->n_parts = p->clip_n_parts;
     c->part_window = p->clip_part_window;
     c->part_percent = p->clip_part_percent;
+    double mw = 0.0;
+    for (int i = 0; i < c->n_parts; i++) {
+        if (c->part_window[i] > mw) mw = c->part_window[i];
+    }
+    c->max_window = (mw > 0.0) ? mw : 8.0;
     c->time = 0.0;
     c->reloading = 0.0;
-    c->n_reloads = 1;
-    c->reloads[0].at = -1.0;
-    c->reloads[0].n = c->size;
+    if (p->clip_head_start != 0) {
+        c->n_reloads = 1;
+        c->reloads[0].at = -1.0;
+        c->reloads[0].n = c->size;
+    } else {
+        c->n_reloads = 0;
+    }
 }
 
 static double clip_clock_advance(ClipClockState *c, double dt, double firing) {
     double total = 0.0;
-    const int steps = 4;
-    for (int s = 0; s < steps; s++) {
-        c->time += dt / (double)steps;
+    const double step_dt = dt / 4.0;
+    const double ammo_drain = (firing > 0.0) ? (c->rate * step_dt * firing * c->consume_factor) : 0.0;
+    for (int s = 0; s < 4; s++) {
+        c->time += step_dt;
         if (c->reloading > 0.0) {
-            c->reloading -= dt / (double)steps;
+            c->reloading -= step_dt;
             if (c->reloading <= 0.0) {
                 if (c->n_reloads >= MAX_CLIP_RELOADS) {
-                    memmove(&c->reloads[0], &c->reloads[c->n_reloads - 12], 12 * sizeof(ClipReloadItem));
-                    c->n_reloads = 12;
+                    clip_clock_prune(c);
+                    if (c->n_reloads >= MAX_CLIP_RELOADS) {
+                        memmove(&c->reloads[0], &c->reloads[1], (MAX_CLIP_RELOADS - 1) * sizeof(ClipReloadItem));
+                        c->n_reloads = MAX_CLIP_RELOADS - 1;
+                    }
                 }
                 c->reloads[c->n_reloads].at = c->time;
                 c->reloads[c->n_reloads].n = c->size - c->ammo;
@@ -1239,17 +1287,15 @@ static double clip_clock_advance(ClipClockState *c, double dt, double firing) {
             }
             more *= 1.0 + pct / 100.0 * py_fsum_result(&sum_n);
         }
-        total += more / c->steady / c->firing_share / (double)steps;
-        c->ammo -= c->rate * dt / (double)steps * firing;
+        total += more / c->steady / c->firing_share / 4.0;
+        c->ammo -= ammo_drain;
         if (c->ammo <= 0.0) {
             c->ammo = 0.0;
             c->reloading = c->reload_t;
         }
     }
-    if (c->n_reloads > 12) {
-        int drop = c->n_reloads - 12;
-        memmove(&c->reloads[0], &c->reloads[drop], 12 * sizeof(ClipReloadItem));
-        c->n_reloads = 12;
+    if (c->n_reloads > 0) {
+        clip_clock_prune(c);
     }
     return total;
 }
@@ -2616,6 +2662,12 @@ typedef struct {
     double ghost_shroud_interval;
     int32_t ghost_timer_runs_at_cap;
     int32_t _pad_gd;
+
+    /* Clip window / cycle parity (ABI v4) */
+    double stats_clip_window;
+    double stats_clip_cycle_s;
+    double rare_clip_window;
+    double rare_clip_cycle_s;
 } MapRunParams;
 
 typedef struct {
@@ -3087,7 +3139,8 @@ static int32_t map_run_packs_and_rares_impl(
         if (pack_hp < 0.0) pack_hp = 0.0;
         carry = 0.0;
 
-        double clear_s = cold_clip(pack_hp / effective_pack_dps, step_travel, p->stats_clip_bonus);
+        double clear_s = cold_clip(pack_hp / effective_pack_dps, step_travel, p->stats_clip_bonus,
+                                   p->stats_clip_window, p->stats_clip_cycle_s);
         if (p->has_pack_burn) {
             clear_s = burn_fresh_target(clear_s, p->pack_burn_mean, p->pack_burn_channel);
         }
@@ -3410,7 +3463,8 @@ static int32_t map_run_packs_and_rares_impl(
         int denom_packs = (p->eff_num_packs > 1) ? p->eff_num_packs : 1;
         for (int r_idx = 0; r_idx < p->num_rares; r_idx++) {
             double r_hp = p->rare_hp * p->sc_rare_hp * mt_uniform_impl(rng, 0.85, 1.25);
-            double est_rare = cold_clip(r_hp / p->rare_dps, travel_t / (double)denom_packs, p->rare_clip_bonus);
+            double est_rare = cold_clip(r_hp / p->rare_dps, travel_t / (double)denom_packs, p->rare_clip_bonus,
+                                        p->rare_clip_window, p->rare_clip_cycle_s);
             if (p->has_rare_burn) {
                 est_rare = burn_fresh_target(est_rare, p->rare_burn_mean, p->rare_burn_channel);
             }
@@ -3717,6 +3771,8 @@ typedef struct {
     double dev_max_loss;
     double dev_add_ele;
     double dev_add_chaos;
+    int32_t is_irradiated;
+    int32_t _pad_irr;
 } StaticMapJobC;
 
 typedef struct {
@@ -3755,6 +3811,8 @@ typedef struct {
     double rare_life_drain;
     double rare_es_drain;
     double rare_clip_bonus;
+    double rare_clip_window;
+    double rare_clip_cycle_s;
     double rare_use_s;
     double rare_ailment_seconds;
     double rare_crit_chance;
@@ -3786,6 +3844,7 @@ typedef struct {
     double engage_dist_mult;
     double base_move_mps;
     double base_evade_p;
+    double irr_base_evade_p;
     double deflect_p;
     double evade_cap;
     double evasion_after_share;
@@ -3846,6 +3905,8 @@ typedef struct {
     double phase_fracs[MAX_PHASE_BREAKS];
     int32_t phases;
     int32_t has_phase_thresholds;
+    double irr_calm_evade;
+    double irr_hit_evade;
 } BossSuiteTemplateC;
 
 typedef struct {
@@ -3910,6 +3971,8 @@ static inline void apply_rare_bundle_c(
     p->rare_pays_es = rb->rare_pays_es;
     p->rare_crit_rolls = rb->rare_crit_rolls;
     p->rare_clip_bonus = rb->rare_clip_bonus;
+    p->rare_clip_window = rb->rare_clip_window;
+    p->rare_clip_cycle_s = rb->rare_clip_cycle_s;
     p->rare_use_s = rb->rare_use_s;
     p->rare_ailment_seconds = rb->rare_ailment_seconds;
     p->rare_crit_chance = rb->rare_crit_chance;
@@ -4017,8 +4080,11 @@ SIM_EXPORT int32_t run_map_suite_c(
 
         double move_mps = opt->base_move_mps;
         if (has_device) {
-            if (dev->dev_accuracy != 0.0) {
-                double evade_p = opt->base_evade_p / (1.0 + dev->dev_accuracy * (1.0 - opt->base_evade_p));
+            if (dev->is_irradiated || dev->dev_accuracy != 0.0) {
+                double base_ev = dev->is_irradiated ? opt->irr_base_evade_p : opt->base_evade_p;
+                double evade_p = (dev->dev_accuracy != 0.0)
+                    ? (base_ev / (1.0 + dev->dev_accuracy * (1.0 - base_ev)))
+                    : base_ev;
                 p.calm_evade = evade_p;
                 p.calm_deflect = opt->deflect_p;
                 p.calm_taken = 1.0;
@@ -4224,10 +4290,16 @@ SIM_EXPORT int32_t run_map_suite_c(
                     bp_p.eff_boss_hit_interval = btpl->bp_hit_interval * boss_interval_mult;
                     bp_p.eff_boss_slam_interval = btpl->bp_slam_interval * boss_interval_mult;
                     bp_p.enfeeble_boss_dmg_mult = btpl->base_enfeeble_dmg_mult * dmg_m;
+                    bp_p.base_phys_hit = dev->bp_base_phys_hit;
                     bp_p.base_ele_hit = b_ele;
                     bp_p.base_chaos_hit = b_chaos;
+                    bp_p.slam_phys = dev->bp_slam_phys;
                     bp_p.slam_ele = s_ele;
                     bp_p.slam_chaos = s_chaos;
+                    if (dev->is_irradiated) {
+                        bp_p.calm_evade = btpl->irr_calm_evade;
+                        bp_p.hit_evade = btpl->irr_hit_evade;
+                    }
                     bp_p.arena_dot_eff_ps = (btpl->bp_arena_dot_dps * dmg_m) * btpl->arena_dot_res_mult;
                     bp_p.arena_tick = bp_p.arena_dot_eff_ps * bp_p.dt;
 
@@ -4348,7 +4420,7 @@ SIM_EXPORT int32_t run_map_suite_c(
 }
 
 SIM_EXPORT int32_t sim_kernel_abi_version(void) {
-    return 3;
+    return 4;
 }
 
 SIM_EXPORT void sim_kernel_struct_sizes(int32_t out[7]) {

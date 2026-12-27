@@ -182,12 +182,14 @@ def traps_in_turn(gd, main, ev, one_button):
     """
     from .official_credit import allowed, cautious_rate
     from .rotation_optimizer import SUSTAINED_BOSS_HORIZON_SECONDS, mana_income
-    from .verifier import _normalize_weapon_classes
+    from .verifier import _normalize_weapon_classes, skill_requires_trap_weapon
 
     def trap(w):
         skill = gd.gems_by_name.get(w.gem_name)
-        return skill and {"trap", "hazard"} <= set(skill.tags) and (
-            not skill.weapon_types or held.intersection(skill.weapon_types))
+        if not skill or not ({"trap", "hazard"} <= set(skill.tags)):
+            return False
+        req = {"Trap", "TrapTool"} if skill_requires_trap_weapon(skill) else set(skill.weapon_types)
+        return not req or bool(held.intersection(req))
 
     st, held = ev.stats, _normalize_weapon_classes(ev.stats.equipped_weapon1_type)
     if one_button or not trap(main):
@@ -211,17 +213,24 @@ def traps_in_turn(gd, main, ev, one_button):
             plan.append((w, n))
             mana -= n * w.mana_cost
     # Above the limit the oldest trap goes, no matter which skill threw it, and it still waits to rearm. Every trap of
-    # a throw takes a place, whether it can hit the boss or not.
+    # a throw takes a place, whether it can hit the boss or not. When total_lying exceeds trap_limit (room < 0),
+    # rapid throws evict armed traps before detonation, capping primary throws as well as zeroing rearms!
     lying = [(w, n * max(1, w.trap_batch)) for w, n in ((main, _rate(main)), *plan)]
     waiting = sum((_events(w, n, False) - n) * _rearm_time(w) for w, n in lying)
-    room = main.trap_limit - WAIT * sum(n for _, n in lying)
-    kept = min(1.0, max(0.0, room / waiting)) if main.trap_limit and waiting > 0 else 1.0
+    total_lying = WAIT * sum(n for _, n in lying)
+    room = main.trap_limit - total_lying
+    if main.trap_limit and total_lying > main.trap_limit:
+        primary_kept = main.trap_limit / total_lying
+        kept = 0.0
+    else:
+        primary_kept = 1.0
+        kept = min(1.0, max(0.0, room / waiting)) if main.trap_limit and waiting > 0 else 1.0
     repeats = _events(main, _rate(main), False) - _rate(main)
     rearm_decay = _rearm_boss_decay(_rearm_time(main))
     share = cautious_rate(IN_TURN)
-    hits = share * traps_on_boss(main) * (_rate(main) + repeats * kept * rearm_decay)
+    hits = share * traps_on_boss(main) * (_rate(main) * primary_kept + repeats * kept * rearm_decay)
     return (_without(st, main, _events(main, _listed(main), False) - hits), plan,
-            [(main, hits), *((w, n * share * traps_on_boss(w)) for w, n in plan)])
+            [(main, hits), *((w, n * primary_kept * share * traps_on_boss(w)) for w, n in plan)])
 
 
 def paid_in_turn(gd, main, ev, one_button):

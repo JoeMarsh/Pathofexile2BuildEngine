@@ -39,7 +39,7 @@ except Exception:  # pragma: no cover - Pyodide / restricted runtimes
     ctypes = None  # type: ignore[assignment]
     _HAS_CTYPES = False
 
-EXPECTED_ABI_VERSION = 3
+EXPECTED_ABI_VERSION = 4
 MT_N = 624
 MAX_SCRIPT_ACTIONS = 16
 MAX_ACTION_HITS = 10
@@ -335,6 +335,10 @@ if _HAS_CTYPES:
             ("ghost_timer_runs_at_cap", c_int32),
             ("reset_ghost_shrouds", c_int32),
             ("_pad_gd", c_int32),
+
+            ("clip_consume_factor", c_double),
+            ("clip_head_start", c_int32),
+            ("_pad_clip", c_int32),
         ]
 
     class BossTrialResult(Structure):
@@ -597,6 +601,11 @@ if _HAS_CTYPES:
             ("ghost_shroud_interval", c_double),
             ("ghost_timer_runs_at_cap", c_int32),
             ("_pad_gd", c_int32),
+
+            ("stats_clip_window", c_double),
+            ("stats_clip_cycle_s", c_double),
+            ("rare_clip_window", c_double),
+            ("rare_clip_cycle_s", c_double),
         ]
 
     class MapRunResult(Structure):
@@ -700,6 +709,8 @@ if _HAS_CTYPES:
             ("dev_max_loss", c_double),
             ("dev_add_ele", c_double),
             ("dev_add_chaos", c_double),
+            ("is_irradiated", c_int32),
+            ("_pad_irr", c_int32),
         ]
 
     class ResInputsC(Structure):
@@ -740,6 +751,8 @@ if _HAS_CTYPES:
             ("rare_life_drain", c_double),
             ("rare_es_drain", c_double),
             ("rare_clip_bonus", c_double),
+            ("rare_clip_window", c_double),
+            ("rare_clip_cycle_s", c_double),
             ("rare_use_s", c_double),
             ("rare_ailment_seconds", c_double),
             ("rare_crit_chance", c_double),
@@ -772,6 +785,7 @@ if _HAS_CTYPES:
             ("engage_dist_mult", c_double),
             ("base_move_mps", c_double),
             ("base_evade_p", c_double),
+            ("irr_base_evade_p", c_double),
             ("deflect_p", c_double),
             ("evade_cap", c_double),
             ("evasion_after_share", c_double),
@@ -833,6 +847,8 @@ if _HAS_CTYPES:
             ("phase_fracs", c_double * MAX_PHASE_BREAKS),
             ("phases", c_int32),
             ("has_phase_thresholds", c_int32),
+            ("irr_calm_evade", c_double),
+            ("irr_hit_evade", c_double),
         ]
 
     class MapJobOutC(Structure):
@@ -1658,6 +1674,8 @@ def boss_trial_loop_c(
         p.clip_reload = float(clips.reload)
         p.clip_steady = float(clips.steady)
         p.clip_firing_share = float(clips.firing_share)
+        p.clip_consume_factor = float(clips.consume_factor)
+        p.clip_head_start = 1 if clips.head_start else 0
         p.clip_n_parts = len(clips.parts)
         for i, (win, pct) in enumerate(clips.parts):
             p.clip_part_window[i] = float(win)
@@ -2069,6 +2087,8 @@ def prepare_boss_from_prepared(
         p.clip_reload = float(clips.reload)
         p.clip_steady = float(clips.steady)
         p.clip_firing_share = float(clips.firing_share)
+        p.clip_consume_factor = float(clips.consume_factor)
+        p.clip_head_start = 1 if clips.head_start else 0
         p.clip_n_parts = len(clips.parts)
         for i, (win, pct) in enumerate(clips.parts):
             p.clip_part_window[i] = float(win)
@@ -2402,6 +2422,10 @@ def prepare_map_run_native(
     p.stats_hits_per_use = float(stats.hits_per_use())
     p.stats_mana_cost = float(stats.mana_cost)
     p.stats_clip_bonus = float(stats.clip_bonus)
+    from .sim import _clip_cold_params
+    _sc_win, _sc_cyc = _clip_cold_params(stats)
+    p.stats_clip_window = float(_sc_win)
+    p.stats_clip_cycle_s = float(_sc_cyc)
     p.stats_ailment_seconds = float(stats.ailment_seconds)
     p.stats_es_sacrifice_pct_on_cast = float(stats.es_sacrifice_pct_on_cast)
     p.stats_es_sacrifice_more = float(stats.es_sacrifice_more)
@@ -2543,6 +2567,9 @@ def prepare_map_run_native(
     p.rare_es_drain = float(rare_es_drain)
     p.rare_pays_es = 1 if (rare_source.es_cost > 0 or rare_source.es_per_second_cost > 0) else 0
     p.rare_clip_bonus = float(rare_source.clip_bonus)
+    _rc_win, _rc_cyc = _clip_cold_params(rare_source)
+    p.rare_clip_window = float(_rc_win)
+    p.rare_clip_cycle_s = float(_rc_cyc)
     p.rare_use_s = float(rare_use_s)
     p.rare_ailment_seconds = float(rare_source.ailment_seconds)
     p.rare_crit_chance = float(rare_crits[0])
@@ -2740,12 +2767,15 @@ def get_static_waystone_workload(
     device_dicts: list[dict[str, Any] | None] = []
     extra_res_list: list[float] = []
 
+    from .sim import IRRADIATED_DAMAGE
     pack_cursor = 0
     for j, (sc, plan, w_each) in enumerate(jobs_raw):
         e = plan["effects"]
         preset = plan["preset"]
         pcode = PRESET_CODES.get(preset, 5)
-        hp = e["life"] * e["potency"] * (irradiated_life if plan["irradiated"] else 1)
+        is_irr = bool(plan["irradiated"])
+        hp = e["life"] * e["potency"] * (irradiated_life if is_irr else 1.0)
+        dmg_m = IRRADIATED_DAMAGE if is_irr else 1.0
         boss_base_hp = bp.hp * hp * (1 + 0.12 * plan["overseers"] + 0.08 * e["bossMods"])
         packs = plan["packs"]
         n_p = len(packs)
@@ -2776,20 +2806,21 @@ def get_static_waystone_workload(
         sj.pack_offset = pack_cursor
         sj.n_packs = n_p
         sj.preset_code = pcode
+        sj.is_irradiated = 1 if is_irr else 0
 
         sj.mob_hp = float(mob_hp)
         sj.rare_hp = float(rare_hp)
-        sj.pack_hit = float(base_mp.pack_hit)
-        sj.rare_burst_hit = float(base_mp.rare_burst_hit)
+        sj.pack_hit = float(base_mp.pack_hit * dmg_m)
+        sj.rare_burst_hit = float(base_mp.rare_burst_hit * dmg_m)
         sj.distance_between_packs = float(base_mp.distance_between_packs)
         sj.boss_timeout_seconds = float(bp.timeout_seconds)
         sj.boss_base_hp = float(boss_base_hp)
-        sj.bp_base_phys_hit = float(bp.base_phys_hit)
-        sj.bp_base_ele_hit = float(bp.base_ele_hit)
-        sj.bp_base_chaos_hit = float(bp.base_chaos_hit)
-        sj.bp_slam_phys = float(bp.slam_phys)
-        sj.bp_slam_ele = float(bp.slam_ele)
-        sj.bp_slam_chaos = float(bp.slam_chaos)
+        sj.bp_base_phys_hit = float(bp.base_phys_hit * dmg_m)
+        sj.bp_base_ele_hit = float(bp.base_ele_hit * dmg_m)
+        sj.bp_base_chaos_hit = float(bp.base_chaos_hit * dmg_m)
+        sj.bp_slam_phys = float(bp.slam_phys * dmg_m)
+        sj.bp_slam_ele = float(bp.slam_ele * dmg_m)
+        sj.bp_slam_chaos = float(bp.slam_chaos * dmg_m)
 
         sj.sc_range_comp = sc_range_comp
         sj.sc_mspd = sc_mspd
@@ -3019,6 +3050,8 @@ def _pack_rare_bundle_template(rb: Any) -> RareBundleTemplateC | None:
     out.rare_life_drain = float(rb.rare_life_drain)
     out.rare_es_drain = float(rb.rare_es_drain)
     out.rare_clip_bonus = float(rb.rare_clip_bonus)
+    out.rare_clip_window = float(rb.rare_clip_window)
+    out.rare_clip_cycle_s = float(rb.rare_clip_cycle_s)
     out.rare_use_s = float(rb.rare_use_s)
     out.rare_ailment_seconds = float(rb.rare_ailment_seconds)
     out.rare_life_income = float(rb.rare_life_income)
@@ -3095,6 +3128,10 @@ def pack_map_option_template(
     p.stats_hits_per_use = float(mprep.stats_hits_per_use)
     p.stats_mana_cost = float(stats.mana_cost)
     p.stats_clip_bonus = float(stats.clip_bonus)
+    from .sim import _clip_cold_params
+    _sc_win, _sc_cyc = _clip_cold_params(stats)
+    p.stats_clip_window = float(_sc_win)
+    p.stats_clip_cycle_s = float(_sc_cyc)
     p.stats_ailment_seconds = float(stats.ailment_seconds)
     p.stats_es_sacrifice_pct_on_cast = float(stats.es_sacrifice_pct_on_cast)
     p.stats_es_sacrifice_more = float(stats.es_sacrifice_more)
@@ -3224,6 +3261,10 @@ def pack_map_option_template(
     tpl.engage_dist_mult = float(mprep.engage_dist_mult)
     tpl.base_move_mps = float(mprep.base_move_mps)
     tpl.base_evade_p = float(mprep.base_evade_p)
+    from .sim import MAP_PROFILES, _evasion_avoid_prob, _monster_accuracy
+    _t15_bp = MAP_PROFILES["waystone_t15"].boss_profile
+    _irr_pack_acc = _monster_accuracy(_t15_bp.enemy_level + 1, _t15_bp.enemy_accuracy)
+    tpl.irr_base_evade_p = float(_evasion_avoid_prob(stats.evasion, enemy_accuracy=_irr_pack_acc, pob_evade_chance=stats.evade_chance))
     tpl.deflect_p = float(mprep.deflect_p)
     tpl.evade_cap = float(mprep.evade_cap)
     tpl.evasion_after_share = float(mprep.evasion_after_share)
@@ -3320,6 +3361,11 @@ def pack_boss_suite_template(
     else:
         tpl.has_phase_thresholds = 0
         tpl.phases = int(bp_base.phases)
+    from .sim import _monster_accuracy
+    irr_acc = _monster_accuracy(bp_base.enemy_level + 1, bp_base.enemy_accuracy)
+    irr_calm, irr_hit = bprep.get_evade(irr_acc)
+    tpl.irr_calm_evade = float(irr_calm[0])
+    tpl.irr_hit_evade = float(irr_hit[0])
     return tpl
 
 

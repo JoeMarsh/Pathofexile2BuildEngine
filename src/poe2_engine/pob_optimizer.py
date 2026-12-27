@@ -1348,15 +1348,16 @@ def _prefer_partner(candidate, previous, paid):
 def _pack_without_elemental_weakness(worker, gd, gem, xml_text):
     """Price a manual utility separately from the paid boss/rare rotation.
 
-    Only a directly socketed, witnessed curse is eligible. A spell restricted
-    to the other weapon set may still affect Preview's sustained boss state.
+    Only a directly socketed, witnessed manual curse is eligible. Covers all 5 active PoE2 1.0.1 curses
+    (Elemental Weakness, Despair, Vulnerability, Enfeeble, Temporal Chains) regardless of support links.
     """
-    if "Elemental Weakness" not in xml_text or gem.name == "Elemental Weakness":
+    from .trainer import ACTIVE_MANUAL_CURSES, _manual_curse_pack_spec
+
+    if not any(c in xml_text for c in ACTIVE_MANUAL_CURSES) or gem.name in ACTIVE_MANUAL_CURSES:
         return None
     parsed = _parse_xml_tree_and_skills(xml_text, gd)
     active = parsed["main_group_idx"]
     groups = parsed["skill_groups"]
-    from .trainer import _manual_curse_pack_spec
 
     specs = [dict(group.attrib, enabled=group.get("enabled", "true").lower() != "false", gems=[
         dict(name=g.get("nameSpec", "").strip(), enabled=g.get("enabled", "true").lower() != "false")
@@ -1365,32 +1366,40 @@ def _pack_without_elemental_weakness(worker, gd, gem, xml_text):
     trial_spec = _manual_curse_pack_spec(dict(skills=specs, mainSocketGroup=active), imported=True)
     if trial_spec is None:
         return None
-    target = next(i for i, (src, dst) in enumerate(zip(specs, trial_spec["skills"]), 1)
-                  if src["enabled"] and not dst["enabled"])
+    targets = [i for i, (src, dst) in enumerate(zip(specs, trial_spec["skills"]), 1)
+               if src["enabled"] and not dst["enabled"]]
+    if not targets:
+        return None
 
     before = worker.inspect_xml(xml_text)
     if not before.get("ok"):
         raise ValueError("Could not inspect the manual curse group")
     witnesses = [GroupWitness.from_dict(row) for row in before.get("groupWitnesses") or ()]
-    curses = [g for g in witnesses if g.is_curse]
-    if (len(curses) != 1 or curses[0].index != target or curses[0].gem_name != "Elemental Weakness"
-            or curses[0].is_meta or curses[0].is_reservation or curses[0].trigger_rate):
+    target_set = set(targets)
+    curses = [g for g in witnesses if g.is_curse and g.index in target_set]
+    if (len(curses) != len(targets)
+            or any(c.gem_name not in ACTIVE_MANUAL_CURSES or c.is_meta or c.is_reservation or c.trigger_rate
+                   for c in curses)):
         return None
+    stripped_names = {c.gem_name for c in curses}
 
     _, _, _, links = _find_main_skill_group(groups, active, gem.name, gd)
     supports = [gd.support_gems_by_name.get(g.get("nameSpec")) or gd.gems_by_name.get(g.get("nameSpec"))
                 for g in links]
-    groups[target - 1].set("enabled", "false")
+    for target in targets:
+        groups[target - 1].set("enabled", "false")
     trial = _replace_xml_skill_groups(xml_text, groups, main_group_idx=active)
-    trial = _upsert_xml_config_inputs(trial, {"conditionEnemyCursed": False, "conditionCursedEnemyRecently": False})
+    has_other_blasp = any(g.is_curse and g.is_reservation and g.index not in target_set for g in witnesses)
+    if not has_other_blasp:
+        trial = _upsert_xml_config_inputs(trial, {"conditionEnemyCursed": False, "conditionCursedEnemyRecently": False})
     try:
         _, raw, dps, duty, summary = _price_xml_rotation(
             worker, gd, gem, [s for s in supports if s and s.is_support], trial, active, pack=True,
         )
         if (not raw.ok or raw.main_skill_name != before.get("mainSkillName")
                 or raw.active_weapon_set != int(before.get("activeWeaponSet", 1))
-                or "Elemental Weakness" in raw.stats.active_buffs
-                or any(g.is_curse for g in raw.group_witnesses)):
+                or any(name in raw.stats.active_buffs for name in stripped_names)
+                or any(g.is_curse and g.index in target_set for g in raw.group_witnesses)):
             raise ValueError("Could not isolate a curse-free pack rotation")
         return raw, dps, duty, summary
     finally:
@@ -1764,7 +1773,10 @@ def _without_unearned_marks(worker, gd, gem, supports, xml_text, main_index):
             link.set("enableGlobal1", "false")
         return _replace_xml_skill_groups(xml_text, groups, main_group_idx=main_index)
 
-    marks = suspend_mark_buffs(_xml_skills_to_payload(_parse_xml_tree_and_skills(xml_text, gd)["skill_groups"], gd))
+    marks = suspend_mark_buffs(
+        _xml_skills_to_payload(_parse_xml_tree_and_skills(xml_text, gd)["skill_groups"], gd),
+        include_sniper=False,
+    )
     if not marks:
         return xml_text
     raw = worker.inspect_xml(silence({m["name"] for m in marks}))
@@ -1779,15 +1791,19 @@ def _without_unearned_marks(worker, gd, gem, supports, xml_text, main_index):
 
 
 def _with_sniper_states(worker, gd, gem, supports, priced):
-    """PoB counts Sniper's Mark on every hit. Training weighs the time until the Mark is back, so an import does too."""
+    """PoB counts Sniper's Mark on every hit. Training weighs the time until the Mark is back, so an import does too.
+
+    Covers standalone Sniper's Mark, hosted Sniper's Mark (Called Shots, Hand of Chayula), AND Rage-priced builds!
+    """
     xml_text, ev, dps, duty, rage = priced
-    if dps <= 0 or (rage or {}).get("payment") or not any(
-            g.gem_name == SNIPER and g.index != 1 for g in ev.group_witnesses):
+    if dps <= 0 or not any(
+            (g.gem_name == SNIPER or SNIPER in (g.gems or ())) and g.index != 1
+            for g in ev.group_witnesses):
         return priced
     measured = measure_socket_setup(worker, gd, _ImportedLoadout(worker, gd, gem, xml_text).spec, gem, supports, False,
                                     ev.main_skill_name, SNIPER)
     worker.evaluate_xml(xml_text)
-    share = min(1., measured[1] / dps * ev.stats.effective_dps / measured[0].stats.effective_dps) if measured else 1.
+    share = min(1., measured[1] / dps * ev.stats.effective_dps / max(1e-9, measured[0].stats.effective_dps)) if measured else 1.
     return xml_text, ev, dps * share, duty * share, dict(rage, dps=dps * share) if rage else rage
 
 
@@ -3540,7 +3556,7 @@ def optimize_pob_xml(
                     )
                     # Only propagate newly earned active-buff/debuff keys (never overwrite user boss/res/quest config)
                     allow_keys = {
-                        "windDancerStacks", "useFrenzyCharges", "usePowerCharges", "useEnduranceCharges",
+                        "useFrenzyCharges", "usePowerCharges", "useEnduranceCharges",
                         "multiplierRage", "conditionEnemyShocked", "conditionEnemyChilled", "conditionEnemyFrozen",
                         "conditionEnemyIgnited", "conditionEnemyArmourBroken", "multiplierUruksSmeltingStacks",
                         "conditionEnemyFireExposure", "conditionEnemyColdExposure", "conditionEnemyLightningExposure",

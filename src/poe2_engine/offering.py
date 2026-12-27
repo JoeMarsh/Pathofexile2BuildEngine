@@ -11,15 +11,22 @@ def _weapon_set(slot: str) -> int:
     return 3 if slot.endswith(" Set 3") else 2 if slot.endswith(" Swap") else 1
 
 
+UNWILLING_OFFERING_NODE = 36863  # PassiveSkills 6900: Lich Unwilling Offering targets cullable enemies instead of Skeletons.
+
+
 def missing_offering_targets(
     data: GameData, skills: list[dict[str, Any]], active_set: int = 1, items: list[dict[str, Any]] | None = None,
+    *, nodes: Any = None,
 ) -> dict[int, tuple[int, int]]:
     """Return group index -> (available, required) on the cast set.
 
     A skewered Skeleton stands on the spike and then revives, so it misses the next cast. An Offering that never stops
     needs twice as many Skeletons as it takes, and a Skeleton build one more that still fights.
     Counts are explicit reservations, never inferred from unspent Spirit.
+    Lich `Unwilling Offering` (node 36863) targets cullable enemies instead of Skeletons.
     """
+    if nodes and UNWILLING_OFFERING_NODE in {int(n) for n in nodes}:
+        return {}
     return {
         idx: (have, 2 * taken + skeleton_build)
         for idx, (have, taken, skeleton_build) in _offerings(data, skills, active_set, items).items()

@@ -495,7 +495,7 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
     "armour_block_stagger_overleech_sunder": {
         "combined_sim_score": 61.46,
         "bosser_sim_score": 75.61,
-        "mapper_sim_score": 68.41,
+        "mapper_sim_score": 68.42,
         "tank_sim_score": 94.74,
         "boss": {
             "runs": 200,
@@ -525,7 +525,7 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
             "travel_seconds": 131.8,
             "boss_seconds": 10.1,
             "coverage_factor": 4.35,
-            "map_score": 68.41,
+            "map_score": 68.42,
             "mana_starved_contacts": 0,
             "xp_efficiency_factor": 1.0,
             "required_deathless_rate": 1.0,
@@ -537,7 +537,7 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
                 "boss_death": 0,
                 "boss_timeout": 0
             },
-            "elapsed_seconds": 33183.32196837713,
+            "elapsed_seconds": 33182.55154066579,
             "selected_pack_mode": "main",
             "selected_pack_skill": "Sunder"
         },
@@ -664,11 +664,10 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
         }
     },
     "ignite_charged_ailment_mom_stagger_dot": {
-        # Rules v3.39: official pack overkill-leech clamping (leech_outlives_its_target) reduces pack leech on high-hit builds.
-        "combined_sim_score": 53.16,
+        "combined_sim_score": 52.1,
         "bosser_sim_score": 70.7,
-        "mapper_sim_score": 55.71,
-        "tank_sim_score": 73.54,
+        "mapper_sim_score": 54.36,
+        "tank_sim_score": 73.33,
         "boss": {
             "runs": 200,
             "kill_rate": 1.0,
@@ -687,29 +686,29 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
         },
         "map": {
             "runs": 140,
-            "completion_rate": 0.993,
-            "survival_rate": 0.993,
-            "deathless_rate": 0.993,
-            "avg_clear_seconds": 359.2,
-            "maps_per_hour": 10.0,
-            "completed_maps_per_elapsed_hour": 9.97,
-            "pack_clear_seconds": 188.3,
-            "travel_seconds": 153.9,
-            "boss_seconds": 17.1,
+            "completion_rate": 0.986,
+            "survival_rate": 0.986,
+            "deathless_rate": 0.986,
+            "avg_clear_seconds": 359.4,
+            "maps_per_hour": 9.9,
+            "completed_maps_per_elapsed_hour": 9.91,
+            "pack_clear_seconds": 188.2,
+            "travel_seconds": 153.6,
+            "boss_seconds": 17.6,
             "coverage_factor": 5.76,
-            "map_score": 55.71,
+            "map_score": 54.36,
             "mana_starved_contacts": 0,
-            "xp_efficiency_factor": 0.871,
+            "xp_efficiency_factor": 0.743,
             "required_deathless_rate": 1.0,
             "all_hc_scenarios_passed": True,
             "first_failure_counts": {
-                "pack": 1,
+                "pack": 2,
                 "ground": 0,
                 "rare": 0,
                 "boss_death": 0,
                 "boss_timeout": 0
             },
-            "elapsed_seconds": 50199.29138303414,
+            "elapsed_seconds": 50136.97057761553,
             "selected_pack_mode": "main",
             "selected_pack_skill": "Flameblast"
         },
@@ -767,7 +766,7 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
                 "boss_death": 0,
                 "boss_timeout": 0
             },
-            "elapsed_seconds": 23726.08796279754,
+            "elapsed_seconds": 23726.104451287654,
             "selected_pack_mode": "main",
             "selected_pack_skill": "Ravenous Swarm"
         },
@@ -823,7 +822,7 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
                 "boss_death": 0,
                 "boss_timeout": 0
             },
-            "elapsed_seconds": 31698.579739917175,
+            "elapsed_seconds": 31700.393347720652,
             "selected_pack_mode": "main",
             "selected_pack_skill": "Poisonburst Arrow"
         },
@@ -837,39 +836,39 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
         }
     },
     "trap_blood_magic_clip_hc": {
-        "combined_sim_score": 80.39,
-        "bosser_sim_score": 87.13,
-        "mapper_sim_score": 69.66,
+        "combined_sim_score": 80.25,
+        "bosser_sim_score": 86.9,
+        "mapper_sim_score": 69.48,
         "tank_sim_score": 91.69,
         "boss": {
             "runs": 200,
             "kill_rate": 1.0,
             "survival_rate": 1.0,
-            "avg_ttk_seconds": 29.35,
-            "kill_ttk_seconds": 29.35,
-            "realized_dps": 474479.9,
+            "avg_ttk_seconds": 29.42,
+            "kill_ttk_seconds": 29.42,
+            "realized_dps": 468256.2,
             "mana_uptime": 1.0,
             "first_attempt_rate": 1.0,
             "deathless_rate": 1.0,
-            "kills_per_hour": 154.7,
+            "kills_per_hour": 151.6,
             "one_shot_deaths": 0,
             "attrition_deaths": 0,
-            "boss_score": 87.13,
-            "kill_efficiency": 0.6326
+            "boss_score": 86.9,
+            "kill_efficiency": 0.6269
         },
         "map": {
             "runs": 140,
             "completion_rate": 1.0,
             "survival_rate": 1.0,
             "deathless_rate": 1.0,
-            "avg_clear_seconds": 228.5,
-            "maps_per_hour": 15.8,
-            "completed_maps_per_elapsed_hour": 15.76,
-            "pack_clear_seconds": 59.5,
+            "avg_clear_seconds": 229.7,
+            "maps_per_hour": 15.7,
+            "completed_maps_per_elapsed_hour": 15.67,
+            "pack_clear_seconds": 59.8,
             "travel_seconds": 161.2,
-            "boss_seconds": 7.8,
+            "boss_seconds": 8.6,
             "coverage_factor": 5.13,
-            "map_score": 69.66,
+            "map_score": 69.48,
             "mana_starved_contacts": 0,
             "xp_efficiency_factor": 1.0,
             "required_deathless_rate": 1.0,
@@ -881,7 +880,7 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
                 "boss_death": 0,
                 "boss_timeout": 0
             },
-            "elapsed_seconds": 31988.068917799636,
+            "elapsed_seconds": 32155.21725685445,
             "selected_pack_mode": "main",
             "selected_pack_skill": "Freezing Trap"
         },
@@ -955,11 +954,10 @@ GOLDEN_1200: dict[str, dict[str, Any]] = {
         }
     },
     "ignite_charged_ailment_mom_stagger_dot": {
-        # Rules v3.39: official pack overkill-leech clamping (leech_outlives_its_target) reduces pack leech on high-hit builds.
-        "combined_sim_score": 53.16,
+        "combined_sim_score": 52.99,
         "bosser_sim_score": 70.6,
-        "mapper_sim_score": 55.87,
-        "tank_sim_score": 73.57,
+        "mapper_sim_score": 55.63,
+        "tank_sim_score": 73.54,
         "boss": {
             "runs": 1200,
             "kill_rate": 1.0,
@@ -978,29 +976,29 @@ GOLDEN_1200: dict[str, dict[str, Any]] = {
         },
         "map": {
             "runs": 840,
-            "completion_rate": 0.994,
-            "survival_rate": 0.994,
-            "deathless_rate": 0.994,
-            "avg_clear_seconds": 360.3,
+            "completion_rate": 0.993,
+            "survival_rate": 0.993,
+            "deathless_rate": 0.993,
+            "avg_clear_seconds": 360.5,
             "maps_per_hour": 9.9,
-            "completed_maps_per_elapsed_hour": 9.95,
+            "completed_maps_per_elapsed_hour": 9.93,
             "pack_clear_seconds": 187.6,
             "travel_seconds": 156.2,
-            "boss_seconds": 16.6,
+            "boss_seconds": 16.7,
             "coverage_factor": 5.76,
-            "map_score": 55.87,
+            "map_score": 55.63,
             "mana_starved_contacts": 0,
-            "xp_efficiency_factor": 0.893,
+            "xp_efficiency_factor": 0.871,
             "required_deathless_rate": 0.9984,
             "all_hc_scenarios_passed": False,
             "first_failure_counts": {
-                "pack": 5,
+                "pack": 6,
                 "ground": 0,
                 "rare": 0,
                 "boss_death": 0,
                 "boss_timeout": 0
             },
-            "elapsed_seconds": 302204.0469797923,
+            "elapsed_seconds": 302271.0013118147,
             "selected_pack_mode": "main",
             "selected_pack_skill": "Flameblast"
         },
@@ -1062,7 +1060,7 @@ GOLDEN_EXP: dict[str, dict[str, Any]] = {
                     "boss_death": 0,
                     "boss_timeout": 0
                 },
-                "elapsed_seconds": 15123.200004577253,
+                "elapsed_seconds": 15123.679480725234,
                 "selected_pack_mode": "main",
                 "selected_pack_skill": "Sunder"
             },
@@ -1190,7 +1188,7 @@ GOLDEN_EXP: dict[str, dict[str, Any]] = {
                     "boss_death": 0,
                     "boss_timeout": 0
                 },
-                "elapsed_seconds": 25419.428904342873,
+                "elapsed_seconds": 25419.54792427066,
                 "selected_pack_mode": "main",
                 "selected_pack_skill": "Flameblast"
             },

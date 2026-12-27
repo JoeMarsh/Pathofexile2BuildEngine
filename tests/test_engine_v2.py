@@ -1075,7 +1075,8 @@ def test_v201_runic_ward_fuel_and_statset_witness_gates(game_data) -> None:
     assert 0 < paid_inc.duty_cycle_mult == pytest.approx(burn.mean / BURN_FULL, abs=1e-3)
     gw_inc[1] = replace(gw_inc[1], mana_cost=300.0)  # a costly spell fills the tank in fewer casts
     costly = evaluate_paid_boss_cycle(inc_gem, [], st_inc, gw_inc, game_data=gd, one_button=False)
-    assert 0.20 <= costly.duty_cycle_mult <= 0.70 and costly.duty_cycle_mult > paid_inc.duty_cycle_mult
+    # Rules v3.39 Official starts Incinerate cold at 0.0 s fuel (no free 5.0 s opening tank).
+    assert 0.15 <= costly.duty_cycle_mult <= 0.70 and costly.duty_cycle_mult > paid_inc.duty_cycle_mult
 
     # 4. Viper's Bite defaults to statSet=1 (Strike) unless conditionEnemyPoisoned is earned, and applies Serpent duty cycle
     vb_gem = gd.find_gem("Viper's Bite")

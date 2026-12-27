@@ -568,7 +568,13 @@ pub fn map_run_packs_and_rares(
         }
         carry = 0.0;
 
-        let mut clear_s = cold_clip(pack_hp / effective_pack_dps, step_travel, p.stats_clip_bonus);
+        let mut clear_s = cold_clip(
+            pack_hp / effective_pack_dps,
+            step_travel,
+            p.stats_clip_bonus,
+            p.stats_clip_window,
+            p.stats_clip_cycle_s,
+        );
         if p.has_pack_burn != 0 {
             clear_s = burn_fresh_target(clear_s, p.pack_burn_mean, p.pack_burn_channel);
         }
@@ -1080,6 +1086,8 @@ pub fn map_run_packs_and_rares(
                 r_hp / p.rare_dps,
                 travel_t / (denom_packs as f64),
                 p.rare_clip_bonus,
+                p.rare_clip_window,
+                p.rare_clip_cycle_s,
             );
             if p.has_rare_burn != 0 {
                 est_rare = burn_fresh_target(est_rare, p.rare_burn_mean, p.rare_burn_channel);

@@ -215,11 +215,94 @@ def compute_freeze_duty_cycle(
     )
 
 
-ACTIVATION_BUFF_MARKS = {"Freezing Mark", "Voltaic Mark"}
+ACTIVATION_BUFF_MARKS = {"Freezing Mark", "Voltaic Mark", "Sniper's Mark"}
+
+# PoE2 1.0.1 SQLite WeaponRequirements = 61 (ItemClasses[98] = Traps): all 11 Trap skills requiring a Trap weapon.
+TRAP_WEAPON_SKILLS: frozenset[str] = frozenset({
+    "Shrapnel Trap",
+    "Poison Trap",
+    "Fire Trap",
+    "Concussive Trap",
+    "Freezing Trap",
+    "Electrocution Trap",
+    "Null Trap",
+    "Cluster Trap",
+    "Weaver's Trap",
+    "Contingency Plan",
+    "Detonate",
+})
+
+# Trap-adjacent 1.0.1 skills with WeaponRequirements = None (granted/triggered/totem).
+NON_WEAPON_TRAP_SKILLS: frozenset[str] = frozenset({
+    "Dart Traps",
+    "Izaro's Prototype",
+    "Conduit",
+    "Release Toxins",
+    "Ice Fragments",
+})
 
 
-def suspend_mark_buffs(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def skill_requires_trap_weapon(gem: GemInfo | None) -> bool:
+    """True if `gem` requires a Trap / TrapTool weapon in PoE2 1.0.1 (covers all 11 WeaponRequirements=61 skills)."""
+    if gem is None:
+        return False
+    name = str(getattr(gem, "name", "") or "").strip()
+    if name in NON_WEAPON_TRAP_SKILLS:
+        return False
+    if name in TRAP_WEAPON_SKILLS:
+        return True
+    wtypes = set(getattr(gem, "weapon_types", ()) or ())
+    return bool("trap" in set(getattr(gem, "tags", ()) or ()) and (wtypes & {"Trap", "TrapTool"}))
+
+
+def has_manual_recent_mark(
+    utility_groups: list[dict[str, Any]] | None,
+    group_witnesses: list[GroupWitness] | None = None,
+    *,
+    one_button: bool = False,
+    game_data: GameData | None = None,
+) -> bool:
+    """True only when a genuinely manually-cast, low-cooldown (<= 4.0s) Mark is equipped.
+
+    Excludes 1-button builds, triggered/meta containers (Called Shots, Hand of Chayula, Cast on ...),
+    and Sniper's Mark (6.0s cooldown cannot sustain permanent 4.0s `conditionCastMarkRecently`).
+    """
+    if one_button:
+        return False
+    _TRIG_HOSTS = ("called shots", "hand of chayula", "cast on ", "cast when ", "weaver's trap")
+    if group_witnesses:
+        for gw in group_witnesses:
+            if not gw.is_mark or gw.is_meta or gw.is_reservation or (gw.trigger_rate or 0.0) > 0.0:
+                continue
+            gname = str(gw.gem_name or "").strip().lower()
+            if not gname.endswith(" mark") or gname == "sniper's mark":
+                continue
+            if (gw.cooldown or 0.0) > 4.0:
+                continue
+            return True
+        return False
+    for grp in utility_groups or ():
+        if not grp.get("enabled", True):
+            continue
+        gems = [g for g in (grp.get("gems") or ()) if g.get("enabled", True)]
+        if not gems:
+            continue
+        lead_low = str(gems[0].get("name") or "").strip().lower()
+        if any(h in lead_low for h in _TRIG_HOSTS):
+            continue
+        if not lead_low.endswith(" mark") or lead_low == "sniper's mark":
+            continue
+        if game_data is not None:
+            gobj = game_data.gems_by_name.get(gems[0].get("name"))
+            if gobj is not None and float(getattr(gobj, "cooldown", 0.0) or 0.0) > 4.0:
+                continue
+        return True
+    return False
+
+
+def suspend_mark_buffs(skills: list[dict[str, Any]], *, include_sniper: bool = True) -> list[dict[str, Any]]:
     """Keep the sockets, but probe without PoB's unconditional post-activation buffs."""
+    targets = ACTIVATION_BUFF_MARKS if include_sniper else (ACTIVATION_BUFF_MARKS - {"Sniper's Mark"})
     suspended = []
     for group in skills:
         gems = group.get("gems")
@@ -227,7 +310,7 @@ def suspend_mark_buffs(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         # Hand of Chayula and Called Shots carry the Mark in a later socket.
         for gem in gems:
-            if (gem.get("name") in ACTIVATION_BUFF_MARKS and gem.get("enabled", True)
+            if (gem.get("name") in targets and gem.get("enabled", True)
                     and gem.get("enableGlobal1", True)):
                 gem["enableGlobal1"] = False
                 suspended.append(gem)
@@ -293,8 +376,11 @@ def restore_earned_mark_buffs(
     hits = boss_witnesses(neutral.group_witnesses, one_button)
     rates = _activation_rates(neutral.stats, hits, freeze)
     for mark in suspended:
+        rate = rates.get(mark["name"].lower())
+        if rate is None:
+            continue  # Sniper's Mark is one-shot consumed, never a permanent 10s activation buff
         applied = any((w.is_mark and w.gem_name == mark["name"]) or (w.is_meta and mark["name"] in w.gems) for w in hits)
-        if rates[mark["name"].lower()] * 10 >= 70 and applied:
+        if rate * 10 >= 70 and applied:
             mark["enableGlobal1"] = True
 
 
@@ -389,7 +475,12 @@ def boss_witnesses(witnesses: list[GroupWitness], one_button: bool) -> list[Grou
         if not (gw.label or "").strip().lower().startswith(("clear", "set-2 clear"))
         and not gw.is_herald
         and (not gw.is_reservation or gw.is_minion or gw.is_meta)
-        and (not one_button or gw.index == 1 or gw.is_minion or gw.is_meta)
+        and (
+            not one_button
+            or gw.index == 1
+            or (gw.is_minion and gw.skewered <= 0 and "offering" not in str(gw.gem_name or "").strip().lower())
+            or gw.is_meta
+        )
     ]
 
 
@@ -458,7 +549,7 @@ def witness_earned_config(
     util_gem_names: set[str] = set()
     if not one_button:
         from .official_credit import allowed as _oc_allowed
-        allow_magus = _oc_allowed("demon_magus_casts_socketed_spells", "", actor="Demon Magus", source="verifier")
+        allow_magus: bool | None = None
         for grp in (utility_groups or ()):
             if grp.get("enabled", True) is False:
                 continue
@@ -466,9 +557,12 @@ def witness_earned_config(
             if lead_name == "blasphemy":
                 util_gem_names.update(n.lower() for n in stats.blasphemy_curses)
                 continue
-            if lead_name == "demon magus" and not allow_magus:
-                util_gem_names.add("demon magus")
-                continue
+            if lead_name == "demon magus":
+                if allow_magus is None:
+                    allow_magus = _oc_allowed("demon_magus_casts_socketed_spells", "", actor="Demon Magus", source="verifier")
+                if not allow_magus:
+                    util_gem_names.add("demon magus")
+                    continue
             grp_lbl_low = str(grp.get("label") or "").strip().lower()
             if grp_lbl_low.startswith(("clear", "set-2 clear")):
                 continue
@@ -725,7 +819,7 @@ def witness_earned_config(
     if (equipped_names & curse_set) and not stats.cannot_apply_curses and "rakiata's flow" not in sup_set:
         cfg["conditionEnemyCursed"] = True
         cfg["conditionCursedEnemyRecently"] = True
-    if any(n.endswith(" mark") for n in equipped_names):
+    if has_manual_recent_mark(utility_groups, group_witnesses, one_button=one_button, game_data=game_data):
         cfg["conditionCastMarkRecently"] = True
     if bool(skill_flags.get("warcry")) or "warcry" in tags or any(n.endswith(" cry") for n in equipped_names):
         cfg["conditionUsedWarcryRecently"] = True
@@ -868,6 +962,7 @@ def verify_build_spec(
 
     missing = missing_offering_targets(
         game_data, work_spec.get("skills") or [], work_spec.get("activeWeaponSet", 1), work_spec.get("items"),
+        nodes=work_spec.get("nodes"),
     )
     for idx in missing:
         work_spec["skills"][idx]["enabled"] = False
@@ -1205,8 +1300,25 @@ def verify_build_spec(
                 )
 
     from .data_extractor import allocated_stats
-    if "trap" in main_gem.tags and w1_classes and not (w1_classes & set(main_gem.weapon_types)):
-        _add_violation(f"incompatible_trap_weapon:{st.equipped_weapon1_type}", "equip_trap")
+    active_ws = ev.active_weapon_set or 1
+    active_set_key = f"set{active_ws}"
+    if skill_requires_trap_weapon(main_gem) and not (w1_classes & {"Trap", "TrapTool"}):
+        _add_violation(f"incompatible_trap_weapon:{st.equipped_weapon1_type or 'Unarmed'}", "equip_trap")
+    for grp in skills_list:
+        gems = grp.get("gems") or []
+        if not gems or not grp.get("enabled", True) or not grp.get(active_set_key, True):
+            continue
+        for gd_entry in gems:
+            if not gd_entry.get("enabled", True):
+                continue
+            t_gem = game_data.gems_by_name.get(gd_entry.get("name")) or game_data.gems_by_id.get(gd_entry.get("id"))
+            if t_gem is main_gem or not skill_requires_trap_weapon(t_gem):
+                continue
+            if not (w1_classes & {"Trap", "TrapTool"}):
+                _add_violation(
+                    f"incompatible_trap_weapon:{t_gem.name}:{st.equipped_weapon1_type or 'Unarmed'}",
+                    f"remove_incompatible_trap:{t_gem.name}",
+                )
     for nid in (work_spec.get("nodes") or ()):
         nmeta = game_data.nodes.get(int(nid))
         if not nmeta or not nmeta.get("ascendancyName"):
@@ -1393,17 +1505,25 @@ def verify_build_spec(
     if not st.blood_magic and not st.has_infernal_flame and st.mana_cost > 0:
         if st.mana_cost > st.mana_unreserved + 1.0 and st.mana_unreserved > 0:
             _add_violation(f"mana_cost_exceeds_pool:{st.mana_cost:.0f}>{st.mana_unreserved:.0f}", "repair_mana_cost")
-    # Utility-skill mana sustain guard (e.g. CI + Soulless Form collapsing mana regen to ~0.1-3/s on curses/offerings/marks)
+    # Utility-skill mana sustain & single-cast pool guard (e.g. CI + Soulless Form collapsing mana regen,
+    # or 110-Mana Pain Offering exceeding unreserved mana pool).
     if not st.blood_magic and not st.has_infernal_flame:
         eff_mana_rec = max(0.0, float(st.mana_regen or 0.0)) + max(0.0, float(st.mana_leech_rate or 0.0)) + max(0.0, float(st.mana_on_hit_rate or 0.0))
-        has_paid_active_util = any(
-            (not gw.is_reservation)
+        paid_active_utils = [
+            gw for gw in groups
+            if (not gw.is_reservation)
             and gw.index != (main_idx + 1)
             and float(getattr(gw, "mana_cost", 0.0) or 0.0) > 0.0
-            for gw in groups
-        )
-        if has_paid_active_util and eff_mana_rec < 4.0:
+        ]
+        if paid_active_utils and eff_mana_rec < 4.0:
             _add_violation("unfunded_utility_mana_sustain", "restore_mana_regen_or_drop_soulless_form")
+        if st.mana_unreserved > 0:
+            for gw in paid_active_utils:
+                if (gw.skewered > 0 or "offering" in str(gw.gem_name or "").strip().lower()) and gw.mana_cost > st.mana_unreserved + 1.0:
+                    _add_violation(
+                        f"utility_mana_cost_exceeds_pool:{gw.gem_name}:{gw.mana_cost:.0f}>{st.mana_unreserved:.0f}",
+                        "repair_mana_cost",
+                    )
 
     # --- OPTIONAL: 2-Call PoB2 Counterfactual Partner Ablation ---
     partner_name = ""

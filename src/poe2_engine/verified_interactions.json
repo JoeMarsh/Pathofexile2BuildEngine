@@ -4486,12 +4486,12 @@
         "Which blocked, evaded or absorbed hits remove stages and trigger Gale Force? Compare zero and three stages on an eligible weapon, record Evasion Rating and time to rebuild."
       ],
       "coverage": {
-        "priority": 1,
+        "priority": 3,
         "systems": {
           "optimizer": {
             "state": "partial",
-            "note": "Candidate comparisons no longer assume three stages. They used to add 30% more Evasion Rating that the final check removed. Weapon conflicts are rejected on verification.",
-            "test": "tests/test_official_credit.py::test_wind_dancer_brings_no_free_evasion_stages_to_candidates"
+            "note": "Rules v3.39: optimizer and site_exporter stop reserving 30 Spirit on zero-credit Wind Dancer in Official mode when wind_dancer_stage_loss is unverified, and audit.py / pob_optimizer.py removed windDancerStacks from allowed/audited config keys.",
+            "test": "tests/test_v339_rules.py::test_wind_dancer_zero_official_spirit_waste_and_audit_padding"
           },
           "combat_lab": {
             "state": "partial",
@@ -4499,7 +4499,9 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Shared parameters expose stage period, cap, more Evasion Rating and Gale Force radius. Verified config clears inferred stacks."
+            "note": "Rules v3.39: audit.py no longer injects windDancerStacks and official mode avoids wasting 30 Spirit on unverified Wind Dancer while keeping zero stage credit. Rule remains unverified_hypothesis.",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_wind_dancer_zero_official_spirit_waste_and_audit_padding"
           },
           "pob2": {
             "state": "partial",
@@ -4935,7 +4937,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 ElementalWeaknessPlayer set 75, SupportFocusedCursePlayer set 499, SupportCurseEffectPlayer set 8851, Preview and paired map controls.",
+        "source": "PoE2 1.0.1 client (Steam 27643583): ElementalWeaknessPlayer set 75, SupportFocusedCursePlayer set 499, SupportCurseEffectPlayer set 8860, Preview and paired map controls.",
         "url": "https://poe2db.tw/us/Elemental_Weakness",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -4956,8 +4958,9 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Witnessed pack options remove unpaid manual Elemental Weakness before selection. Raw snapshots without a counterfactual still use fixed discounts in grouped and interleaved maps. Other curses remain estimates.",
-            "test": "tests/test_manual_curse_pack.py::test_unpaid_spec_preserves_input"
+            "note": "Rules v3.39: closed all four white-pack manual-curse leaks — removed the 1.0 curse_by_hand bypass in sim._hand_curse_on_packs() (now 0.90 vs 0.82), checked stats.blasphemy_curses per-curse in _pack_curse_factor(), generalized _manual_curse_pack_spec() to all 5 active curses / arbitrary supports / dual-curse setups, stripped manual curses in _army_against_packs(), and stripped conditionEnemyCursed/conditionCursedEnemyRecently in _solo_pack_config() when Blasphemy is absent. Rule remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_manual_curse_pack_delivery_closes_all_four_white_pack_leaks",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -4966,13 +4969,13 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "Final trainer and archive pack alternatives use a fresh uncursed Preview witness for standalone manual Elemental Weakness. A failed trial cannot retain the boss-derived combo. Solo clear, paid boss and rare inputs stay separate. Search screens remain unassessed. Five matched Firestorm and Orb of Storms seeds changed mean maps per hour from 20.12 to 15.78 with identical boss scores.",
-            "test": "tests/test_manual_curse_pack.py::test_only_packs_use_verified_witness"
+            "note": "Rules v3.39: trainer and pob_optimizer isolate standalone manual curses across all 5 active PoE2 1.0 curses (including linked supports and dual-curse groups) and strip manual curses from Minion pack probes.",
+            "test": "tests/test_v339_rules.py::test_manual_curse_pack_delivery_closes_all_four_white_pack_leaks"
           },
           "optimizer": {
             "state": "partial",
-            "note": "The imported solo, partner and combo pack calculations reprice standalone manual Elemental Weakness separately from the paid boss view in both comparisons. Multi-curse and triggered paths still require separate evidence. Paid rare damage is now supplied independently of the manual pack comparison. Test more triggered setups before attributing changes to curse timing. Tuning prices up to three versions with one second skill less, because every skill cast by hand takes about 5% of the time.",
-            "test": "tests/test_tune_search.py::test_a_second_skill_can_be_left_out"
+            "note": "Rules v3.39: solo pack probes strip conditionEnemyCursed and conditionCursedEnemyRecently without Blasphemy, and manual-curse pack repricing covers all 5 active curses.",
+            "test": "tests/test_v339_rules.py::test_manual_curse_pack_delivery_closes_all_four_white_pack_leaks"
           }
         }
       }
@@ -4993,7 +4996,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 ElementalConfluxPlayer set 525, ProlongedDurationSupportPlayerTwo set 1206 and Preview ConfigOptions average and single element settings.",
+        "source": "PoE2 1.0.1 client (Steam 27643583): ElementalConfluxPlayer set 525, ProlongedDurationSupportPlayerTwo set 1207 and Preview ConfigOptions average and single element settings.",
         "url": "https://poe2db.tw/Elemental_Conflux",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -5012,7 +5015,9 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Boss and both map paths inherit Preview damage even when the off-set buff is absent from the active names."
+            "note": "Rules v3.39: wrapped calcs.getSkillBuffs in lua/engine_bridge.lua so off-set persistent Spirit buffs (setN == false with HasReservation/Persistent/OngoingSkill) return empty buffs and cannot leak 0-Spirit Elemental Conflux damage across weapon swaps. Rule remains unverified_hypothesis.",
+            "patch": "poe2_1.0",
+            "test": "tests/test_v339_rules.py::test_elemental_conflux_zero_spirit_swap_blocked_and_spectre_spirit_gated"
           },
           "pob2": {
             "state": "partial",
@@ -5020,7 +5025,13 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "All 93 saved builds with Conflux reserve it on both weapon sets, so none of them gains the bonus from an unused set. Search can attach Prolonged Duration II. The PoB average is an estimate, not guaranteed burst damage."
+            "note": "Rules v3.39: dropped zero-EV Prolonged Duration II from SPIRIT_SUPPORT_MAP[\"elemental conflux\"] in optimizer.py and blocked 0-Spirit off-set Conflux buffs in the bridge.",
+            "test": "tests/test_v339_rules.py::test_elemental_conflux_zero_spirit_swap_blocked_and_spectre_spirit_gated"
+          },
+          "optimizer": {
+            "state": "partial",
+            "note": "Rules v3.39: optimizer no longer attaches zero-EV Prolonged Duration II to Elemental Conflux.",
+            "test": "tests/test_v339_rules.py::test_elemental_conflux_zero_spirit_swap_blocked_and_spectre_spirit_gated"
           }
         }
       }
@@ -5323,7 +5334,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0.0 patch notes, SnipersMarkPlayer 47 set 53 L20 Q0/Q20, Eternal Mark 1442 set 9430, Charged Mark 1446 set 1672 and TriggeredChargedMarkPlayer 1447 set 1673",
+        "source": "PoE2 1.0.1 client (Steam 27643583) & 1.0.0 patch notes: SnipersMarkPlayer 47 set 53 L20 Q0/Q20, Eternal Mark 1443 set 9439, Charged Mark 1447 set 1673 and TriggeredChargedMarkPlayer 1448 set 1674.",
         "url": "https://poe2db.tw/us/Snipers_Mark",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -5343,8 +5354,9 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "A mark alone cannot establish sustained Frenzy or converted Power even at capped critical chance. Activation and ground are modeled separately. The actual consumption reward remains unverified.",
-            "test": "tests/test_mark_charge_budget.py::test_mark_alone_never_proves_full_charges"
+            "note": "Rules v3.39: added Sniper's Mark to ACTIVATION_BUFF_MARKS so hosted Called Shots / Hand of Chayula and Rage-priced builds cannot retain permanent +77-92% Critical Damage Bonus without state weighting; gated Eternal Mark 2x uses on official_credit.allowed(\"snipers_mark_activation_reward\", \"preserved_activation\"); restricted conditionCastMarkRecently to real manual non-cooldown casts. Rule remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_snipers_mark_hosted_rage_eternal_and_recent_cast_guards",
+            "patch": "poe2_1.0"
           },
           "combat_lab": {
             "state": "partial",
@@ -5357,13 +5369,13 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "Mark alone cannot pay for conditional totems. Saved Sniper choices weight intermittent states. Generic direct groups can retain full mark damage after utility costs. Compare paid rates, cooldown and actual proxy hits. Mark alone cannot pay for conditional totems. Combo labels add a second time penalty to manual Marks. Turning off the global effect can substitute weapon speed during weighted pricing. Generic groups can retain full coverage. Proxy hits and spending remain unresolved.",
-            "test": "tests/test_mark_charge_budget.py::test_mark_does_not_pay_for_conditional_totems"
+            "note": "Rules v3.39: _with_sniper_states weights both standalone and meta-hosted Sniper's Mark (including Rage-priced builds), toggles enableGlobal1 across on/off probes, and keeps Eternal Mark 2x uses disabled officially until preserved activation is verified.",
+            "test": "tests/test_v339_rules.py::test_snipers_mark_hosted_rage_eternal_and_recent_cast_guards"
           },
           "optimizer": {
             "state": "partial",
-            "note": "Inferred config denies maximum charges for Mark alone. A disabled gem in an enabled group can still satisfy a source heuristic. Audit surplus and spending separately.",
-            "test": "tests/test_mark_charge_budget.py::test_mark_alone_never_proves_full_charges"
+            "note": "Rules v3.39: optimizer only grants conditionCastMarkRecently for real manual non-cooldown Mark casts and denies permanent Sniper's Mark activation bonuses on meta-hosted or Rage-priced candidates.",
+            "test": "tests/test_v339_rules.py::test_snipers_mark_hosted_rage_eternal_and_recent_cast_guards"
           },
           "inspector": {
             "state": "partial",
@@ -5953,15 +5965,23 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "The verifier rejects incompatible active weapons. Check swaps and final gear enrichment. A second trap in turn needs the weapon too."
+            "note": "Rules v3.39: verifier rejects all 11 Trap-weapon skills (main or secondary, including unarmed builds) without an equipped Trap/TrapTool weapon.",
+            "test": "tests/test_v339_rules.py::test_trap_weapon_eligibility_blocks_null_trap_dagger_fulldps_and_all_11_skills"
           },
           "optimizer": {
             "state": "partial",
-            "note": "Import can score Null Trap aggregate damage even when direct action speed is zero with Dagger."
+            "note": "Rules v3.39: imported Null Trap with Dagger no longer scores FullDPS aggregate damage when direct action speed is zero.",
+            "test": "tests/test_v339_rules.py::test_trap_weapon_eligibility_blocks_null_trap_dagger_fulldps_and_all_11_skills"
           },
           "pob2": {
             "state": "partial",
             "note": "Isolate aggregate FullDPS fallback using Null Trap with and without a compatible weapon."
+          },
+          "engine": {
+            "state": "partial",
+            "patch": "poe2_1.0",
+            "note": "Rules v3.39: blocked incompatible-weapon FullDPS fallback in lua/engine_bridge.lua (Null Trap + Dagger reports 0 DPS), runtime-patched Trap/TrapTool weaponTypes onto WeaverTrapThrowPlayer, ContingencyPlanPlayer, and DetonatePlayer, and broadened verifier.py and hazard_rotation.py to enforce WeaponRequirements=61 across all 11 Trap weapon skills including unarmed builds. Rule remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_trap_weapon_eligibility_blocks_null_trap_dagger_fulldps_and_all_11_skills"
           }
         },
         "next": "Constrain compatible direct actions at import and after gear changes. Test inactive sets, granted secondary hits and trigger containers independently."
@@ -7223,8 +7243,9 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Ignited Ground earns nothing. The flame ramps up, burns on while the player refuels and starts again after a dodge.",
-            "test": "tests/test_paid_triggers.py::test_the_flame_ramps_up_burns_on_and_counts_from_one_again"
+            "note": "Rules v3.39: official boss and map encounters start Incinerate cold at fuel = 0.0 s (opening_fuel gated behind official_credit), filter unaffordable spenders (mana_cost <= stats.mana) before max() in compounding_burn(), preserve unrelated Curse/Offering overhead and upkeep when a different skill refuels Incinerate, and enforce one_button in _with_burn(). Rule remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_incinerate_cold_opening_fuel_spender_filter_upkeep_and_one_button",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -7233,8 +7254,8 @@
           },
           "trainer": {
             "state": "partial",
-            "note": "A build pays the ramp and the refuelling casts. Without another skill to spend mana on it deals no damage.",
-            "test": "tests/test_paid_triggers.py::test_incinerate_waits_for_the_mana_and_the_casts_that_make_its_fuel"
+            "note": "Rules v3.39: Incinerate starts empty on encounter entry and after portal deaths officially, requires an affordable spender skill, respects 1-button restrictions, and keeps unrelated Curse/Offering time and mana upkeep billed.",
+            "test": "tests/test_v339_rules.py::test_incinerate_cold_opening_fuel_spender_filter_upkeep_and_one_button"
           },
           "optimizer": {
             "state": "partial",
@@ -7515,8 +7536,8 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Pays the time on the spike, the revival and the mana, which comes from the budget shared with curses. Casting time and a killed spike are still free.",
-            "test": "tests/test_paid_triggers.py::test_an_offering_takes_skeletons_out_of_the_army"
+            "note": "Rules v3.39: trainer and verifier now charge Pain Offering cast time, enforce 1-button restrictions and unreserved-mana pool feasibility, and recognize Lich Unwilling Offering (node 36863).",
+            "test": "tests/test_v339_rules.py::test_pain_offering_bills_cast_time_enforces_one_button_pool_and_unwilling_offering"
           },
           "pob2": {
             "state": "partial",
@@ -7529,8 +7550,9 @@
           },
           "engine": {
             "state": "partial",
-            "note": "An army of Skeletons that is paid beside another main skill loses its own share of the damage since rules v3.18.",
-            "test": "tests/test_paid_triggers.py::test_an_offering_takes_skeletons_out_of_the_army"
+            "note": "Rules v3.39: excluded Pain Offering (skewered > 0 / Offering) from gw.is_minion cast-time and 1-button exemptions in rotation_optimizer.py and verifier.py, billed real cast_t / dur_t cast-time overhead, enforced offering mana_cost <= mana_unreserved, and supported Lich Unwilling Offering (PassiveSkills[6900], graph ID 36863) in offering.py. Rule remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_pain_offering_bills_cast_time_enforces_one_button_pool_and_unwilling_offering",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Find more boss fights that show how long the spike stands. Spare Skeletons of another type can take every place on the spike (free setting \"Exclude from targeting\" or Sacrificial Lamb), worth up to 1.16 if Muster still counts them. Find out which Skeleton the spike takes first. If the free Warriors of a sceptre can take it, part of the loss comes back."
@@ -8858,13 +8880,19 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Maps solve for the share of firing since the last fight. Boss fights count the reloaded bolts.",
-            "test": "tests/test_audited_prices.py::test_a_boss_fight_starts_with_one_reloaded_clip"
+            "note": "Rules v3.39: removed free HEAD_START = 1.0 s opening clip credit officially (clip_head_start gated behind official_credit), wired ChanceToNotConsumeAmmo (effective_bolt_count / clip_consume_factor), replaced reloads[-12:] truncation with window-time pruning across Python/C/Rust (ABI v4, bit-exact parity), and updated _cold_clip to honor the 4 s Rapid Clip vs 8 s Fresh Clip window and full clip cycle time. Rule remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_clip_support_cold_start_no_consume_window_pruning_and_parity",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
-            "note": "The bridge reads the bonus from the multiplier that Preview fills in.",
-            "test": "tests/test_audited_prices.py::test_a_clip_bonus_counts_only_bolts_that_were_fired"
+            "note": "Rules v3.39: bridge exports effectiveBoltCount and chanceToNotConsumeAmmo alongside Fresh/Rapid Clip multipliers; audit.py replaced dead multiplierBoltsReloadedPer6Seconds with multiplierBoltsReloadedPer4Seconds.",
+            "test": "tests/test_v339_rules.py::test_clip_support_cold_start_no_consume_window_pruning_and_parity"
+          },
+          "trainer": {
+            "state": "partial",
+            "note": "Rules v3.39: official boss and map simulations start cold with zero free pre-loaded clip credit and keep Python/C/Rust bit-exact parity across ABI v4.",
+            "test": "tests/test_v339_rules.py::test_clip_support_cold_start_no_consume_window_pruning_and_parity"
           }
         }
       }
@@ -9811,13 +9839,14 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Speeds, hits and attack time come from the client. The waiting time, the room around the player, the number of packs and the 45% at which a build waits for its shield are assumptions. The interval of map bosses rests mostly on ladder boss film.",
-            "test": "tests/test_audited_prices.py::test_life_counts_before_a_build_waits_for_its_shield"
+            "note": "Rules v3.39: fixed stale waystone_t1 boss hit_interval from 1.4 s to 4.3 s (MAP_BOSS_HIT_SECONDS) and applied PoE2 1.0.1 Irradiated Lv80 monster damage (+2.96%, 333.78/324.19) and Lv80 accuracy scaling across Python and C map_suite_run_c with bit-exact parity. Rule remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_map_monster_contact_t1_boss_interval_and_irradiated_lv80_scaling",
+            "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "partial",
-            "note": "Maps no longer reject ordinary life builds.",
-            "test": "tests/test_audited_prices.py::test_an_ordinary_life_build_survives_t15_and_a_fragile_one_does_not"
+            "note": "Rules v3.39: map suite reflects 4.3 s waystone_t1 boss cadence and Lv80 Irradiated monster damage and accuracy across Python and native C kernels.",
+            "test": "tests/test_v339_rules.py::test_map_monster_contact_t1_boss_interval_and_irradiated_lv80_scaling"
           }
         }
       }
@@ -12068,7 +12097,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client: KeywordPopups 104 \"Your Trap Limit is 5\", KeywordPopups 416 on shared limits, GameConstants TrapBaseLimit, Mods 1531, 1532, 1929 and 15757, passive 707 Clever Construction, GrantedEffectStatSets 988.",
+        "source": "PoE2 1.0.1 client (Steam 27643583): KeywordPopups 104 (\"Your Trap Limit is 7\" in 1.0.1, 5 in 1.0.0), KeywordPopups 416 on shared limits, GameConstants TrapBaseLimit, Mods 1531, 1532, 1932 (TrapImplicitGlobalLimit1) and 15766 (AbyssModTrapUlamanSuffixTrapLimit / of Ulaman), passive 707 Clever Construction, GrantedEffectStatSets 988.",
         "url": "https://poe2db.tw/us/Contingency_Plan",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -12085,8 +12114,9 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Repeats after a rearm stop at the limit. Second traps in turn share it with one second of waiting for each throw, behind their own rule. Contingency Plan is not counted.",
-            "test": "tests/test_hazard_rotation.py::test_the_limit_removes_the_oldest_trap_of_the_main_skill"
+            "note": "Rules v3.39: hazard_rotation.traps_in_turn() now caps primary trap hits proportionally (trap_limit / total_lying) when room < 0 instead of allowing uncapped primary throws above the shared trap limit. Rule remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_trap_limit_caps_primary_throws_when_room_negative",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -13852,16 +13882,16 @@
         "priority": 1,
         "systems": {
           "engine": {
-            "state": "tested",
+            "state": "partial",
             "patch": "poe2_1.0",
-            "note": "Damage by level, action time and Spirit are corrected in the bridge for every build.",
-            "test": "tests/test_captured_monsters.py::test_level_scaling_reaches_only_the_physical_damage_of_attacks"
+            "note": "Rules v3.39: gated the PoE2 1.0.0 Bind Spectre Spirit discount in lua/engine_bridge.lua behind ENGINE_SPECTRE_SPIRIT_DISCOUNT synced to official_credit.allowed(\"captured_monster_values\", \"spirit\") (disabled officially while the rule remains unverified_hypothesis; conservative monsterAllyDamageTable damage fix and animation-length cast times remain unconditional).",
+            "test": "tests/test_v339_rules.py::test_elemental_conflux_zero_spirit_swap_blocked_and_spectre_spirit_gated"
           },
           "trainer": {
-            "state": "tested",
+            "state": "partial",
             "patch": "poe2_1.0",
-            "note": "The army is sized with the Spirit of 1.0.",
-            "test": "tests/test_captured_monsters.py::test_bind_spectre_costs_the_spirit_of_1_0"
+            "note": "Rules v3.39: official builds use Preview baseline Spectre Spirit cost until mid-tier 1.0.1 Spirit tooltips verify the curve; experimental mode enables the 1.0.0 Spirit discount via official_credit.",
+            "test": "tests/test_v339_rules.py::test_elemental_conflux_zero_spirit_swap_blocked_and_spectre_spirit_gated"
           },
           "pob2": {
             "state": "missing",

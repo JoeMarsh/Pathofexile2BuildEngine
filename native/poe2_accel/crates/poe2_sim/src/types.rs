@@ -10,7 +10,7 @@ pub const MAX_PHASE_BREAKS: usize = 16;
 pub const MAX_CLIP_PARTS: usize = 16;
 pub const MAX_FRESH_BURNS: usize = 64;
 pub(crate) const MAX_LANDING_INTERNAL: usize = 64;
-pub(crate) const MAX_CLIP_RELOADS_INTERNAL: usize = 16;
+pub(crate) const MAX_CLIP_RELOADS_INTERNAL: usize = 64;
 pub(crate) const MAX_STAGGER_ITEMS_INTERNAL: usize = 256;
 
 #[repr(C)]
@@ -286,6 +286,10 @@ pub struct BossTrialParams {
     pub ghost_timer_runs_at_cap: i32,
     pub reset_ghost_shrouds: i32,
     pub _pad_gd: i32,
+
+    pub clip_consume_factor: f64,
+    pub clip_head_start: i32,
+    pub _pad_clip: i32,
 }
 
 impl Default for BossTrialParams {
@@ -576,6 +580,11 @@ pub struct MapRunParams {
     pub ghost_shroud_interval: f64,
     pub ghost_timer_runs_at_cap: i32,
     pub _pad_gd: i32,
+
+    pub stats_clip_window: f64,
+    pub stats_clip_cycle_s: f64,
+    pub rare_clip_window: f64,
+    pub rare_clip_cycle_s: f64,
 }
 
 impl Default for MapRunParams {
@@ -617,10 +626,10 @@ const _: () = assert!(core::mem::size_of::<ScriptMoveC>() == 40);
 const _: () = assert!(core::mem::size_of::<ScriptActionC>() == 424);
 const _: () = assert!(core::mem::size_of::<ScriptBarrageC>() == 56);
 const _: () = assert!(core::mem::size_of::<BossScriptC>() == 13744);
-const _: () = assert!(core::mem::size_of::<BossTrialParams>() == 1672);
+const _: () = assert!(core::mem::size_of::<BossTrialParams>() == 1688);
 const _: () = assert!(core::mem::size_of::<BossTrialResult>() == 72);
 const _: () = assert!(core::mem::size_of::<MapPlanPackC>() == 48);
-const _: () = assert!(core::mem::size_of::<MapRunParams>() == 2648);
+const _: () = assert!(core::mem::size_of::<MapRunParams>() == 2680);
 const _: () = assert!(core::mem::size_of::<MapRunResult>() == 136);
 
 // =========================================================================
@@ -762,13 +771,39 @@ pub(crate) fn flask_fraction(instant: f64, duration: f64, seconds: f64) -> f64 {
 }
 
 #[inline]
-pub(crate) fn cold_clip(seconds: f64, gap: f64, bonus: f64) -> f64 {
+pub(crate) fn cold_clip(
+    seconds: f64,
+    gap: f64,
+    bonus: f64,
+    window: f64,
+    clip_cycle_s: f64,
+) -> f64 {
     if bonus <= 0.0 || seconds <= 0.0 || gap <= 0.0 {
         return seconds;
     }
     let full = seconds * (1.0 + bonus);
     let b = gap - full;
-    (sqrt_f64(b * b + 4.0 * (1.0 + bonus) * full * gap) - b) / (2.0 * (1.0 + bonus))
+    let t_share = (sqrt_f64(b * b + 4.0 * (1.0 + bonus) * full * gap) - b) / (2.0 * (1.0 + bonus));
+    if window <= 0.0 {
+        return t_share;
+    }
+    let t_cold = if clip_cycle_s > 0.0 {
+        if full <= clip_cycle_s {
+            full
+        } else {
+            clip_cycle_s + (full - clip_cycle_s) / (1.0 + bonus)
+        }
+    } else {
+        full
+    };
+    if t_cold <= t_share {
+        return t_share;
+    }
+    let carry = 1.0 - gap / window;
+    if carry <= 0.0 {
+        return t_cold;
+    }
+    carry * t_share + (1.0 - carry) * t_cold
 }
 
 #[inline]

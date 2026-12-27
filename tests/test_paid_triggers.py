@@ -130,16 +130,19 @@ def _burn(**kw):
 
 
 def test_the_flame_ramps_up_burns_on_and_counts_from_one_again():
-    fight = _burn(channel=2.1).fight()
+    # Official mode starts with an empty fuel tank (0 free pre-fight Mana fuel).
+    cold = _burn(channel=2.1).fight()
+    assert cold.fuel == 0.0 and not cold.channelling
+    fight = _burn(channel=2.1).fight(start_full=True)
     seen = [fight.tick() for _ in range(28)]
     assert seen[:6] == [0, 0, 0, 0, 1, 2], "it ignites from 50% Flammability"
     assert seen[-1] == 24 and fight.count == 0
     after = [fight.tick() for _ in range(round(4 / BURN_TICK))]
     assert after[:24] == [24] * 24 and after[25:28] == [25, 26, 27], "it burns on until the next use beats it"
-    empty = _burn(mana=0.).fight()
+    empty = _burn(mana=0.).fight(start_full=True)
     seen = [empty.tick() for _ in range(round(10 / BURN_TICK))]
     assert max(seen) == 62 and seen[66 + round(3.9 / BURN_TICK)] == 62 and seen[-1] == 0, "no mana, no second use"
-    rolled = _burn().fight()
+    rolled = _burn().fight(start_full=True)
     for _ in range(28):
         rolled.tick()
     assert [rolled.tick(free=False) for _ in range(4)] == [24] * 4 and rolled.count == 0
@@ -251,7 +254,11 @@ def test_an_offering_takes_skeletons_out_of_the_army(gd, worker):
         assert skewered_army(groups) == pytest.approx(share) and share < 1
         paid = evaluate_paid_boss_cycle(gd.find_gem("Skeletal Sniper"), [], ev.stats, groups, gd)
         alone = evaluate_paid_boss_cycle(gd.find_gem("Skeletal Sniper"), [], ev.stats, groups[:1], gd)
-        assert paid.realized_paid_dps == pytest.approx(share * alone.realized_paid_dps, rel=.02)
+        # Rules v3.39: Pain Offering now bills its 0.6s cast-time overhead in addition to skewered Skeleton loss.
+        assert paid.utility_overhead_frac > 0.05
+        assert paid.realized_paid_dps == pytest.approx(
+            share * (1.0 - paid.utility_overhead_frac) * alone.realized_paid_dps, rel=.02
+        )
 
 
 def test_an_offering_that_empties_the_army_is_not_cast(gd):

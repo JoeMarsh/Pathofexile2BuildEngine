@@ -311,7 +311,10 @@ def restore_priced_build(worker, gd, economy, a, keep_jewel=False):
             ev = worker.evaluate_spec(spec)
         _check_eval(ev)
         paid = round(measured[1])
-        mult = report.freeze_duty_cycle.duty_cycle_mult * paid / max(1., report.witnessed_effective_dps)
+        if ev is measured[0]:
+            mult = paid / max(1., float(ev.stats.effective_dps or 0.0))
+        else:
+            mult = report.freeze_duty_cycle.duty_cycle_mult * paid / max(1., report.witnessed_effective_dps)
         report.witnessed_effective_dps = paid
     if combo and combo.mechanic == "freeze" and report.freeze_duty_cycle.primer_skill_name != combo.partner_skill:
         raise Rejected("unwitnessed_freeze_partner")

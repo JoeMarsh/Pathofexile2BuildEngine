@@ -638,7 +638,7 @@ def _run_map_native_mirror(
     has_blasphemy_map = "blasphemy" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
     has_hoc_map = "hand of chayula" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
     has_off_curse_map = bool(buffs_low & _off_curses_map) and not getattr(stats, "cannot_apply_curses", False)
-    pack_curse_factor = (0.92 if has_hoc_map else sim._hand_curse_on_packs(stats)) if (has_off_curse_map and not has_blasphemy_map) else 1.0
+    pack_curse_factor = sim._pack_curse_factor(stats, buffs_low)
     map_curse_up = 0.0 if getattr(stats, "cannot_apply_curses", False) else (1.0 if has_blasphemy_map else (0.75 if has_hoc_map else 0.30))
     if device:
         map_curse_up *= 1 - device["curseLoss"]

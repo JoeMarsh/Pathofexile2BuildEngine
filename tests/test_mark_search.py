@@ -264,9 +264,9 @@ def test_snipe_search_rebuilds_legal_weighted_winner(gd):
         assert choice["dps"] == trials[SNIPER, ICE]["dps"] < checked.stats.effective_dps
         assert choice["mapping"] and not trials["Freezing Mark", THUNDER]["mapping"]
         # This archive's channel costs 197.68 mana/s against a 964 pool and
-        # 52.1/s recovery. Its previously unpaid 75.6% ground cannot persist.
+        # 52.1/s recovery. Official mode grants zero unverified Charged Mark Shocked Ground.
         assert checked.stats.mana_cost == 0 < checked.stats.mana_per_second_cost
-        assert choice["groundPct"] == pytest.approx(26.0, abs=.1)
+        assert "groundPct" not in choice
         assert not spec["config"].get("conditionEnemyShocked")
         assert checked.stats.current_rage == spec["config"]["multiplierRage"] < checked.stats.maximum_rage
     finally:

@@ -99,6 +99,17 @@ def _names(group):
     return [g["name"] for g in group.get("gems", []) if g.get("enabled", True)]
 
 
+def _find_sniper_mark_gem(skills):
+    """Locate (group, gem_dict) for Sniper's Mark in any enabled socket (standalone, Called Shots, Hand of Chayula)."""
+    for g in skills:
+        if not g.get("enabled", True):
+            continue
+        for gem_d in g.get("gems", ()):
+            if gem_d.get("enabled", True) and gem_d.get("name") == SNIPER:
+                return g, gem_d
+    return None, None
+
+
 def _options(gd, gem, spec, ev, one_button):
     """Use only regular sockets. Never displace a skill or edit a trigger container."""
     skills = spec["skills"]
@@ -196,7 +207,7 @@ def _legal(ev, mark, herald):
     return (
         st.spirit_unreserved >= -1e-4 and not st.disabled_item_slots
         and st.str_val >= st.req_str and st.dex_val >= st.req_dex and st.int_val >= st.req_int
-        and (not mark or any(w.is_mark and w.gem_name == mark for w in ev.group_witnesses))
+        and (not mark or any((w.is_mark and w.gem_name == mark) or (w.is_meta and mark in (w.gems or ())) for w in ev.group_witnesses))
         and (not herald or any(w.is_herald and w.gem_name == herald for w in ev.group_witnesses))
     )
 
@@ -276,7 +287,7 @@ def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expec
             return (curve.paid.realized_paid_dps, int(result.stats.minimum_rage))
         return priced.dps, math.floor(priced.trace.mean + 1e-8)
 
-    suspended = suspend_mark_buffs(skills)
+    suspended = suspend_mark_buffs(skills, include_sniper=True)
     sync_main_skill_stat_set(candidate, gem, offense_profile, game_data=gd)
     neutral = probe(skills, candidate["config"])
     if not _legal(neutral, mark, herald):
@@ -288,6 +299,9 @@ def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expec
         one_button, supports, gd,
     )
     restore_earned_mark_buffs(suspended, freeze, neutral, one_button)
+    sniper_group, sniper_gem = _find_sniper_mark_gem(skills) if mark == SNIPER else (None, None)
+    if mark == SNIPER and sniper_gem is not None:
+        sniper_gem["enableGlobal1"] = True
     if require_activation and any(not g["enableGlobal1"] for g in suspended):
         return None
     candidate["config"] = cfg
@@ -313,9 +327,12 @@ def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expec
             on = probe(skills, cfg)
     shock_pct = None
     if mark == SNIPER:
+        from poe2_engine import official_credit
         paid = evaluate_paid_boss_cycle(gem, supports, on.stats, on.group_witnesses,
                                         game_data=gd, one_button=one_button)
-        group = next(g for g in skills if _names(g)[:1] == [SNIPER])
+        group, s_gem = sniper_group, sniper_gem
+        if group is None or s_gem is None:
+            return None
         st = neutral.stats
         crit = st.crit_chance * (st.hit_chance / 100 if st.skill_flags.get("attack") else 1)
         if crit <= 0:
@@ -324,7 +341,18 @@ def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expec
         period = release_period(gem, main, st.speed)
         rate = (1 / period if period else st.speed) * (1 - paid.utility_overhead_frac)
         rate *= contact_cycle(paid, on.stats).mana_throttle_mult
-        states = sniper_states(crit, rate, "Eternal Mark" in _names(group))
+        eternal_linked = "Eternal Mark" in _names(group)
+        eternal_paid = bool(
+            eternal_linked
+            and official_credit.allowed(
+                "snipers_mark_activation_reward",
+                "preserved_activation",
+                actor=SNIPER,
+                action="Eternal Mark",
+                source="mark_search",
+            )
+        )
+        states = sniper_states(crit, rate, eternal_paid)
         # The ground adds nothing to a boss that the player's own hits keep Shocked.
         share = 0.0
         if "Charged Mark" in _names(group) and not mapping and not cfg.get("conditionEnemyShocked"):
@@ -345,10 +373,10 @@ def measure_socket_setup(worker, gd, candidate, gem, supports, one_button, expec
                     continue
                 if key not in prices:
                     state_cfg = dict(cfg, conditionEnemyShocked=True) if key[1] else cfg
-                    group["gems"][0]["enableGlobal1"] = marked
+                    s_gem["enableGlobal1"] = marked
                     prices[key], _ = price(probe(skills, state_cfg), state_cfg)
                 weighted += part * prices[key]
-        group["gems"][0]["enableGlobal1"] = True
+        s_gem["enableGlobal1"] = True
         dps = weighted
     if dps <= 0 or not math.isfinite(dps):
         return None

@@ -567,7 +567,7 @@ MAP_PROFILES: dict[str, MapProfile] = {
         boss_profile=BossProfile(
             name="T1 Map Boss",
             hp=320_000.0,
-            hit_interval=1.4,
+            hit_interval=MAP_BOSS_HIT_SECONDS,
             base_phys_hit=360.0,
             base_ele_hit=560.0,
             base_chaos_hit=160.0,
@@ -1137,41 +1137,91 @@ def _pack_option_coverage(opt):
     return primary + opt.partner_hit_share * (partner - primary)
 
 
-def _cold_clip(seconds: float, gap: float, bonus: float) -> float:
-    """Fight time when only bolts fired lately were reloaded lately, from the time at the bonus of steady fire.
+def _clip_cold_params(stats: BuildStats) -> tuple[float, float]:
+    """Return `(window_s, clip_cycle_s)` for `_cold_clip` (4s Rapid Clip vs 8s Fresh Clip, plus full-clip firing time)."""
+    parts = getattr(stats, "clip_parts", None) or ()
+    wins = [float(w) for w, _ in parts if float(w) > 0.0]
+    window = min(wins) if wins else 8.0
+    rate = float(getattr(stats, "firing_rate", 0.0) or 0.0)
+    raw_size = max(0.0, float(getattr(stats, "bolt_count", 0.0) or 0.0))
+    eff_size = float(getattr(stats, "effective_bolt_count", 0.0) or 0.0)
+    if eff_size <= 0.0 and raw_size > 0.0:
+        no_consume = min(99.0, max(0.0, float(getattr(stats, "chance_to_not_consume_ammo", 0.0) or 0.0)))
+        eff_size = raw_size / max(0.01, 1.0 - no_consume / 100.0)
+    cycle_s = (eff_size / rate) if (eff_size > 0.0 and rate > 0.0) else 0.0
+    return window, cycle_s
 
-    The share of the bonus is the share of firing in the time since the last fight, t / (t + gap).
-    """
-    if bonus <= 0 or seconds <= 0 or gap <= 0:
+
+def _cold_clip(
+    seconds: float,
+    gap: float,
+    bonus: float,
+    window: float = 0.0,
+    clip_cycle_s: float = 0.0,
+) -> float:
+    """Fight time when only bolts fired lately were reloaded lately, respecting 4s Rapid Clip vs 8s Fresh Clip expiry."""
+    if bonus <= 0.0 or seconds <= 0.0 or gap <= 0.0:
         return seconds
-    full = seconds * (1 + bonus)
+    full = seconds * (1.0 + bonus)
     b = gap - full
-    return (math.sqrt(b * b + 4 * (1 + bonus) * full * gap) - b) / (2 * (1 + bonus))
+    t_share = (math.sqrt(b * b + 4.0 * (1.0 + bonus) * full * gap) - b) / (2.0 * (1.0 + bonus))
+    if window <= 0.0:
+        return t_share
+    if clip_cycle_s > 0.0:
+        t_cold = full if full <= clip_cycle_s else clip_cycle_s + (full - clip_cycle_s) / (1.0 + bonus)
+    else:
+        t_cold = full
+    if t_cold <= t_share:
+        return t_share
+    carry = 1.0 - gap / window
+    if carry <= 0.0:
+        return t_cold
+    return carry * t_share + (1.0 - carry) * t_cold
+
+
+def _clip_head_start_allowed() -> bool:
+    return bool(_official_credit.allowed(
+        "clip_support_firing_share",
+        "opening_reload",
+        actor="Crossbow Clip",
+        action="boss_start",
+        source="sim",
+    ))
 
 
 class _ClipClock:
     """Fires and reloads one clip after the other, for supports that count the bolts reloaded in the last seconds.
 
-    A fight begins with what the player can prepare alone, without an enemy: one clip, reloaded a second before the
-    start. While the boss is immune nothing is fired.
+    Official mode starts cold (`reloads = []`) rather than crediting an unverified pre-fight full-clip reload
+    (`clip_support_firing_share`), accounts for `ChanceToNotConsumeAmmo` (`EffectiveBoltCount`) so reload frequency
+    never inflates `more / steady > 1.0`, and prunes reload history by window time rather than `[-12:]`.
     """
 
     HEAD_START = 1.0
     __slots__ = (
         "size", "ammo", "rate", "reload", "parts", "_parts_scaled",
-        "steady", "firing_share", "_half_size", "time", "reloading", "reloads",
+        "steady", "firing_share", "consume_factor", "head_start", "_max_window",
+        "_half_size", "time", "reloading", "reloads",
     )
 
-    def __init__(self, stats: BuildStats) -> None:
-        self.size = self.ammo = max(1.0, stats.bolt_count)
-        self._half_size = 0.5 * self.size
+    def __init__(self, stats: BuildStats, *, head_start: bool | None = None) -> None:
+        raw_size = max(1.0, float(stats.bolt_count))
+        eff_size = float(getattr(stats, "effective_bolt_count", 0.0) or 0.0)
+        if eff_size < raw_size:
+            no_consume = min(99.0, max(0.0, float(getattr(stats, "chance_to_not_consume_ammo", 0.0) or 0.0)))
+            eff_size = raw_size / max(0.01, 1.0 - no_consume / 100.0) if no_consume > 0.0 else raw_size
+        self.size = self.ammo = raw_size
+        self._half_size = 0.5 * raw_size
+        self.consume_factor = raw_size / eff_size
         self.rate, self.reload = stats.firing_rate, stats.effective_reload_time or stats.reload_time
         self.parts = stats.clip_parts
-        self._parts_scaled = tuple((window, percent / 100) for window, percent in stats.clip_parts)
-        self.steady = 1 + stats.clip_bonus
-        self.firing_share = self.size / self.rate / (self.size / self.rate + self.reload)
+        self._parts_scaled = tuple((window, percent / 100.0) for window, percent in stats.clip_parts)
+        self._max_window = max((float(w) for w, _ in self._parts_scaled), default=8.0)
+        self.steady = 1.0 + stats.clip_bonus
+        self.firing_share = eff_size / self.rate / (eff_size / self.rate + self.reload)
+        self.head_start = _clip_head_start_allowed() if head_start is None else bool(head_start)
         self.time, self.reloading = 0.0, 0.0
-        self.reloads = [(-self.HEAD_START, self.size)]
+        self.reloads = [(-self.HEAD_START, self.size)] if self.head_start else []
 
     @classmethod
     def of(cls, stats: BuildStats) -> _ClipClock | None:
@@ -1180,7 +1230,7 @@ class _ClipClock:
     def advance(self, dt: float, firing: float) -> float:
         """Damage in this step relative to steady fire. `firing` is the share of the step in which the player shoots."""
         total = 0.0
-        step_dt = dt / 4
+        step_dt = dt / 4.0
         time = self.time
         reloading = self.reloading
         ammo = self.ammo
@@ -1189,18 +1239,19 @@ class _ClipClock:
         reload_t = self.reload
         reloads = self.reloads
         parts_scaled = self._parts_scaled
+        max_window = self._max_window
         steady = self.steady
         firing_share = self.firing_share
-        ammo_drain = self.rate * dt / 4 * firing if firing > 0 else 0.0
+        ammo_drain = self.rate * step_dt * firing * self.consume_factor if firing > 0.0 else 0.0
         for _ in range(4):
             time += step_dt
-            if reloading > 0:
+            if reloading > 0.0:
                 reloading -= step_dt
-                if reloading <= 0:
+                if reloading <= 0.0:
                     reloads.append((time, size - ammo))
                     ammo = size
                 continue
-            if firing <= 0:
+            if firing <= 0.0:
                 if ammo < half_size:  # a pause is used to reload
                     reloading = reload_t
                 continue
@@ -1210,13 +1261,16 @@ class _ClipClock:
                 for at, n in reloads:
                     if time - at < window:
                         s += n
-                more *= 1 + pct_scale * s
-            total += more / steady / firing_share / 4
+                more *= 1.0 + pct_scale * s
+            total += more / steady / firing_share / 4.0
             ammo -= ammo_drain
-            if ammo <= 0:
+            if ammo <= 0.0:
                 ammo, reloading = 0.0, reload_t
-        if len(reloads) > 12:
-            self.reloads = reloads[-12:]
+        if reloads:
+            reloads = [item for item in reloads if time - item[0] < max_window]
+            if len(reloads) > 64:
+                reloads = reloads[-64:]
+        self.reloads = reloads
         self.time = time
         self.reloading = reloading
         self.ammo = ammo
@@ -1865,11 +1919,19 @@ def _map_burn(gem: Any, *stats: Any) -> Any:
     return next((s.burn for s in stats if s is not None and s.burn is not None), None)
 
 
-def _with_burn(evaluation: EvaluationResult, main_gem: GemInfo | None, share: float) -> tuple[BuildStats, float]:
+def _with_burn(
+    evaluation: EvaluationResult,
+    main_gem: GemInfo | None,
+    share: float,
+    *,
+    one_button: bool = False,
+) -> tuple[BuildStats, float]:
     """Give Incinerate its real damage over time, and charge its share of a full burn if the caller has not."""
     stats = evaluation.stats
     if main_gem is None or stats.burn is not None or not requires_mana_fuel_spending(main_gem):
         return stats, share
+    if one_button:
+        return stats, 0.0 if (share >= 1.0 and stats.ignite_dps > 0 and stats.effective_dps >= 0.9 * stats.ignite_dps) else share
     burn = _combat_mechanics.compounding_burn(
         stats, getattr(evaluation, "group_witnesses", None) or (),
         _rotation_optimizer.SUSTAINED_BOSS_HORIZON_SECONDS, _rotation_optimizer.WEAPON_OR_SKILL_SWAP_SECONDS,
@@ -2495,7 +2557,14 @@ class _PreparedBossSetup:
 
         mana_gain = (max(0.0, stats.mana_regen) + max(0.0, stats.mana_leech_rate)
                      + max(0.0, stats.mana_on_hit_rate)) * dt
-        upkeep = 0.0 if (blood_magic or has_infernal_flame or stats.burn) else stats.upkeep_mana * dt
+        if blood_magic or has_infernal_flame:
+            upkeep = 0.0
+        elif stats.burn:
+            # Only exclude the upkeep already paid by Incinerate's own fuel spender; keep other Curse/Offering upkeep!
+            sp_upkeep = float(getattr(stats.burn, "spender_upkeep_mana", 0.0) or 0.0)
+            upkeep = max(0.0, stats.upkeep_mana - sp_upkeep) * dt
+        else:
+            upkeep = stats.upkeep_mana * dt
         mana_gain -= upkeep
         self.mana_gain = mana_gain
         self.upkeep = upkeep
@@ -4362,11 +4431,8 @@ def _simulate_interleaved_waystone_route(
     if pack_gem is not None and "payoff" in set(pack_gem.tags) and sk_up_pack == 0.72 and not getattr(stats, "projectiles_not_fired", False):
         sk_up_pack = 1.0
     meta_dps_pack = honest_meta_dps_multiplier(pack_gem, stats, for_pack=True)
-    _off_curses_map = {"despair", "elemental weakness", "vulnerability", "flammability", "conductivity", "hypothermia"}
     has_blasphemy_map = "blasphemy" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
-    has_hoc_map = "hand of chayula" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
-    has_off_curse_map = bool(buffs_low & _off_curses_map) and not getattr(stats, "cannot_apply_curses", False)
-    pack_curse_factor = 1.0 if (not has_off_curse_map or has_blasphemy_map) else (0.92 if has_hoc_map else _hand_curse_on_packs(stats))
+    pack_curse_factor = _pack_curse_factor(stats, buffs_low)
     delivered_pack_dps = max(
         1.0,
         stats.effective_dps * sg_pack * meta_dps_pack * sk_up_pack * pack_rot * pack_curse_factor * pack_res_mult,
@@ -5318,19 +5384,47 @@ def _cooldown_clear_seconds(gem, stats: BuildStats, walk_s: float) -> float:
     return min(7.5, max(interval - walk_s, interval * (0.72 if stats.speed < 0.35 else 0.50)))
 
 
+_ACTIVE_OFFENSIVE_CURSES = frozenset({
+    "despair", "elemental weakness", "vulnerability", "flammability", "conductivity", "hypothermia",
+})
+
+
 def _hand_curse_on_packs(stats) -> float:
     """What a pack takes of damage that counts a hand-cast curse. Nobody curses each pack by hand.
 
-    0.82 takes the whole curse out of the damage. At the share paid on a boss the damage of the 24 best builds with such a
-    curse is 0.82 of the full one already.
+    - Full un-discounted curse (`curse_by_hand == False`): `0.82` takes out the full curse bonus (~22% avg).
+    - Boss-discounted curse (`curse_by_hand == True`, `manual_curse_boss_uptime = 0.49`): `0.90` takes out
+      the remaining 49% manual curse shred so unstripped white packs never keep free boss-curse DPS.
     """
-    return 1.0 if getattr(stats, "curse_by_hand", False) else 0.82
+    return 0.90 if getattr(stats, "curse_by_hand", False) else 0.82
+
+
+def _pack_curse_factor(stats, buffs_low: set[str] | frozenset[str]) -> float:
+    """Discount manual offensive curses on white packs while checking `blasphemy_curses` per-curse.
+
+    A build running `Blasphemy (Enfeeble)` plus a manual `Despair` or `Elemental Weakness` still discounts
+    the manual offensive curse rather than getting `1.0` globally from `"blasphemy" in buffs_low`.
+    """
+    if getattr(stats, "cannot_apply_curses", False):
+        return 1.0
+    off_active = buffs_low & _ACTIVE_OFFENSIVE_CURSES
+    if not off_active:
+        return 1.0
+    blasp_list = {str(c).strip().lower() for c in (getattr(stats, "blasphemy_curses", None) or ()) if c}
+    if blasp_list:
+        manual_off = off_active - blasp_list
+        if not manual_off:
+            return 1.0
+    elif "blasphemy" in buffs_low:
+        return 1.0
+    if "hand of chayula" in buffs_low:
+        return 0.92
+    return _hand_curse_on_packs(stats)
 
 
 def _prepare_clear_option(opt):
     """Price invariant skill mechanics once. Resistances and pack size vary per map."""
     st = opt.stats
-    _off_curses = {"despair", "elemental weakness", "vulnerability", "flammability", "conductivity", "hypothermia"}
 
     gem = opt.gem
     buffs_low = delivery_buffs(st)
@@ -5352,10 +5446,7 @@ def _prepare_clear_option(opt):
         dps = max(1.0, st.effective_dps * meta_m)
     else:
         dps = max(1.0, st.effective_dps * sg * meta_m * sk_up * rot)
-    has_blasp = "blasphemy" in buffs_low and not getattr(st, "cannot_apply_curses", False)
-    has_hoc = "hand of chayula" in buffs_low and not getattr(st, "cannot_apply_curses", False)
-    has_oc = bool(buffs_low & _off_curses) and not getattr(st, "cannot_apply_curses", False)
-    curse_f = 1.0 if (not has_oc or has_blasp) else (0.92 if has_hoc else _hand_curse_on_packs(st))
+    curse_f = _pack_curse_factor(st, buffs_low)
     min_s = _first_clear_seconds(gem, st, cov, opt.geometry, opt.action_delay_s, opt.mode)
     exp = _compute_exposure_profile(st, gem, cov, geometry=opt.geometry)
     use_s = _use_seconds(gem, st, sk_up * rot)
@@ -5513,6 +5604,7 @@ def _next_pack_fraction(geometry, gap, lateral):
 
 
 IRRADIATED_LIFE = 31_065 / 24_852
+IRRADIATED_DAMAGE = 333.78 / 324.19  # Misc.lua monsterDamageTable[80] / monsterDamageTable[79] (+2.96%)
 
 
 def _replace_boss_profile_hits(
@@ -5522,11 +5614,22 @@ def _replace_boss_profile_hits(
     base_chaos_hit: float,
     slam_ele: float,
     slam_chaos: float,
+    *,
+    base_phys_hit: float | None = None,
+    slam_phys: float | None = None,
+    enemy_accuracy: float | None = None,
+    enemy_level: int | None = None,
 ) -> BossProfile:
     return BossProfile(
-        bp.name, hp, bp.hit_interval, bp.base_phys_hit, base_ele_hit, base_chaos_hit,
-        bp.slam_interval, bp.slam_phys, slam_ele, slam_chaos, bp.timeout_seconds,
-        bp.phases, bp.phase_thresholds, bp.enemy_accuracy, bp.enemy_level,
+        bp.name, hp, bp.hit_interval,
+        bp.base_phys_hit if base_phys_hit is None else base_phys_hit,
+        base_ele_hit, base_chaos_hit,
+        bp.slam_interval,
+        bp.slam_phys if slam_phys is None else slam_phys,
+        slam_ele, slam_chaos, bp.timeout_seconds,
+        bp.phases, bp.phase_thresholds,
+        bp.enemy_accuracy if enemy_accuracy is None else enemy_accuracy,
+        bp.enemy_level if enemy_level is None else enemy_level,
         bp.scripted_post_phase_attack, bp.mobility_uptime_melee, bp.mobility_uptime_ranged,
         bp.arena_dot_dps, bp.retries_allowed, bp.survivable_heavy_phys,
         bp.survivable_heavy_ele, bp.survivable_heavy_chaos, bp.script,
@@ -5538,18 +5641,27 @@ def _device_profile(plan, scenario):
     base = MAP_PROFILES["waystone_t15"]
     # Encounter estimates, independent of player damage. Potency is a proxy
     # for durability, never a blanket multiplier on player rewards.
-    # Irradiated means one monster level more, once. Level 80 has 25% more life than level 79.
-    hp = e["life"] * e["potency"] * (IRRADIATED_LIFE if plan["irradiated"] else 1)
+    # Irradiated means one monster level more, once: Lv80 has +25% life, +2.96% damage, and Lv80 accuracy.
+    is_irr = bool(plan["irradiated"])
+    hp = e["life"] * e["potency"] * (IRRADIATED_LIFE if is_irr else 1.0)
+    dmg_m = IRRADIATED_DAMAGE if is_irr else 1.0
     bp = base.boss_profile
+    irr_lvl = bp.enemy_level + (1 if is_irr else 0)
+    irr_acc = _monster_accuracy(irr_lvl, bp.enemy_accuracy) if is_irr else bp.enemy_accuracy
     boss = _replace_boss_profile_hits(
         bp, bp.hp * hp * (1 + .12 * plan["overseers"] + .08 * e["bossMods"]),
-        bp.base_ele_hit, bp.base_chaos_hit, bp.slam_ele, bp.slam_chaos,
+        bp.base_ele_hit * dmg_m, bp.base_chaos_hit * dmg_m,
+        bp.slam_ele * dmg_m, bp.slam_chaos * dmg_m,
+        base_phys_hit=bp.base_phys_hit * dmg_m,
+        slam_phys=bp.slam_phys * dmg_m,
+        enemy_accuracy=irr_acc,
+        enemy_level=irr_lvl,
     )
     mp = MapProfile(
         "T15 " + plan["preset"], len(plan["packs"]),
         round(base.mobs_per_pack * e["pack"]), base.mob_hp * hp,
         plan["rares"], base.rare_hp * hp,
-        base.distance_between_packs, base.pack_hit, base.rare_burst_hit, boss,
+        base.distance_between_packs, base.pack_hit * dmg_m, base.rare_burst_hit * dmg_m, boss,
     )
     sc = MapScenario(
         scenario.id, scenario.label, scenario.weight, scenario.route_area,
@@ -5614,7 +5726,8 @@ class _PreparedRareBundle:
         "rare_burn", "rare_use_s", "rare_fresh", "rare_crits",
         "rare_life_income", "rare_es_leech", "rare_mana_regen",
         "rare_leech", "rare_leech_runs",
-        "rare_clip_bonus", "rare_ailment_seconds", "rare_life_leech_rate",
+        "rare_clip_bonus", "rare_clip_window", "rare_clip_cycle_s",
+        "rare_ailment_seconds", "rare_life_leech_rate",
         "rare_life_on_kill", "rare_es_on_kill", "rare_mana_on_kill",
         "last_rare_dps", "last_rare_fresh_hit", "last_rare_fresh_burns",
     )
@@ -5670,6 +5783,7 @@ class _PreparedRareBundle:
         self.rare_leech = _RunningLeech(rare_source, rare_use_s)
         self.rare_leech_runs = self.rare_leech.runs
         self.rare_clip_bonus = rare_source.clip_bonus
+        self.rare_clip_window, self.rare_clip_cycle_s = _clip_cold_params(rare_source)
         self.rare_ailment_seconds = rare_source.ailment_seconds
         self.rare_life_leech_rate = rare_source.life_leech_rate
         self.rare_life_on_kill = max(0.0, rare_source.life_on_kill)
@@ -5713,7 +5827,8 @@ class _PreparedMapOption:
         "has_stagger", "stagger_pct", "prevented_ratio", "stagger_seconds", "stagger_is_dot",
         "is_attack_pack", "res_in_stats", "res_in_boss", "res_in_rare", "res_in_single",
         "single_rare_fallback", "rare_bundles", "opening_shrouds",
-        "stats_armour", "stats_clip_bonus", "stats_ailment_seconds", "stats_mana_cost",
+        "stats_armour", "stats_clip_bonus", "stats_clip_window", "stats_clip_cycle_s",
+        "stats_ailment_seconds", "stats_mana_cost",
         "stats_speed", "stats_hits_per_use",
         "stats_mana_leech_pos", "stats_life_leech_pos", "stats_life_on_hit_pos",
         "stats_evasion_002", "stats_no_life_flask", "stats_life_leech_overflow",
@@ -5942,15 +6057,11 @@ class _PreparedMapOption:
         self.sk_up_times_rot = sk_up_pack * pack_rot
         self.base_eff_dps = base_eff_dps
 
-        _off_curses_map = {"despair", "elemental weakness", "vulnerability", "flammability", "conductivity", "hypothermia"}
         has_blasphemy_map = "blasphemy" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
         has_hoc_map = "hand of chayula" in buffs_low and not getattr(stats, "cannot_apply_curses", False)
-        has_off_curse_map = bool(buffs_low & _off_curses_map) and not getattr(stats, "cannot_apply_curses", False)
+        has_off_curse_map = bool(buffs_low & _ACTIVE_OFFENSIVE_CURSES) and not getattr(stats, "cannot_apply_curses", False)
         self.has_off_curse_map = has_off_curse_map
-        if has_off_curse_map and not has_blasphemy_map:
-            self.base_pack_curse_factor = 0.92 if has_hoc_map else _hand_curse_on_packs(stats)
-        else:
-            self.base_pack_curse_factor = 1.0
+        self.base_pack_curse_factor = _pack_curse_factor(stats, buffs_low)
         self.base_map_curse_up = 0.0 if getattr(stats, "cannot_apply_curses", False) else (1.0 if has_blasphemy_map else (0.75 if has_hoc_map else 0.30))
         self.has_temp_chains_buff = "temporal chains" in buffs_low
         self.temp_chains_allowed: bool | None = None
@@ -6031,6 +6142,7 @@ class _PreparedMapOption:
         self.opening_shrouds: int | None = None
         self.stats_armour = stats.armour
         self.stats_clip_bonus = stats.clip_bonus
+        self.stats_clip_window, self.stats_clip_cycle_s = _clip_cold_params(stats)
         self.stats_ailment_seconds = stats.ailment_seconds
         self.stats_mana_cost = stats.mana_cost
         self.stats_speed = stats.speed
@@ -6340,6 +6452,8 @@ def simulate_map_run(
     rare_leech = rbundle.rare_leech
     rare_leech_runs = rbundle.rare_leech_runs
     rare_clip_bonus = rbundle.rare_clip_bonus
+    rare_clip_window = rbundle.rare_clip_window
+    rare_clip_cycle_s = rbundle.rare_clip_cycle_s
     rare_ailment_seconds = rbundle.rare_ailment_seconds
     rare_life_leech_rate = rbundle.rare_life_leech_rate
     rare_life_on_kill = rbundle.rare_life_on_kill
@@ -6467,6 +6581,8 @@ def simulate_map_run(
     stagger_is_dot = mprep.stagger_is_dot
     stats_armour = mprep.stats_armour
     stats_clip_bonus = mprep.stats_clip_bonus
+    stats_clip_window = mprep.stats_clip_window
+    stats_clip_cycle_s = mprep.stats_clip_cycle_s
     stats_ailment_seconds = mprep.stats_ailment_seconds
     stats_mana_cost = mprep.stats_mana_cost
     stats_speed = mprep.stats_speed
@@ -6959,7 +7075,11 @@ def simulate_map_run(
                 )
             else:
                 raw_cl = pack_hp / effective_pack_dps
-                clear_s = _cold_clip(raw_cl, step_travel, stats_clip_bonus) if stats_clip_bonus > 0.0 else raw_cl
+                clear_s = (
+                    _cold_clip(raw_cl, step_travel, stats_clip_bonus, stats_clip_window, stats_clip_cycle_s)
+                    if stats_clip_bonus > 0.0
+                    else raw_cl
+                )
                 if pack_burn is not None:
                     clear_s = pack_burn.fresh_target(clear_s)
             est_clear = clear_s if clear_s > pack_min_clear_s else pack_min_clear_s
@@ -7349,7 +7469,11 @@ def simulate_map_run(
             for _ in range(num_rares):
                 r_hp = rare_hp_scaled * (0.85 + (1.25 - 0.85) * roll() if std_rng else rng_uniform(0.85, 1.25))
                 _raw_r = r_hp / rare_dps
-                est_rare = _cold_clip(_raw_r, travel_t / rare_gap_denom, rare_clip_bonus) if rare_clip_bonus > 0.0 else _raw_r
+                est_rare = (
+                    _cold_clip(_raw_r, travel_t / rare_gap_denom, rare_clip_bonus, rare_clip_window, rare_clip_cycle_s)
+                    if rare_clip_bonus > 0.0
+                    else _raw_r
+                )
                 if rare_burn is not None:
                     est_rare = rare_burn.fresh_target(est_rare)
                 if rare_fresh:

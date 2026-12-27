@@ -2676,15 +2676,20 @@ def price_encounter(
     trial = _manual_curse_pack_spec(final_spec, imported=imported is not None)
     if trial is None:
         return encounter
+    stripped_curses = {
+        src["gems"][0]["name"]
+        for src, dst in zip(final_spec.get("skills", ()), trial.get("skills", ()))
+        if src.get("enabled", True) and not dst.get("enabled", True) and src.get("gems")
+    }
     solo = map_eval_for_sim
     if (solo is None or not solo.ok or solo is tree_sol.ws2_evaluation
-            or "Elemental Weakness" in solo.stats.active_buffs):
+            or any(c in solo.stats.active_buffs for c in stripped_curses)):
         solo = None
     witness = {}
     report = imported.without_curse(trial, witness) if imported else verify_build_spec(
         worker, game_data, trial, gem, tier=tier, one_button=False, run_partner_ablation=False,
         inspect_roundtrip_xml=False, rotation_witness=witness)
-    if report.valid and witness and "Elemental Weakness" not in witness["evaluation"].stats.active_buffs:
+    if report.valid and witness and not any(c in witness["evaluation"].stats.active_buffs for c in stripped_curses):
         trial_tree = replace(tree_sol, evaluation=witness["evaluation"])
         paid = price_routes(trial_tree, report, witness["spec"],
                             report.freeze_duty_cycle.duty_cycle_mult, solo)
@@ -2715,33 +2720,74 @@ def _pack_pair(game_data, gem, spec, pair, payment=None):
     return pair if pair is None or not payment and _unspent_charges(cfg, game_data, gem) == cfg else None
 
 
+ACTIVE_MANUAL_CURSES: frozenset[str] = frozenset({
+    "Elemental Weakness",
+    "Despair",
+    "Vulnerability",
+    "Enfeeble",
+    "Temporal Chains",
+})
+_CURSE_AUTOMATION_HOSTS: frozenset[str] = frozenset({
+    "Blasphemy",
+    "Hand of Chayula",
+    "Cast on Critical",
+    "Cast on Elemental Ailment",
+    "Cast on Freeze",
+    "Cast on Shock",
+    "Cast on Ignite",
+    "Cast on Minion Death",
+    "Cast on Dodge",
+    "Weaver's Trap",
+})
+
+
 def _manual_curse_pack_spec(spec, *, imported=False):
-    """Clone one standalone utility. Imported XML may omit the trainer label."""
+    """Clone spec with all standalone manual curse groups disabled (all 5 active PoE2 1.0.1 curses, any supports).
+
+    Preserves Blasphemy, Hand of Chayula, trigger containers, item/tree-granted curses, and main-skill curses.
+    Rejects duplicate same-name curse groups so ambiguous XML specs are not silently rewritten.
+    """
     indices = []
+    seen_names: set[str] = set()
+    main_idx = int(spec.get("mainSocketGroup") or 1)
+    has_blasphemy = False
     for i, group in enumerate(spec.get("skills", ())):
         if not group.get("enabled", True):
             continue
         gems = [g for g in group.get("gems", ()) if g.get("enabled", True)]
         if not gems:
             continue
-        if (i + 1 != int(spec.get("mainSocketGroup") or 1)
-                and (imported or group.get("label") == "Curse (Elemental Weakness)")
-                and gems[0].get("name") == "Elemental Weakness"
-                and all(g.get("name") in {"Heightened Curse", "Focused Curse"} for g in gems[1:])
+        names = [str(g.get("name") or "").strip() for g in gems]
+        lead = names[0]
+        if any(h in names for h in _CURSE_AUTOMATION_HOSTS):
+            if "Blasphemy" in names:
+                has_blasphemy = True
+            # If the ONLY curses in the spec are automated/hosted, return None below via `not indices`.
+            continue
+        lbl = str(group.get("label") or "")
+        is_labeled_curse = lbl.startswith("Curse (")
+        if (i + 1 != main_idx
+                and (imported or is_labeled_curse)
+                and lead in ACTIVE_MANUAL_CURSES
                 and not (group.get("grantNode") or group.get("grantSlot") or group.get("trigger")
                          or group.get("source"))):
+            if lead in seen_names:
+                return None
+            seen_names.add(lead)
             indices.append(i)
-        elif any(g.get("name") in {"Elemental Weakness", "Enfeeble", "Temporal Chains", "Despair",
-                                   "Vulnerability", "Blasphemy", "Hand of Chayula"} for g in gems):
+        elif any(n in ACTIVE_MANUAL_CURSES for n in names):
+            # A curse on the main skill, granted by item/tree, triggered, or unlabeled in trainer -> leave intact.
             return None
-    if len(indices) != 1:
+    if not indices:
         return None
     trial = copy.deepcopy(spec)
     for i in indices:
         trial["skills"][i]["enabled"] = False
-    # Re-witness all conditions and the affected stat sets without this curse.
-    trial["config"] = {k: v for k, v in (trial.get("config") or {}).items()
-                       if k in ("enemyIsBoss", "enemyLevel", "enemyPhysicalReduction", "enemyDistance")}
+    # Re-witness all conditions and the affected stat sets without these manual curses.
+    keep_cfg = ("enemyIsBoss", "enemyLevel", "enemyPhysicalReduction", "enemyDistance")
+    if has_blasphemy:
+        keep_cfg = (*keep_cfg, "conditionEnemyCursed", "conditionCursedEnemyRecently")
+    trial["config"] = {k: v for k, v in (trial.get("config") or {}).items() if k in keep_cfg}
     return trial
 
 
@@ -2760,12 +2806,27 @@ def _refresh_set_two(worker, gem, tree_sol, spec):
 
 
 def _army_against_packs(worker, gem, spec, boss, base):
-    """The `boss` evaluation of Minions with the damage they deal to ordinary monsters, which have lower resistances."""
+    """The `boss` evaluation of Minions with the damage they deal to ordinary monsters, which have lower resistances.
+
+    Strips standalone manual curses before evaluating white packs so PoB2 Preview does not apply
+    100% full manual Elemental Weakness / Despair shred on normal monsters (`manual_curse_pack_delivery`).
+    """
     from poe2_engine.combat_mechanics import companions
     from poe2_engine.rotation_optimizer import _solo_pack_config
 
+    pack_spec = _manual_curse_pack_spec(spec, imported=True) or spec
+    has_blasp = any(
+        g.get("enabled", True) and any(
+            str(gm.get("name") or "").strip() == "Blasphemy" and gm.get("enabled", True)
+            for gm in (g.get("gems") or ())
+        )
+        for g in (pack_spec.get("skills") or ())
+    )
     cfg = spec.get("config") or {}
-    pack = worker.evaluate_spec({**spec, "config": _solo_pack_config(cfg, int(cfg.get("enemyLevel") or 82), gem.name)})
+    pack = worker.evaluate_spec({
+        **pack_spec,
+        "config": _solo_pack_config(cfg, int(cfg.get("enemyLevel") or 82), gem.name, has_blasphemy=has_blasp),
+    })
     if not pack.ok or base.stats.effective_dps <= 0:
         return None
     ratio = pack.stats.effective_dps / base.stats.effective_dps

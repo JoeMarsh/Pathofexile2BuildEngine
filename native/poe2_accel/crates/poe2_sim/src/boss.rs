@@ -36,6 +36,8 @@ struct ClipClockState<'a> {
     reload_t: f64,
     steady: f64,
     firing_share: f64,
+    consume_factor: f64,
+    max_window: f64,
     n_parts: usize,
     part_window: &'a [f64],
     part_percent: &'a [f64],
@@ -54,6 +56,8 @@ impl<'a> ClipClockState<'a> {
             reload_t: 0.0,
             steady: 0.0,
             firing_share: 0.0,
+            consume_factor: 1.0,
+            max_window: 8.0,
             n_parts: 0,
             part_window: &p.clip_part_window,
             part_percent: &p.clip_part_percent,
@@ -67,6 +71,18 @@ impl<'a> ClipClockState<'a> {
     }
 
     #[inline]
+    fn prune(&mut self) {
+        let mut w = 0usize;
+        for i in 0..self.n_reloads {
+            if self.time - self.reloads[i].at < self.max_window {
+                self.reloads[w] = self.reloads[i];
+                w += 1;
+            }
+        }
+        self.n_reloads = w;
+    }
+
+    #[inline]
     fn reset(&mut self, p: &'a BossTrialParams) {
         self.size = p.clip_size;
         self.ammo = p.clip_size;
@@ -74,30 +90,53 @@ impl<'a> ClipClockState<'a> {
         self.reload_t = p.clip_reload;
         self.steady = p.clip_steady;
         self.firing_share = p.clip_firing_share;
+        self.consume_factor = if p.clip_consume_factor > 0.0 {
+            p.clip_consume_factor
+        } else {
+            1.0
+        };
         self.n_parts = p.clip_n_parts.max(0) as usize;
         self.part_window = &p.clip_part_window;
         self.part_percent = &p.clip_part_percent;
+        let mut mw = 0.0;
+        for i in 0..self.n_parts {
+            if self.part_window[i] > mw {
+                mw = self.part_window[i];
+            }
+        }
+        self.max_window = if mw > 0.0 { mw } else { 8.0 };
         self.time = 0.0;
         self.reloading = 0.0;
-        self.n_reloads = 1;
-        self.reloads[0].at = -1.0;
-        self.reloads[0].n = self.size;
+        if p.clip_head_start != 0 {
+            self.n_reloads = 1;
+            self.reloads[0].at = -1.0;
+            self.reloads[0].n = self.size;
+        } else {
+            self.n_reloads = 0;
+        }
     }
 
     fn advance(&mut self, dt: f64, firing: f64) -> f64 {
         let mut total = 0.0;
-        const STEPS: i32 = 4;
-        for _ in 0..STEPS {
-            self.time += dt / (STEPS as f64);
+        let step_dt = dt / 4.0;
+        let ammo_drain = if firing > 0.0 {
+            self.rate * step_dt * firing * self.consume_factor
+        } else {
+            0.0
+        };
+        for _ in 0..4 {
+            self.time += step_dt;
             if self.reloading > 0.0 {
-                self.reloading -= dt / (STEPS as f64);
+                self.reloading -= step_dt;
                 if self.reloading <= 0.0 {
                     if self.n_reloads >= MAX_CLIP_RELOADS_INTERNAL {
-                        let start = self.n_reloads - 12;
-                        for j in 0..12 {
-                            self.reloads[j] = self.reloads[start + j];
+                        self.prune();
+                        if self.n_reloads >= MAX_CLIP_RELOADS_INTERNAL {
+                            for j in 0..(MAX_CLIP_RELOADS_INTERNAL - 1) {
+                                self.reloads[j] = self.reloads[j + 1];
+                            }
+                            self.n_reloads = MAX_CLIP_RELOADS_INTERNAL - 1;
                         }
-                        self.n_reloads = 12;
                     }
                     self.reloads[self.n_reloads].at = self.time;
                     self.reloads[self.n_reloads].n = self.size - self.ammo;
@@ -124,19 +163,15 @@ impl<'a> ClipClockState<'a> {
                 }
                 more *= 1.0 + pct / 100.0 * sum_n.result();
             }
-            total += more / self.steady / self.firing_share / (STEPS as f64);
-            self.ammo -= self.rate * dt / (STEPS as f64) * firing;
+            total += more / self.steady / self.firing_share / 4.0;
+            self.ammo -= ammo_drain;
             if self.ammo <= 0.0 {
                 self.ammo = 0.0;
                 self.reloading = self.reload_t;
             }
         }
-        if self.n_reloads > 12 {
-            let drop = self.n_reloads - 12;
-            for j in 0..12 {
-                self.reloads[j] = self.reloads[drop + j];
-            }
-            self.n_reloads = 12;
+        if self.n_reloads > 0 {
+            self.prune();
         }
         total
     }

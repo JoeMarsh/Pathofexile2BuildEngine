@@ -244,6 +244,8 @@ class BuildStats:
     release_speed: float = 0.0
     mana_remnants: dict = field(default_factory=dict)
     bolt_count: float = 0.0
+    effective_bolt_count: float = 0.0
+    chance_to_not_consume_ammo: float = 0.0
     burst_more_speed: float = 0.0
     average_burst_hits: float = 0.0
     firing_rate: float = 0.0
@@ -637,6 +639,8 @@ class BuildStats:
             fissure_count=int(d.get("fissureCount") or 0),
             skill_flags={str(k): bool(v) for k, v in (d.get("skillFlags") or {}).items()},
             bolt_count=max(0.0, float(d.get("boltCount", 0.0) or 0.0)),
+            effective_bolt_count=max(0.0, float(d.get("effectiveBoltCount", 0.0) or 0.0)),
+            chance_to_not_consume_ammo=max(0.0, float(d.get("chanceToNotConsumeAmmo", 0.0) or 0.0)),
             burst_more_speed=float(d.get("burstMoreSpeed") or 0),
             average_burst_hits=max(0.0, float(d.get("averageBurstHits", 0.0) or 0.0)),
             firing_rate=max(0.0, float(d.get("firingRate", 0.0) or 0.0)),
@@ -745,6 +749,8 @@ class GroupWitness:
     firing_rate: float = 0.0
     reload_time: float = 0.0
     bolt_count: float = 0.0
+    effective_bolt_count: float = 0.0
+    chance_to_not_consume_ammo: float = 0.0
     mana_cost: float = 0.0
     life_cost: float = 0.0
     mana_per_second_cost: float = 0.0
@@ -1036,6 +1042,8 @@ class GroupWitness:
             firing_rate=max(0.0, float(d.get("firingRate", 0.0) or 0.0)),
             reload_time=max(0.0, float(d.get("reloadTime", 0.0) or 0.0)),
             bolt_count=max(0.0, float(d.get("boltCount", 0.0) or 0.0)),
+            effective_bolt_count=max(0.0, float(d.get("effectiveBoltCount", 0.0) or 0.0)),
+            chance_to_not_consume_ammo=max(0.0, float(d.get("chanceToNotConsumeAmmo", 0.0) or 0.0)),
             mana_cost=max(0.0, float(d.get("manaCost", 0.0) or 0.0)),
             life_cost=max(0.0, float(d.get("lifeCost", 0.0) or 0.0)),
             mana_per_second_cost=max(0.0, float(d.get("manaPerSecondCost", 0.0) or 0.0)),
@@ -1334,6 +1342,7 @@ class PoBWorker:
         self._strikes_open = ""
         self._curse_share = 1.0
         self._demon_magus_open = False
+        self._spectre_spirit_discount_open = False
         self._has_export_xml_fast: bool | None = None
         self._boot()
 
@@ -1446,6 +1455,15 @@ class PoBWorker:
             self._demon_magus_open = open_flag
             self._call_json("ENGINE_DEMON_MAGUS_SPELLS", "1" if open_flag else "0")
 
+    def _set_spectre_spirit_discount(self) -> None:
+        """Gate the unverified 1.0.0 up-to-35% Bind Spectre Spirit discount curve behind its registry rule."""
+        from .official_credit import allowed
+
+        open_flag = bool(allowed("captured_monster_values", "spirit", actor="Bind Spectre", source="pob_runtime"))
+        if open_flag != self._spectre_spirit_discount_open:
+            self._spectre_spirit_discount_open = open_flag
+            self._call_json("ENGINE_SPECTRE_SPIRIT_DISCOUNT", "1" if open_flag else "0")
+
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
         if arg and any(name in arg for name in STRIKES_PER_USE):
             self._open_strikes()
@@ -1456,6 +1474,11 @@ class PoBWorker:
             or (arg and any(tok in arg for tok in ("Demon Magus", "DemonMagus", "13174", "Vassal of K'Tash")))
         ):
             self._set_demon_magus()
+        if fn_name != "ENGINE_SPECTRE_SPIRIT_DISCOUNT" and (
+            self._spectre_spirit_discount_open
+            or (arg and any(tok in arg for tok in ("Summon Spectre", "Bind Spectre", "Spectre:", "skillMinion")))
+        ):
+            self._set_spectre_spirit_discount()
         if self._use_wasm:
             if _WASM_BRIDGE is None:
                 raise PoBRuntimeError("WASM Lua bridge is not registered")

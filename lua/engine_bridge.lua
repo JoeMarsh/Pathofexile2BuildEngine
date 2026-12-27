@@ -636,6 +636,8 @@ local function isCastByHand(env, activeSkill)
 end
 
 local allowDemonMagusSpells = false
+local allowSpectreSpiritDiscount = false
+local spectreSpiritCosts = {}
 
 function ENGINE_CURSE_BY_HAND(share)
 	curseShare = tonumber(share) or 1
@@ -644,6 +646,20 @@ end
 
 function ENGINE_DEMON_MAGUS_SPELLS(on)
 	allowDemonMagusSpells = (on == true or on == "true" or on == "1")
+	wipeGlobalCache()
+	return '{"ok":true}'
+end
+
+function ENGINE_SPECTRE_SPIRIT_DISCOUNT(on)
+	allowSpectreSpiritDiscount = (on == true or on == "true" or on == "1")
+	if data and data.spectres then
+		for monster, pair in pairs(spectreSpiritCosts) do
+			local entry = data.spectres[monster]
+			if entry then
+				entry.spectreReservation = allowSpectreSpiritDiscount and pair[2] or pair[1]
+			end
+		end
+	end
 	wipeGlobalCache()
 	return '{"ok":true}'
 end
@@ -662,6 +678,22 @@ local function compoundIgnites()
 			return calcs -- every new build gets the same table
 		end
 		calcs.compoundsIgnites = true
+		-- Guard off-set Weapon-Set-2 persistent Spirit buffs (Elemental Conflux, Archmage, Trinity,
+		-- Withering Presence, Berserk, Wind Dancer, Heralds, etc.): Preview CalcPerform.lua only
+		-- suppresses off-set Aura+AppliesCurse (Blasphemy), leaking 0-Spirit persistent buffs onto Set 1!
+		local origGetSkillBuffs = calcs.getSkillBuffs
+		if origGetSkillBuffs then
+			function calcs.getSkillBuffs(env, activeSkill, skillModList)
+				local types = activeSkill and activeSkill.skillTypes
+				local grp = activeSkill and activeSkill.socketGroup
+				if types and grp and env and env.weaponSet and grp["set" .. env.weaponSet] == false then
+					if types[SkillType.HasReservation] or types[SkillType.Persistent] or types[SkillType.OngoingSkill] then
+						return { }
+					end
+				end
+				return origGetSkillBuffs(env, activeSkill, skillModList)
+			end
+		end
 		-- Which skill fills the Energy of a triggered spell, and whether nothing does. Preview then shows the spell as if
 		-- it were cast by hand, but a spell in an Energy gem cannot be.
 		local triggers = calcs.triggers
@@ -1929,10 +1961,18 @@ function ENGINE_INIT()
 		table.insert(map, modLib.createMod("PhysicalDamageAsArmourBreak", "BASE", nil, "", 0, 0,
 			{ type = "ActorCondition", actor = "enemy", var = "Crushed" }))
 	end)
-	-- "Your Trap Limit is 5". Preview looks for the constant in the wrong table and starts at zero.
+	-- "Your Trap Limit is 7" (PoE2 1.0.1). Preview looks for the constant in the wrong table and starts at zero.
+	-- Also enforce WeaponRequirements = 61 (Trap/TrapTool) on Weaver's Trap, Contingency Plan, and Detonate
+	-- (omitted from Preview Data.lua:999-1018).
 	pcall(function()
 		local constants = data.characterConstants
 		constants.base_number_of_traps_allowed = constants.base_number_of_traps_allowed or data.gameConstants.TrapBaseLimit
+		for _, id in ipairs({ "WeaverTrapThrowPlayer", "ContingencyPlanPlayer", "DetonatePlayer" }) do
+			local sk = data.skills and data.skills[id]
+			if sk and (not sk.weaponTypes or not next(sk.weaponTypes)) then
+				sk.weaponTypes = { ["Trap"] = true, ["TrapTool"] = true }
+			end
+		end
 	end)
 	-- The cooldown that barrageShare reads. The repeats for each Frenzy Charge consume charges which a build keeps for damage.
 	pcall(function()
@@ -2035,11 +2075,15 @@ function ENGINE_INIT()
 			end
 			-- 1.0.0 notes: Bind Spectre costs "up to 35%" less Spirit "for monsters with lower life and damage, scaling to no
 			-- change for monsters with very high life and damage". Gem panels: 19 (29 before), 32 (50), 39 (55), 58 (67) and 84
-			-- (84). A saving of 35% up to an old cost of 50 that falls evenly to nothing at 80 gives all five.
+			-- (84). Gated behind ENGINE_SPECTRE_SPIRIT_DISCOUNT (captured_monster_values/spirit) so Official mode stays
+			-- conservative until the mid-tier curve is verified.
 			if (entry.spectreReservation or 0) > 0 and (entry.companionReservation or 0) > 0 then
+				local baseCost = entry.spectreReservation
 				local size = math.floor(((entry.companionReservation + 0.15) / 30) ^ 2 * 20 + 0.5) / 20
 				local cost = 50 * size ^ 0.75
-				entry.spectreReservation = math.floor(cost * math.min(1, math.max(0.65, 0.65 + 0.35 * (cost - 50) / 30)))
+				local discounted = math.floor(cost * math.min(1, math.max(0.65, 0.65 + 0.35 * (cost - 50) / 30)))
+				spectreSpiritCosts[monster] = { baseCost, discounted }
+				entry.spectreReservation = allowSpectreSpiritDiscount and discounted or baseCost
 			end
 			local unpaid = { }
 			for i, id in ipairs(entry.skillList or { }) do
@@ -3691,7 +3735,13 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	end
 	local armourTarget = build.calcsTab.mainEnv and build.calcsTab.mainEnv.enemy
 	local minCombDps = (out.Minion and safeNum(out.Minion.CombinedDPS)) or 0
-	local playerEffDps = math.max(combinedDps, totalDps + totalDotDps, fullDps)
+	-- Block incompatible-weapon FullDPS fallback (e.g. Null Trap + Dagger where main skill cannot fire:
+	-- Speed == 0 and direct combined/total/dot DPS == 0, or mainSkill is weapon-disabled).
+	local mainGe = mainSkill and mainSkill.activeEffect and mainSkill.activeEffect.grantedEffect
+	local mainDisabled = (mainSkill and (mainSkill.disableReason ~= nil or (mainSkill.skillFlags and mainSkill.skillFlags.disable == true)))
+	local mainWeaponRestricted = mainGe and type(mainGe.weaponTypes) == "table" and next(mainGe.weaponTypes) ~= nil
+	local mainCannotExecute = mainDisabled or (mainWeaponRestricted and safeNum(out.Speed) <= 0 and combinedDps <= 0 and (totalDps + totalDotDps) <= 0)
+	local playerEffDps = mainCannotExecute and 0 or math.max(combinedDps, totalDps + totalDotDps, fullDps)
 	local effectiveDps = math.max(playerEffDps, minCombDps)
 
 	-- Exact per-damage-type DPS breakdown (hit share + ailment/DoT share; spells store on skOut, weapon attacks on skOut.MainHand/OffHand)
@@ -4433,6 +4483,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			fissureCount = safeNum(out.FissureCount),
 			skillFlags = skillFlagsOut,
 			boltCount = safeNum(out.BoltCount),
+			effectiveBoltCount = safeNum(out.EffectiveBoltCount),
+			chanceToNotConsumeAmmo = safeNum(out.ChanceToNotConsumeAmmo),
 			-- Preview includes repeats in Speed but bills one use for the sequence.
 			averageBurstHits = safeNum((mainSkill and mainSkill.skillData and mainSkill.skillData.averageBurstHits)
 				or (safeNum(out.Repeats) > 1 and out.Repeats)),

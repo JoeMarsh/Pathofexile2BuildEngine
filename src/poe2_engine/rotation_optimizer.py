@@ -1027,16 +1027,20 @@ def _paid_boss_cycle(
     # - Manual Marks: 0.050; other manual utility/exposure/empower casts: 0.048.
     # - Warcries: their measured cast time once per cooldown.
     warcry_time = 0.0
+    offering_time = 0.0
     n_manual_curses = 0
     n_manual_marks = 0
     n_meta_wrappers = 0
     other_manual_utils = set()
+    util_overhead_by_idx: dict[int, float] = {}
     # A setup paid explicitly below must not also pay generic utility/Combo overhead.
     stance = None if one_button else witnessed_stance(game_data, main_gem, group_witnesses or [])
     fracture = None if one_button else armour_opener(main_gem, group_witnesses or [])
     opener, opener_uses = fracture or (stance, 1)
     for gw in group_witnesses or ():
-        if gw is opener or (oil and gw is oil.grenade) or gw.index == 1 or gw.is_herald or gw.is_reservation or gw.is_minion:
+        gw_low = str(gw.gem_name or "").strip().lower()
+        is_offering = bool(gw.skewered > 0 or "offering" in gw_low)
+        if gw is opener or (oil and gw is oil.grenade) or gw.index == 1 or gw.is_herald or gw.is_reservation or (gw.is_minion and not is_offering):
             continue
         # A paid shatter already takes its entire action. Unselected
         # alternatives do not get a share of the rotation.
@@ -1044,7 +1048,6 @@ def _paid_boss_cycle(
             continue
         if one_button:
             continue
-        gw_low = str(gw.gem_name or "").strip().lower()
         lbl_low = str(gw.label or "").strip().lower()
         if gw_low.endswith(" cry") and gw.warcry_cast_time <= 0 and gw.cooldown <= 0:
             continue  # Switched off by `verifier.idle_warcries`: no bonus and no cast.
@@ -1052,28 +1055,47 @@ def _paid_boss_cycle(
         # already contribute their own cast time to the rotation.
         if lbl_low.startswith(("clear", "set-2 clear", "travel (", "setup (", "ascendancy (", "item (", "trigger activator", "trigger (")):
             continue
+        if is_offering:
+            # Pain Offering has 0.6s cast time per 6.0s duration (10%): SkillType.Minion must NOT skip cast time!
+            cast_t = (1.0 / max(0.25, gw.speed)) if gw.speed > 0 else 0.6
+            dur_t = max(1.0, float(gw.duration or 6.0))
+            share_t = min(0.25, cast_t / dur_t)
+            offering_time += share_t
+            util_overhead_by_idx[gw.index] = share_t
+            continue
         if gw.is_meta or gw_low in ("hand of chayula", "weaver's trap"):
             if gw_low not in ("called shots", "mirage deadeye", "mirage archer", "projected mirage", "fire spell on hit",
                               "cast on elemental ailment", "cast on critical"):
                 n_meta_wrappers += 1
+                util_overhead_by_idx[gw.index] = 0.030
             continue
         if gw.is_curse:
             n_manual_curses += 1
+            util_overhead_by_idx[gw.index] = 0.068
         elif gw.is_mark:
             n_manual_marks += 1
+            util_overhead_by_idx[gw.index] = 0.050
         elif lbl_low.startswith("combo (") or is_instant(game_data, gw.gem_name):
             continue
         elif warcry_period(gw):
-            warcry_time += gw.warcry_cast_time / warcry_period(gw)
+            wt = gw.warcry_cast_time / warcry_period(gw)
+            warcry_time += wt
+            util_overhead_by_idx[gw.index] = wt
         else:
             other_manual_utils.add(gw.index)
+            util_overhead_by_idx[gw.index] = 0.048
     curse_per_btn = 0.095 if n_manual_curses >= 2 else 0.068
+    if n_manual_curses >= 2:
+        for gw in group_witnesses or ():
+            if gw.index in util_overhead_by_idx and gw.is_curse:
+                util_overhead_by_idx[gw.index] = 0.095
     raw_util_overhead = (
         n_manual_curses * curse_per_btn
         + n_manual_marks * 0.050
         + n_meta_wrappers * 0.030
         + len(other_manual_utils) * 0.048
         + warcry_time
+        + offering_time
     )
     util_overhead = min(0.28, raw_util_overhead)
     storm_keeps_falling = False
@@ -1094,7 +1116,8 @@ def _paid_boss_cycle(
     for gw in group_witnesses or ():
         if gw.is_herald or (gw.is_reservation and not gw.is_minion and not gw.is_meta):
             continue
-        if one_button and gw.index != 1 and not gw.is_minion and not gw.is_meta:
+        is_off_gw = bool(gw.skewered > 0 or "offering" in str(gw.gem_name or "").strip().lower())
+        if one_button and gw.index != 1 and (not gw.is_minion or is_off_gw) and not gw.is_meta:
             continue
         if gw.index != 1 and gw.label.lower().startswith(("clear", "set-2 clear")):
             continue  # only used on packs
@@ -1266,7 +1289,12 @@ def _paid_boss_cycle(
             burn = None if one_button else compounding_burn(
                 stats, group_witnesses or (), SUSTAINED_BOSS_HORIZON_SECONDS, WEAPON_OR_SKILL_SWAP_SECONDS)
             fuel_mult = burn.mean / BURN_FULL if burn else 0.0
-            util_overhead = 0.0  # curses and other casts are what refuels the flame, and the burn pays their time
+            # Only remove the cast-time overhead of the fuel spender itself; keep unrelated Curse/Offering overhead!
+            if burn and burn.spender_index:
+                sp_oh = util_overhead_by_idx.get(burn.spender_index, 0.0)
+                util_overhead = min(0.28, max(0.0, raw_util_overhead - sp_oh))
+            elif burn is None:
+                util_overhead = 0.0
 
         from .combat_mechanics import skewered_army
         fuel_mult *= skewered_army(group_witnesses or ())
@@ -1638,7 +1666,8 @@ def _paid_boss_cycle(
                 continue
             if gw.is_reservation and not gw.is_minion and not gw.is_meta:
                 continue
-            if one_button and not gw.is_minion and not gw.is_meta:
+            is_off_ail = bool(gw.skewered > 0 or "offering" in str(gw.gem_name or "").strip().lower())
+            if one_button and (not gw.is_minion or is_off_ail) and not gw.is_meta:
                 continue
             gwl = str(gw.gem_name or "").strip().lower()
             lbl_l = str(gw.label or "").strip().lower()
@@ -1974,13 +2003,16 @@ def paid_detonation(stats: BuildStats, witness: GroupWitness, detonator: GemInfo
     )
 
 
-def _solo_pack_config(earned_cfg, level, main_skill):
-    """A fresh pack has not paid for a boss opener or a wall trigger, and only Rare and Unique enemies have Weaknesses."""
+def _solo_pack_config(earned_cfg, level, main_skill, *, has_blasphemy: bool = False):
+    """A fresh pack has not paid for a boss opener, wall trigger, or manual curse; only Rare/Unique have Weaknesses."""
     cfg = dict(earned_cfg or HONEST_BOSS_CONFIG)
     for key in ("conditionEnemyFrozen", "ascDetonatedByDetonator", "conditionShieldWallSlammed",
                 "conditionEnemySunderedArmour", "pustuleDamageTaken", "conditionEnemyHasOpenWeakness",
                 "conditionOpenWeaknessEnemyPresence"):
         cfg.pop(key, None)
+    if not has_blasphemy:
+        cfg.pop("conditionEnemyCursed", None)
+        cfg.pop("conditionCursedEnemyRecently", None)
     if main_skill in ("Shield Wall", "Sunder"):
         cfg.pop("conditionEnemyArmourBroken", None)
     cfg.update(enemyIsBoss="None", enemyLevel=min(82, max(1, level)))
