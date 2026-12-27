@@ -180,9 +180,13 @@ def utility_upkeep(groups: list[GroupWitness] | None, one_button: bool = False) 
         if g.is_curse or g.is_mark or "offering" in g.gem_name.lower():
             total += g.mana_cost / (max(g.duration, g.cooldown) or 8.0)
             continue
-        # Charge Mana/s for Exposure utility casts (e.g. Exposure (Flame Wall), Exposure (Orb of Storms))
+        # Charge Mana/s for Exposure utility casts (including unlabeled XML groups linking an Exposure support)
         # whenever exposure_support_ailment is enabled; stays 0 officially so verified scores never shift.
-        if (lbl_low.startswith("exposure (") and g.gem_name.strip().lower() != "frost bomb"
+        has_exp_sup = any(
+            str(gm).strip().lower() in ("fire exposure", "lightning exposure", "cold exposure")
+            for gm in (g.gems or ())
+        )
+        if ((lbl_low.startswith("exposure (") or has_exp_sup) and g.gem_name.strip().lower() != "frost bomb"
                 and allowed("exposure_support_ailment", "own_ailment_uptime", actor=g.gem_name,
                             action="exposure_upkeep", source="rotation_optimizer")):
             period = max(8.0, float(g.duration or 0.0), float(g.cooldown or 0.0))
@@ -253,7 +257,9 @@ def mana_sustainability_factor(
         # A caller may supply an independent per-use cost for an alternate rotation.
         rate = max(0.0, float(uses_per_sec or 0.0))
         spared = min(cost, max(0.0, stats.mana_cost)) * (1.0 - stats.upkeep_share(rate))
-        spend_rate = (cost - spared) * rate / stats.hits_per_use()
+        spend_rate = (cost - spared) * rate / stats.hits_per_use() + max(
+            0.0, float(getattr(stats, "minion_mana_paid_per_second", 0.0) or 0.0)
+        )
     if spend_rate <= 1e-6:
         return 1.0, 0.0
     if stats.has_infernal_flame:
@@ -686,8 +692,14 @@ FREEZE_REACTION_SECONDS = 0.5
 
 
 def timed_release_factor(gem: GemInfo | None, stats: BuildStats, target: str) -> float:
-    """Factor on a part that only a release with Perfect Timing lands. Every other release lands the plain part."""
-    if stats.untimed_ratio >= 1 or gem is None:
+    """Factor on a part that only a release with Perfect Timing lands. Every other release lands the plain part.
+
+    Scales Ignite DPS with its own `untimed_ignite_ratio` when witnessed so timed stat sets that scale Ignite
+    much faster than Hit damage (e.g. Perfect Strike SS=2 doubling Phys->Fire conversion) do not overpay
+    pack/untimed Ignite DPS by the Hit ratio.
+    """
+    ign_ratio = getattr(stats, "untimed_ignite_ratio", None)
+    if (stats.untimed_ratio >= 1 and (ign_ratio is None or ign_ratio >= 1)) or gem is None:
         return 1.0
     from poe2_engine.official_credit import allowed
 
@@ -695,7 +707,16 @@ def timed_release_factor(gem: GemInfo | None, stats: BuildStats, target: str) ->
     if not allowed("perfect_timing_release", gem.name.lower().replace(" ", "_"), actor=gem.name, action=gem.name,
                    amount=share, unit="share", source="rotation_optimizer"):
         share = 0.0
-    return share + (1.0 - share) * stats.untimed_ratio
+    hit_factor = share + (1.0 - share) * stats.untimed_ratio
+    if ign_ratio is None or abs(float(ign_ratio) - stats.untimed_ratio) < 1e-9:
+        return hit_factor
+    eff = float(getattr(stats, "effective_dps", 0.0) or 0.0)
+    ign = max(0.0, min(eff, float(getattr(stats, "ignite_dps", 0.0) or 0.0)))
+    if eff <= 0.0 or ign <= 0.0:
+        return hit_factor
+    ign_factor = share + (1.0 - share) * float(ign_ratio)
+    ign_weight = ign / eff
+    return (1.0 - ign_weight) * hit_factor + ign_weight * ign_factor
 
 
 def evaluate_paid_boss_cycle(

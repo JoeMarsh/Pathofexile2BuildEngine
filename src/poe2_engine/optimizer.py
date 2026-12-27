@@ -1572,12 +1572,12 @@ def _pick_utility_skill_groups(
         if po_gems and "pain offering" not in added_gem_names:
             groups.append({"label": "Pain Offering", "enabled": True, "includeInFullDPS": False, "gems": po_gems})
     elif is_spell:
-        # Elemental exposure orb matching spell (or Spell Totem payload!) element
+        # Elemental exposure orb matching spell (or Spell Totem payload!) element.
+        # Never auto-attach dead ("Flame Wall", "Fire Exposure"): Flame Wall is fakeHit (avgDmg=0).
         exp_pair = (
             ("Frost Bomb", "Cold Exposure") if ("cold" in eff_tags and _is_meta_totem(main_gem)) else
             ("Eye of Winter", "Cold Exposure") if (is_meta or "cold" in eff_tags) else
             ("Orb of Storms", "Lightning Exposure") if "lightning" in eff_tags else
-            ("Flame Wall", "Fire Exposure") if "fire" in eff_tags else
             None
         )
         if exp_pair and exp_pair[0].lower() not in added_gem_names:
@@ -3031,10 +3031,16 @@ def infer_earned_config(
     for grp in (utility_groups or []):
         # The evaluated active_buffs below carries eligible aura payloads.
         # Socketed names alone would re-enable an inactive weapon-set curse.
-        if (grp.get("gems") or [{}])[0].get("name") == "Blasphemy":
+        lead_low = str((grp.get("gems") or [{}])[0].get("name") or "").strip().lower()
+        if lead_low == "blasphemy":
             continue
         if grp.get("enabled") is False:
             continue
+        if lead_low == "demon magus":
+            from .official_credit import allowed as _oc_allowed
+            if not _oc_allowed("demon_magus_casts_socketed_spells", "", actor="Demon Magus", source="optimizer"):
+                equipped_names.add("demon magus")
+                continue
         for g in grp.get("gems", []):
             if g.get("enabled") is False:
                 continue
@@ -3150,8 +3156,15 @@ def infer_earned_config(
     )
     if "trinity" in equipped_names and is_ele_build and not main_has_brutality:
         from .combat_mechanics import paid_affinity
-        # Without numbers yet the search assumes what most builds may count. The final price asks again.
-        cfg["configResonanceCount"] = 90 if eval_stats is None else paid_affinity(eval_stats)
+        from .official_credit import allowed as _trinity_allowed
+        is_proxy_or_fake = bool(tags & {"totem", "trap", "minion"}) or mname == "flame wall"
+        if is_proxy_or_fake:
+            cfg["configResonanceCount"] = 0
+        elif eval_stats is not None:
+            cfg["configResonanceCount"] = paid_affinity(eval_stats)
+        elif _trinity_allowed("trinity_affinity_balance", "one_element_full", actor="Trinity", source="optimizer"):
+            # Without numbers yet the search assumes what most builds may count. The final price asks again.
+            cfg["configResonanceCount"] = 90
 
     if mname == "twister" and not one_button and "whirling slash" in equipped_names and not main_has_brutality:
         weapon_text = ""
@@ -3432,10 +3445,11 @@ def infer_earned_config(
         cfg["conditionThrownTrapOrMineRecently"] = True
         cfg["multiplierTrapTriggeredRecently"] = min(8, max(1, int(round(3.0 * hit_speed))))
 
-    has_totem_grp = bool(skill_flags.get("totem")) or "totem" in tags or any(
-        "totem" in n or "ballista" in n for n in equipped_names
-    )
-    if has_totem_grp and (eval_stats is None or float(getattr(eval_stats, "active_totem_limit", 1.0) or 1.0) >= 1.0):
+    from .totem_placement import has_paid_totem
+    if has_paid_totem(
+        main_gem, eval_stats, equipped_names,
+        skill_flags=skill_flags, group_witnesses=group_witnesses,
+    ):
         cfg["conditionHaveTotem"] = True
         cfg["conditionSummonedTotemRecently"] = True
 
@@ -6651,7 +6665,9 @@ def optimize_spirit_gems(
             float(getattr(s, "total_dot_dps", 0.0) or 0.0) > float(s.effective_dps or 0.0) * 0.55
             and "duration" in tags
         )
-        m_drain = s.effective_mana_drain_per_sec(min(0.45, spd) if is_ref else spd)
+        m_drain = s.effective_mana_drain_per_sec(
+            min(0.45, spd) if is_ref and not float(getattr(s, "placement_share", 0.0) or 0.0) else spd
+        )
         if m_drain <= 1.0:
             return 1.0
         # No assumed pickup rate in candidate fitness. Compare measured recovery only.

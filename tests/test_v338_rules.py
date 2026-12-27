@@ -85,8 +85,8 @@ def _stats(**overrides) -> BuildStats:
 
 
 def test_v338_sim_version_and_zero_unverified_promotions():
-    assert sim.SIM_VERSION == "v3.38"
-    assert sim.ENCOUNTER_RULES_VERSION == "v3.38"
+    assert tuple(int(p) for p in sim.SIM_VERSION.lstrip("v").split(".")) >= (3, 38)
+    assert tuple(int(p) for p in sim.ENCOUNTER_RULES_VERSION.lstrip("v").split(".")) >= (3, 38)
     reg = mp.load_verified_interactions()
     assert len(reg.verified()) == 30
     assert len(reg.by_status("disproved")) == 2

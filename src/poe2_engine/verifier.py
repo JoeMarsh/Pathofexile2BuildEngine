@@ -443,11 +443,17 @@ def witness_earned_config(
     spirit_names = {g.name.strip().lower() for g in (spirit_gems or ())}
     util_gem_names: set[str] = set()
     if not one_button:
+        from .official_credit import allowed as _oc_allowed
+        allow_magus = _oc_allowed("demon_magus_casts_socketed_spells", "", actor="Demon Magus", source="verifier")
         for grp in (utility_groups or ()):
             if grp.get("enabled", True) is False:
                 continue
-            if (grp.get("gems") or [{}])[0].get("name") == "Blasphemy":
+            lead_name = str((grp.get("gems") or [{}])[0].get("name") or "").strip().lower()
+            if lead_name == "blasphemy":
                 util_gem_names.update(n.lower() for n in stats.blasphemy_curses)
+                continue
+            if lead_name == "demon magus" and not allow_magus:
+                util_gem_names.add("demon magus")
                 continue
             grp_lbl_low = str(grp.get("label") or "").strip().lower()
             if grp_lbl_low.startswith(("clear", "set-2 clear")):
@@ -688,8 +694,11 @@ def witness_earned_config(
         cfg["TriggeredTrapsRecently"] = True
         cfg["conditionThrownTrapOrMineRecently"] = True
         cfg["multiplierTrapTriggeredRecently"] = min(8, max(1, int(round(3.0 * hit_speed))))
-    has_totem = bool(skill_flags.get("totem")) or "totem" in tags or any("totem" in n or "ballista" in n for n in equipped_names)
-    if has_totem and stats.active_totem_limit >= 1.0:
+    from .totem_placement import has_paid_totem
+    if has_paid_totem(
+        main_gem, stats, equipped_names,
+        skill_flags=skill_flags, group_witnesses=group_witnesses, game_data=game_data,
+    ):
         cfg["conditionHaveTotem"] = True
         cfg["conditionSummonedTotemRecently"] = True
     if stats.have_companion or any(k in equipped_names for k in ("tamed companion", "summon squire")):
@@ -713,7 +722,8 @@ def witness_earned_config(
 
     # Preserve/witness Trinity Resonance from live elemental damage shares so it is never silently wiped to 0.
     if "trinity" in equipped_names:
-        cfg["configResonanceCount"] = paid_affinity(stats, hit_speed)
+        is_trinity_proxy_or_fake = bool(tags & {"totem", "trap", "minion"}) or mlow == "flame wall"
+        cfg["configResonanceCount"] = 0 if is_trinity_proxy_or_fake else paid_affinity(stats, hit_speed)
 
     if "flame wall" in equipped_names and ("projectile" in tags or bool(skill_flags.get("projectile"))):
         cfg["flameWallAddedDamage"] = True
@@ -1032,8 +1042,9 @@ def verify_build_spec(
     if affinity is not None:  # the conditions above can change which element a hit counts for
         from .combat_mechanics import paid_affinity
         from .rotation_optimizer import release_period
+        is_trinity_proxy_or_fake = bool(set(main_gem.tags) & {"totem", "trap", "minion"}) or main_gem.name.strip().lower() == "flame wall"
         release = release_period(main_gem, next((g for g in ev.group_witnesses or () if g.index == 1), None), ev.stats.speed)
-        affinity = paid_affinity(ev.stats, 1 / release if release else None)
+        affinity = 0 if is_trinity_proxy_or_fake else paid_affinity(ev.stats, 1 / release if release else None)
     if (final_rage != witnessed_cfg.get("multiplierRage", 0)
             or final_minion != witnessed_cfg.get("multiplierMinionRage", 0)
             or affinity != witnessed_cfg.get("configResonanceCount")):

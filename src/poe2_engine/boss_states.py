@@ -70,18 +70,22 @@ def _exposure_hit_rate(w) -> float:
     return min(speed, 1.0 / period)
 
 
-def exposure_lasts(witnesses, every=None) -> bool:
+def exposure_lasts(witnesses, every=None, *, has_native_exposure: bool = False) -> bool:
     """May the enemy count as Exposed? Preview's flags only say that some skill could inflict it.
 
     One Exposure lowers all Elemental Resistances (KeywordPopups 152), so each source raises the flags of every element
     and they share one answer. A linked support needs its rule, because no film shows how long it keeps a boss Exposed.
     Exposing Cry pays for its casts and has to be ready again in time. Without either, a hit of a skill is the source.
+    A separate legitimate native hit-Exposure source (`has_native_exposure=True`) is never suppressed merely because an
+    unpaid Exposure support is also present in `every`.
     Frost Bomb, a staff that Exposes and Exposure in the Presence need no flag, Preview counts them by itself.
     `witnesses` act on a boss. `every` adds the groups that do not, so that their flag pays nothing.
     """
     from .combat_mechanics import freeze_uptime
     from .rotation_optimizer import warcry_period
 
+    if has_native_exposure:
+        return True
     links = [(w, name) for w in witnesses for name in {g.lower() for g in w.gems}]
     if any(name == "exposing cry" and w.average_damage > 0 and 0 < .70 * warcry_period(w) <= EXPOSING_CRY_SECONDS
            for w, name in links):
@@ -208,7 +212,7 @@ def boss_states(cfg, main_gem, stats, witnesses, uses_per_second: float, every=N
     """Fill in the states of Exposure, Critical Weakness, Armour Break and the ascendancies."""
     notables = {str(x).lower() for x in stats.allocated_asc_notables or ()}
     exposed = [e for e in ("Fire", "Cold", "Lightning") if getattr(stats, f"can_apply_{e.lower()}_exposure")]
-    if exposed and exposure_lasts(witnesses, every):
+    if exposed and exposure_lasts(witnesses, every, has_native_exposure=bool(getattr(stats, "has_native_exposure", False))):
         cfg.update({f"conditionEnemy{element}Exposure": True for element in exposed})
     if stats.can_apply_critical_weakness and (
             "bullseye" not in notables or allowed("critical_weakness_from_mark", "mark_consumed")):

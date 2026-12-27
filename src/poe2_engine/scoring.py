@@ -155,6 +155,21 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float, la
     return 1.0
 
 
+# PoE2 1.0.1 Crossbow *AmmoPlayer gems that lack MirageArcherCanUse on their primary GrantedEffect.
+_MIRAGE_INCOMPATIBLE_CROSSBOW_GEMS = frozenset({
+    "armour piercing rounds",
+    "compose requiem",
+    "fragmentation rounds",
+    "galvanic rounds",
+    "galvanic shards",
+    "graven stakes",
+    "ice shards",
+    "incendiary shot",
+    "shockburst rounds",
+    "shockburst shards",
+})
+
+
 def _mirage_deadeye_ceiling_multiplier(stats: Any, group_witnesses: Any = None) -> float:
     """Conservative experimental ceiling for Mirage Deadeye from a non-empty secondary-skill witness.
 
@@ -179,8 +194,9 @@ def _mirage_deadeye_ceiling_multiplier(stats: Any, group_witnesses: Any = None) 
         is_md = gem_low == "mirage deadeye" or lbl_low.startswith("mirage deadeye") or "mirage deadeye" in gems_low
         if not is_md:
             continue
-        # Reject empty Mirage Deadeye groups (must contain a socketed secondary attack alongside Mirage Deadeye).
-        if len(gems_low) < 2 or not any(g != "mirage deadeye" for g in gems_low):
+        # Reject empty Mirage Deadeye groups and incompatible primary-lacking *AmmoPlayer crossbow gems.
+        payload_gems = [g for g in gems_low if g != "mirage deadeye"]
+        if not payload_gems or any(g in _MIRAGE_INCOMPATIBLE_CROSSBOW_GEMS for g in payload_gems):
             continue
         sec_dps = float(getattr(w, "own_dps", 0.0) or 0.0)
         if sec_dps <= 0.0:
@@ -229,8 +245,9 @@ def _mirage_archer_ceiling_multiplier(stats: Any, group_witnesses: Any = None) -
         )
         if not is_ma:
             continue
-        # Reject empty Projected Mirage groups (must contain a socketed secondary attack alongside Projected Mirage).
-        if len(gems_low) < 2 or not any(g not in ("mirage archer", "projected mirage") for g in gems_low):
+        # Reject empty Projected Mirage groups and incompatible primary-lacking *AmmoPlayer crossbow gems.
+        payload_gems = [g for g in gems_low if g not in ("mirage archer", "projected mirage")]
+        if not payload_gems or any(g in _MIRAGE_INCOMPATIBLE_CROSSBOW_GEMS for g in payload_gems):
             continue
         sec_dps = float(getattr(w, "own_dps", 0.0) or 0.0)
         if sec_dps <= 0.0:
@@ -674,9 +691,13 @@ def score_evaluation(
         + (max(0.0, s.es_recharge_rate) * recharge_credit if getattr(s, "es_recharge_applies_to_es", True) else 0.0)
     )
     mana_recovery = max(0.0, s.mana_regen) + max(0.0, s.mana_leech_rate) + max(0.0, s.mana_on_hit_rate)
-    # Totems & duration Chaos DoTs refresh every ~3-4s rather than spam-casting every attack tick!
+    # Duration Chaos DoTs refresh every ~3-4s; active PoE2 1.0 totems with placement_share pay every slam/cast cost (mirrors sim.py:2409).
     is_refresh_cadence = ("totem" in tags) or (s.total_dot_dps > s.effective_dps * 0.55 and "duration" in tags)
-    eff_cast_rate = min(0.45, max(0.2, s.speed)) if is_refresh_cadence else max(0.2, s.speed)
+    eff_cast_rate = (
+        min(0.45, max(0.2, s.speed))
+        if is_refresh_cadence and not float(getattr(s, "placement_share", 0.0) or 0.0)
+        else max(0.2, s.speed)
+    )
     skip_mana_cost = bool(getattr(s, "blood_magic", False) or getattr(s, "has_infernal_flame", False))
     mana_burn = 0.0 if skip_mana_cost else s.effective_mana_drain_per_sec(eff_cast_rate)
     mana_ratio = 1.0 if mana_burn <= 1.0 else min(1.5, mana_recovery / mana_burn)

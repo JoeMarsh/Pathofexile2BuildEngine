@@ -36,8 +36,8 @@ from poe2_engine.scoring import (OIL_BARRAGE_START, delivery_buffs, honest_meta_
                                  normalize_playstyle, realized_cycle_dps_multiplier)
 from .toads import FIRST_BURST
 
-SIM_VERSION = "v3.38"
-ENCOUNTER_RULES_VERSION = "v3.38"
+SIM_VERSION = "v3.39"
+ENCOUNTER_RULES_VERSION = "v3.39"
 
 EXECUTION_PROFILES: dict[str, float] = {
     "inexperienced": 0.68,
@@ -1576,7 +1576,9 @@ def _spread_reach(gem: GemInfo | None, stats: BuildStats, own: float) -> float:
     return 1.25 * radius * max(0.0, 8.0 - own) / 7.0
 
 
-SHOCKWAVE_DAMAGE = 0.4  # a shockwave of Sunder deals 265% where the wave deals 653%, the same share at every level
+# Fallback Shockwave/Wave hit ratio when live Preview StatSet 2 (`SunderShockwavePlayer`) is not witnessed:
+# 1.0.1 bare Armour-mitigated ratio is 0.281-0.295 (and StatSet 2 omits melee=true).
+SHOCKWAVE_DAMAGE = 0.28
 
 
 def _cascade_reach(fraction: float, stats: BuildStats | None) -> float:
@@ -1589,8 +1591,19 @@ def _cascade_reach(fraction: float, stats: BuildStats | None) -> float:
     if stats is None or both <= wave or not _official_credit.allowed("sunder_cascade_contact", "shockwave_kills", actor="Sunder",
                                                                      action="clear", amount=both - wave, unit="monsters"):
         return max(1.0, wave)
-    hit = stats.effective_dps / max(0.1, stats.speed)
-    return max(1.0, wave + (both - wave) * min(1.0, SHOCKWAVE_DAMAGE * hit / PACK_LIFE))
+    witnessed_sw = float(getattr(stats, "shockwave_average_damage", 0.0) or 0.0)
+    if witnessed_sw > 0.0:
+        shockwave_hit = witnessed_sw
+    else:
+        # Use single Wave Hit damage (excluding DoT / Aftershock / FullDPS inflation).
+        avg_hit = float(getattr(stats, "average_damage", 0.0) or 0.0)
+        if avg_hit > 0.0:
+            wave_hit = avg_hit
+        else:
+            hit_dps = max(0.0, float(stats.effective_dps or 0.0) - max(0.0, float(getattr(stats, "total_dot_dps", 0.0) or 0.0)))
+            wave_hit = hit_dps / max(0.1, float(stats.speed or 0.0))
+        shockwave_hit = SHOCKWAVE_DAMAGE * wave_hit
+    return max(1.0, wave + (both - wave) * min(1.0, shockwave_hit / PACK_LIFE))
 
 
 def _skill_coverage_factor(
@@ -4156,6 +4169,7 @@ def _simulate_interleaved_waystone_route(
     pack_payment: RoutePayment | None = None,
     boss_payment: RoutePayment | None = None,
     pack_geometry: Any | None = None,
+    group_witnesses: Any | None = None,
 ) -> MapSimReport:
     """Opt-in interleaved Waystone route simulator (`MAPPING.md` line 89).
 
@@ -4305,7 +4319,7 @@ def _simulate_interleaved_waystone_route(
         main_gem=main_gem,
     ))
     sk_up_boss = _skill_boss_uptime_factor(main_gem, b_stats)
-    meta_dps_boss = honest_meta_dps_multiplier(main_gem, b_stats)
+    meta_dps_boss = honest_meta_dps_multiplier(main_gem, b_stats, group_witnesses=group_witnesses)
     boss_cadence = sk_up_boss * max(0.0, min(1.0, float(combo_rotation_mult)))
     delivered_boss_dps = max(1.0, b_stats.effective_dps * sg_boss * meta_dps_boss * boss_cadence * boss_res_mult)
     if rotation_accounted or stats.skill_flags.get("paid_contact_cycle"):
@@ -5986,6 +6000,7 @@ def simulate_map_run(
     clear_geometry: Any | None = None,
     partner_geometry: Any | None = None,
     pack_clear_options: list[PackClearOption] | tuple[PackClearOption, ...] | None = None,
+    group_witnesses: Any | None = None,
     _setup: _PackSetup | None = None,
     _convalescence_probe: ConvalescenceProbe | None = None,
     _native_ok: bool | None = None,
@@ -6013,6 +6028,7 @@ def simulate_map_run(
             stats_already_adjusted_for_mods=stats_already_adjusted_for_mods,
             overlap=overlap,
             pack_geometry=clear_geometry if clear_gem is not None else main_geometry,
+            group_witnesses=group_witnesses,
         )
     ps = normalize_playstyle(playstyle)
     mp = MAP_PROFILES[profile] if isinstance(profile, str) else profile
@@ -7510,13 +7526,14 @@ def simulate_map_run(
             if can_use_boss_prep:
                 bkey = (
                     id(boss_stats_eff), id(main_gem), combo_rotation_mult, ps,
-                    id(conv), id(main_geometry), id(partner_geometry),
+                    id(conv), id(main_geometry), id(partner_geometry), id(group_witnesses),
                 )
                 bprep = setup.boss_prepared.get(bkey)
                 if bprep is None:
                     bprep = _PreparedBossSetup(
                         boss_stats_eff, main_gem, combo_rotation_mult, ps, False,
                         "competent", conv, main_geometry, partner_geometry,
+                        group_witnesses=group_witnesses,
                     )
                     setup.boss_prepared[bkey] = bprep
                 b_rep = simulate_boss_encounter(
@@ -7531,6 +7548,7 @@ def simulate_map_run(
                     monster_speed_mult=sc_mspd,
                     main_geometry=main_geometry,
                     partner_geometry=partner_geometry,
+                    group_witnesses=group_witnesses,
                     _prepared=bprep,
                     _native_ok=_native_avail,
                 )
@@ -7547,6 +7565,7 @@ def simulate_map_run(
                     monster_speed_mult=sc_mspd,
                     main_geometry=main_geometry,
                     partner_geometry=partner_geometry,
+                    group_witnesses=group_witnesses,
                 )
             boss_t = b_rep.elapsed_combat_seconds
             boss_died = (
@@ -7762,6 +7781,7 @@ def _run_map_suite_native_batch(
     pack_clear_options: list[PackClearOption] | tuple[PackClearOption, ...] | None,
     alloc: list[tuple[MapScenario, int]],
     generated: bool,
+    group_witnesses: Any | None = None,
 ) -> MapSimReport | None:
     """Execute the full `simulate_map_suite` in a single C `run_map_suite_c` call."""
     base_mp = MAP_PROFILES["waystone_t15"] if generated else (
@@ -7907,13 +7927,14 @@ def _run_map_suite_native_batch(
         boss_stats_eff = boss_stats or opt_stats
         bkey = (
             id(boss_stats_eff), id(main_gem), opt_combo_rot, ps,
-            id(mprep.conv), id(main_geometry), id(partner_geometry),
+            id(mprep.conv), id(main_geometry), id(partner_geometry), id(group_witnesses),
         )
         btpl_idx = boss_tpl_map.get(bkey)
         if btpl_idx is None:
             bprep = _PreparedBossSetup(
                 boss_stats_eff, main_gem, opt_combo_rot, ps, False,
                 "competent", mprep.conv, main_geometry, partner_geometry,
+                group_witnesses=group_witnesses,
             )
             btpl = sim_native.pack_boss_suite_template(
                 bprep,
@@ -8177,6 +8198,7 @@ def simulate_map_suite(
     clear_geometry: Any | None = None,
     partner_geometry: Any | None = None,
     pack_clear_options: list[PackClearOption] | tuple[PackClearOption, ...] | None = None,
+    group_witnesses: Any | None = None,
 ) -> MapSimReport:
     """Use shared rolled workloads at endgame. Keep explicit test profiles literal.
 
@@ -8231,7 +8253,7 @@ def simulate_map_suite(
             stats, main_gem, profile, runs, seed, boss_stats, combo_rotation_mult,
             clear_gem, ps, rare_stats, stop_on_death, required_maps,
             main_geometry, clear_geometry, partner_geometry, pack_clear_options,
-            alloc, generated,
+            alloc, generated, group_witnesses=group_witnesses,
         )
         if batch_rep is not None:
             return batch_rep
@@ -8277,6 +8299,7 @@ def simulate_map_suite(
                 clear_geometry=clear_geometry,
                 partner_geometry=partner_geometry,
                 pack_clear_options=pack_clear_options,
+                group_witnesses=group_witnesses,
             )
         else:
             rep = simulate_map_run(
@@ -8298,6 +8321,7 @@ def simulate_map_suite(
                 clear_geometry=clear_geometry,
                 partner_geometry=partner_geometry,
                 pack_clear_options=pack_clear_options,
+                group_witnesses=group_witnesses,
             )
         reps.append((sc, rep))
         if sc.dangerous_for_hc and rep.deathless_rate < 1.0:
@@ -8454,6 +8478,7 @@ def simulate_build_suite(
             clear_geometry=clear_geometry,
             partner_geometry=partner_geometry,
             pack_clear_options=pack_clear_options,
+            group_witnesses=getattr(evaluation, "group_witnesses", None),
         )
     else:
         pinnacle = simulate_boss_encounter(
@@ -8479,6 +8504,7 @@ def simulate_build_suite(
             clear_geometry=clear_geometry,
             partner_geometry=partner_geometry,
             pack_clear_options=pack_clear_options,
+            group_witnesses=getattr(evaluation, "group_witnesses", None),
         )
 
     hc_stress = run_deterministic_hc_stress_test(boss_s, main_gem=main_gem, tier_name=tkey)

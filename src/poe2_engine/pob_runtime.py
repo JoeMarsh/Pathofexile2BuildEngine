@@ -141,6 +141,8 @@ class BuildStats:
     blasphemy_curses: list[str] = field(default_factory=list)
     curse_by_hand: bool = False  # the damage holds a hand-cast curse only for the share of a boss fight in which it is on
     element_rolls: dict[str, tuple[float, float]] = field(default_factory=dict)  # lowest and highest roll of one hit
+    trinity_level: int | None = None
+    trinity_gain: int = 0
     shock_chance: float = 0.0
     ignite_chance: float = 0.0
     ignite_chance_per_hit: float = 0.0
@@ -172,6 +174,8 @@ class BuildStats:
     blood_magic: bool = False
     life_cost: float = 0.0
     mana_per_second_cost: float = 0.0
+    mana_percent_cost: float = 0.0
+    minion_mana_paid_per_second: float = 0.0
     life_per_second_cost: float = 0.0
     life_percent_cost: float = 0.0
     life_percent_per_second_cost: float = 0.0
@@ -203,7 +207,8 @@ class BuildStats:
     reservation_dps_multiplier: float = 1.0
     moving_skill_speed: float = 0.0
     presence_radius: float = 0.0  # tenths of a metre
-    presence_exposes: bool = False  # Enemies in your Presence have [Elemental] Exposure (Turning of the Seasons, Fury of the King)
+    presence_exposes: bool = False  # Offensive EnemyInPresence debuffs/modifiers (Turning of the Seasons, Xoph's Blood, Doryani's, etc.)
+    shockwave_average_damage: float = 0.0  # Witnessed Sunder StatSet 2 Shockwave average hit damage
     area_radius: float = 0.0
     skill_duration: float = 0.0
     storm_seconds: float = 0.0  # one use of a falling storm lasts this long, shared by the storms allowed at once
@@ -231,6 +236,7 @@ class BuildStats:
     skill_flags: dict[str, bool] = field(default_factory=dict)
     # Damage of a plain release against the paid part that needs Perfect Timing. 0 until a witness has measured it.
     untimed_ratio: float = 1.0
+    untimed_ignite_ratio: float | None = None
     # Uses per second of a skill that is charged and released once, 0 for any other. `speed` is then only its attack time.
     release_speed: float = 0.0
     mana_remnants: dict = field(default_factory=dict)
@@ -267,6 +273,7 @@ class BuildStats:
     can_apply_fire_exposure: bool = False
     can_apply_cold_exposure: bool = False
     can_apply_lightning_exposure: bool = False
+    has_native_exposure: bool = False
     can_apply_critical_weakness: bool = False
     can_corrode: bool = False
     have_companion: bool = False
@@ -345,21 +352,23 @@ class BuildStats:
         return min(1.0, 1.0 / (uses_per_sec * self.storm_seconds))
 
     def effective_mana_drain_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
-        """Active mana drain/sec across per-use (`mana_cost`), burst skills (`average_burst_hits`), and channelling (`mana_per_second_cost`)."""
+        """Active mana drain/sec across per-use (`mana_cost`), burst skills (`average_burst_hits`), channelling (`mana_per_second_cost`), and parent-paid minion spells (`minion_mana_paid_per_second`)."""
         # Synthetic encounter costs can be normalized to the simulator's 0.2/s
         # minimum. Native costs already include the actual cooldown-limited rate.
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
+        minion_mps = max(0.0, float(getattr(self, "minion_mana_paid_per_second", 0.0) or 0.0))
         if self.skill_flags.get("channel") and self.mana_per_second_cost > 0:
-            return self.mana_per_second_cost  # the cost per use is paid once, when the channel starts
+            return self.mana_per_second_cost + minion_mps  # the cost per use is paid once, when the channel starts
         if self.mana_per_second_cost > 0 and 0 < self.speed < 0.2:
             rate = min(rate, self.speed)
         hits_per_use = self.hits_per_use()
-        per_use = (max(0.0, self.mana_cost) / hits_per_use) * rate
+        pct_use = max(0.0, float(getattr(self, "mana_percent_cost", 0.0) or 0.0)) * max(0.0, self.mana) / 100.0
+        per_use = ((max(0.0, self.mana_cost) + pct_use) / hits_per_use) * rate
         mps = max(0.0, self.mana_per_second_cost)
-        if self.mana_cost > 0.0 and hits_per_use > 1.0:
+        if (self.mana_cost > 0.0 or pct_use > 0.0) and hits_per_use > 1.0:
             mps = mps / hits_per_use
-        ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.mana_cost <= 0.0 and mps > 0.0) else 1.0
-        return max(per_use, mps * ch_duty) * self.upkeep_share(rate, every_use)
+        ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.mana_cost <= 0.0 and pct_use <= 0.0 and mps > 0.0) else 1.0
+        return max(per_use, mps * ch_duty) * self.upkeep_share(rate, every_use) + minion_mps
 
     def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
         """Active life-cost drain/sec across per-use (`life_cost`), burst skills (`average_burst_hits`), channelling (`life_per_second_cost`), and Blood Magic."""
@@ -425,6 +434,7 @@ class BuildStats:
             total_dot_dps=float(d.get("totalDotDPS", 0.0)),
             average_damage=float(d.get("averageDamage", 0.0)),
             untimed_ratio=0.0 if d.get("timedPart") else 1.0,
+            untimed_ignite_ratio=0.0 if d.get("timedPart") else None,
             release_speed=float(d.get("releaseSpeed") or 0.0),
             speed=float(d.get("speed", 0.0)),
             minion_hit_chance=float(d.get("minionHitChance", 0.0)),
@@ -512,6 +522,8 @@ class BuildStats:
             blasphemy_curses=[str(b) for b in d.get("blasphemyCurses") or ()],
             curse_by_hand=bool(d.get("curseByHand", False)),
             element_rolls={str(k): (float(v[0]), float(v[1])) for k, v in (d.get("elementRolls") or {}).items()},
+            trinity_level=int(d["trinityLevel"]) if d.get("trinityLevel") is not None else None,
+            trinity_gain=max(0, int(d.get("trinityGain") or 0)),
             shock_chance=float(d.get("shockChance", 0.0)),
             ignite_chance=float(d.get("igniteChance", d.get("igniteChancePerHit", 0.0))),
             ignite_chance_per_hit=float(d.get("igniteChancePerHit", d.get("igniteChance", 0.0))),
@@ -543,6 +555,8 @@ class BuildStats:
             blood_magic=bool(d.get("bloodMagic", False)),
             life_cost=max(0.0, float(d.get("lifeCost", 0.0) or 0.0)),
             mana_per_second_cost=max(0.0, float(d.get("manaPerSecondCost", 0.0) or 0.0)),
+            mana_percent_cost=max(0.0, float(d.get("manaPercentCost", 0.0) or 0.0)),
+            minion_mana_paid_per_second=max(0.0, float(d.get("minionManaPaidPerSecond", 0.0) or 0.0)),
             life_per_second_cost=max(0.0, float(d.get("lifePerSecondCost", 0.0) or 0.0)),
             life_percent_cost=max(0.0, float(d.get("lifePercentCost", 0.0) or 0.0)),
             life_percent_per_second_cost=max(0.0, float(d.get("lifePercentPerSecondCost", 0.0) or 0.0)),
@@ -573,6 +587,7 @@ class BuildStats:
             moving_skill_speed=max(0.0, float(d.get("movingSkillSpeed") or 0)),
             presence_radius=max(0.0, float(d.get("presenceRadius") or 0)),
             presence_exposes=bool(d.get("presenceExposes", False)),
+            shockwave_average_damage=max(0.0, float(d.get("shockwaveAverageDamage") or 0.0)),
             area_radius=max(0.0, float(d.get("areaRadius") or 0)),
             skill_duration=max(0.0, float(d.get("skillDuration") or 0)),
             storm_seconds=max(0.0, float(d.get("stormSeconds") or 0)),
@@ -631,6 +646,7 @@ class BuildStats:
             can_apply_fire_exposure=bool(d.get("canApplyFireExposure", False)),
             can_apply_cold_exposure=bool(d.get("canApplyColdExposure", False)),
             can_apply_lightning_exposure=bool(d.get("canApplyLightningExposure", False)),
+            has_native_exposure=bool(d.get("hasNativeExposure", False)),
             can_apply_critical_weakness=bool(d.get("canApplyCriticalWeakness", False)),
             can_corrode=bool(d.get("canCorrode", False)),
             have_companion=bool(d.get("haveCompanion", False)),
@@ -728,6 +744,9 @@ class GroupWitness:
     moving_skill_speed: float = 0.0
     uses_charge_move_speed: bool = False
     untimed_ratio: float = 1.0
+    untimed_ignite_ratio: float | None = None
+    chain_count: float = 0.0
+    totem_spirit_reserved: float = 0.0
     frozen_part_damage: float = 0.0  # Snipe as a second skill: its explosion on a Frozen enemy
     charged_part_damage: float = 0.0  # the main skill's part that takes a Frenzy Charge, while Combat Frenzy is on
     frenzy_cooldown: float = 0.0  # seconds between two charges of Combat Frenzy
@@ -917,6 +936,13 @@ class GroupWitness:
             uses_charge_move_speed=bool(d.get("usesChargeMoveSpeed", False)),
             untimed_ratio=min(1.0, max(0.0, float(d.get("untimedDamage") or 0)) / max(1.0, float(d.get("averageDamage") or 0)))
             if d.get("timedPart") else 1.0,
+            untimed_ignite_ratio=(
+                min(1.0, max(0.0, float(d.get("untimedIgniteDps") or 0)) / max(1.0, float(d.get("igniteDps") or 0)))
+                if d.get("timedPart") and float(d.get("igniteDps") or 0) > 0 and d.get("untimedIgniteDps") is not None
+                else None
+            ),
+            chain_count=max(0.0, float(d.get("chainCount") or 0.0)),
+            totem_spirit_reserved=max(0.0, float(d.get("totemSpiritReserved") or 0.0)),
             frozen_part_damage=max(0.0, float(d.get("frozenPartDamage") or 0)),
             charged_part_damage=max(0.0, float(d.get("chargedPartDamage") or 0)),
             frenzy_cooldown=max(0.0, float(d.get("frenzyCooldown") or 0)),
@@ -1049,8 +1075,12 @@ class EvaluationResult:
             stats = totem_price(stats, stats.totem_reservation)
         if stats.untimed_ratio < 1:
             main = str(raw.get("mainSkillName", ""))
-            stats = replace(stats, untimed_ratio=next(
-                (w.untimed_ratio for w in witnesses if w.gem_name == main and w.untimed_ratio < 1), 0.0))
+            w_timed = next((w for w in witnesses if w.gem_name == main and w.untimed_ratio < 1), None)
+            stats = replace(
+                stats,
+                untimed_ratio=w_timed.untimed_ratio if w_timed is not None else 0.0,
+                untimed_ignite_ratio=w_timed.untimed_ignite_ratio if w_timed is not None else 0.0,
+            )
         return cls(
             ok=True,
             character_level=int(raw.get("characterLevel", 1)),
@@ -1277,6 +1307,7 @@ class PoBWorker:
         self._ffi_enabled: bool = not self._use_wasm
         self._strikes_open = ""
         self._curse_share = 1.0
+        self._demon_magus_open = False
         self._has_export_xml_fast: bool | None = None
         self._boot()
 
@@ -1380,11 +1411,25 @@ class PoBWorker:
             self._curse_share = share
             self._call_json("ENGINE_CURSE_BY_HAND", str(share))
 
+    def _set_demon_magus(self) -> None:
+        """Gate Demon Magus socketed-spell FullDPS & minion curses/buffs behind its registry rule."""
+        from .official_credit import allowed
+
+        open_flag = bool(allowed("demon_magus_casts_socketed_spells", "", actor="Demon Magus", source="pob_runtime"))
+        if open_flag != self._demon_magus_open:
+            self._demon_magus_open = open_flag
+            self._call_json("ENGINE_DEMON_MAGUS_SPELLS", "1" if open_flag else "0")
+
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
         if arg and any(name in arg for name in STRIKES_PER_USE):
             self._open_strikes()
         if arg and any(name in arg for name in DAMAGE_CURSES):
             self._set_curse_share()
+        if fn_name != "ENGINE_DEMON_MAGUS_SPELLS" and (
+            self._demon_magus_open
+            or (arg and any(tok in arg for tok in ("Demon Magus", "DemonMagus", "13174", "Vassal of K'Tash")))
+        ):
+            self._set_demon_magus()
         if self._use_wasm:
             if _WASM_BRIDGE is None:
                 raise PoBRuntimeError("WASM Lua bridge is not registered")

@@ -69,17 +69,47 @@ def _affinity_level(chance, gain):
 
 
 TRINITY_GAIN, TRINITY_LOSS = 13, 3  # per hit at gem level 20
+TRINITY_MIN_LEVEL = 9  # GrantedEffectStatSetsPerLevel[55442..55471]: gain >= 9 required for one_element_full floor
 
 
-def trinity_affinity(rolls):
+def _trinity_gain_for_level(level: int) -> int:
+    """PoE2 1.0.1 client `trinity_resonance_to_grant` by gem level (`GrantedEffectStatSets[9128]`)."""
+    lvl = max(1, int(level))
+    if lvl <= 2:
+        return 5
+    if lvl <= 4:
+        return 6
+    if lvl <= 7:
+        return 7
+    if lvl == 8:
+        return 8
+    if lvl <= 10:
+        return 9
+    if lvl <= 14:
+        return 10
+    if lvl <= 16:
+        return 11
+    if lvl <= 18:
+        return 12
+    if lvl <= 20:
+        return 13
+    if lvl <= 23:
+        return 14
+    if lvl <= 27:
+        return 15
+    return 16
+
+
+def trinity_affinity(rolls, gain: int = TRINITY_GAIN):
     """Total Affinity the player's own hits keep up. Each hit feeds only its highest elemental type.
 
     `rolls` maps an element to the lowest and highest damage of one hit, before the enemy's defences.
     """
     spans = [(float(lo), float(hi)) for lo, hi in (rolls or {}).values() if hi > 0]
-    if not spans:
+    if not spans or int(gain) <= 0:
         return 0
     total = 0.0
+    g_val = int(gain)
     for i, (lo, hi) in enumerate(spans):
         wins = 0.0
         for step in range(40):  # middle of 40 equal slices of this element's roll
@@ -90,18 +120,35 @@ def trinity_affinity(rolls):
                     beaten *= min(1.0, max(0.0, (roll - low) / (high - low))) if high > low else (
                         1.0 if roll > low else 1 / len(spans) if roll == low else 0.0)
             wins += beaten / 40
-        total += _affinity_level(round(wins, 2), TRINITY_GAIN)
+        total += _affinity_level(round(wins, 2), g_val)
     return int(total)
 
 
-def paid_affinity(stats, uses_per_second=None) -> int:
+def paid_affinity(stats, uses_per_second=None, main_gem=None) -> int:
     """Affinity that Trinity may count on a boss: 90, three full steps, from one elemental hit a second.
 
-    Whatever the mix of elements, the client values keep the total at 100 or more. How much more is open.
+    Enforces `one_element_full` legality guards: active Trinity gem level >= 9 (gain >= 9),
+    non-negative Spirit reservation, and player-own hitting skills only (excluding Totem/Trap/Minion
+    proxies and `fakeHit` skills such as Flame Wall).
     """
     from .official_credit import allowed
 
-    total = trinity_affinity(stats.element_rolls)
+    if float(getattr(stats, "spirit_unreserved", 0.0) or 0.0) < 0.0:
+        return 0
+    sf = getattr(stats, "skill_flags", None) or {}
+    if sf.get("totem") or sf.get("trap") or sf.get("mine") or sf.get("minion") or sf.get("minionSkill") or sf.get("fakeHit"):
+        return 0
+    if main_gem is not None:
+        mtags = {str(t).lower() for t in (getattr(main_gem, "tags", None) or ())}
+        mname = str(getattr(main_gem, "name", "") or "").strip().lower()
+        if (mtags & {"totem", "trap", "minion"}) or mname == "flame wall":
+            return 0
+    trinity_lvl = getattr(stats, "trinity_level", None)
+    if trinity_lvl is not None and int(trinity_lvl) < TRINITY_MIN_LEVEL:
+        return 0
+    raw_gain = int(getattr(stats, "trinity_gain", 0) or 0)
+    gain = raw_gain if raw_gain > 0 else (_trinity_gain_for_level(int(trinity_lvl)) if trinity_lvl is not None else TRINITY_GAIN)
+    total = trinity_affinity(stats.element_rolls, gain=gain)
     hits = (stats.speed if uses_per_second is None else uses_per_second) * stats.hit_chance / 100
     if not total or hits < 1 or not allowed("trinity_affinity_balance", "one_element_full"):
         return 0
@@ -333,10 +380,12 @@ def compounding_burn(stats, groups, horizon, swap):
 
 def restrict_unproven_config(cfg, gem):
     """A socket or allocated grant is not evidence of recent activation."""
+    from .official_credit import allowed
+
     cfg.pop("Unbound", None)
     if requires_fire_infusion(gem) or not training_verified("infusion_remnant_supply_rates"):
         cfg.pop("conditionInfusionConsumedRecently", None)
-    if not training_verified("incendiary_shot_heat_supply"):
+    if not (training_verified("incendiary_shot_heat_supply") or allowed("incendiary_shot_heat_supply", "supply")):
         cfg.pop("incendiaryShotConsumedHeat", None)
 
 

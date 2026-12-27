@@ -645,6 +645,12 @@ class ProducerConsumerGraph:
         if main_gem.name.lower() == "incendiary shot":
             rs = self.game_data.gems_by_name.get("Rapid Shot")
             if rs and self._weapons_compatible(main_gem, rs):
+                from poe2_engine.combat_mechanics import training_verified
+                from poe2_engine.official_credit import allowed as _credit_allowed
+
+                inc_cfg: dict[str, Any] = {"conditionEnemyIgnited": True}
+                if training_verified("incendiary_shot_heat_supply") or _credit_allowed("incendiary_shot_heat_supply", "supply"):
+                    inc_cfg["incendiaryShotConsumedHeat"] = True
                 return ComboPair(
                     main_skill=main_gem.name,
                     partner_skill=rs.name,
@@ -652,7 +658,7 @@ class ProducerConsumerGraph:
                     role="producer",
                     include_partner_in_full_dps=False,
                     rotation_dps_mult=0.90,
-                    earned_config={"conditionEnemyIgnited": True, "incendiaryShotConsumedHeat": True},
+                    earned_config=inc_cfg,
                     partner_supports=("Martial Tempo", "Prolonged Duration II"),
                 )
             og = self.game_data.gems_by_name.get("Oil Grenade")

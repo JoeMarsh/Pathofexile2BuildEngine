@@ -1164,11 +1164,13 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Phase 4 Batch 3 found 4 proxy_rotation.py defects: GroupWitness omits chainCount so ProxyActor.chains is always 0 (triggering hardcoded 2.0 bursts/shot fallback), compute_spatial_overlap assumes 10/10 rods hit moving bosses, 100 ms LA burst delay override is ignored, and multi-projectile rod placement / landing bursts are unmodeled."
+            "note": "v3.39 adds chain_count on GroupWitness (from engine_bridge.lua StatSet 2 Beam probe) so experimental Lightning Rod bursts read real Lightning Arrow + Chain II beam chains (4) instead of falling back to 1. Official mode remains strictly 0 credit.",
+            "test": "tests/test_v339_rules.py::test_sunder_shockwave_witness_and_lightning_rod_chain_count_witness"
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview exposes eight chains per rod and a 100 ms Lightning Arrow override. Check the actual chain count passed by the witness."
+            "note": "v3.39 engine_bridge.lua exports chainCount on GroupWitness by probing secondary Beam statSet (e.g. Lightning Arrow StatSet 2) when primary Projectile statSet has base_projectiles_cannot_chain, leaving stats.chain_count untouched officially.",
+            "test": "tests/test_v339_rules.py::test_sunder_shockwave_witness_and_lightning_rod_chain_count_witness"
           },
           "trainer": {
             "state": "partial",
@@ -3752,8 +3754,8 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "The clear value follows the share of a pack of eight that the wave covers, 4.1 monsters at normal area instead of 4.8. Shockwaves that kill would add to it and stay unpaid while the rule is unverified. Additional and branching Fissures of Sunder earn nothing yet.",
-            "test": "tests/test_spatial_contacts.py::test_sunder_takes_more_of_a_pack_with_area_and_when_its_shockwaves_kill"
+            "note": "Measured wave centres [0.9, 2.0, 3.3, 4.8, 6.5] m apply officially with 0 shockwave credit. v3.39 replaces hardcoded SHOCKWAVE_DAMAGE=0.4 and effective_dps/speed DoT inflation in sim._cascade_reach with live witnessed shockwave_average_damage (fallback 0.28 * single Wave Hit excluding DoT).",
+            "test": "tests/test_v339_rules.py::test_sunder_shockwave_witness_and_lightning_rod_chain_count_witness"
           },
           "trainer": {
             "state": "partial",
@@ -3772,7 +3774,8 @@
           },
           "pob2": {
             "state": "partial",
-            "note": "Separate Wave and Shockwave stat sets lack a server contact timeline."
+            "note": "v3.39 engine_bridge.lua probes SunderPlayer StatSet 2 (SunderShockwavePlayer) directly as shockwaveAverageDamage, capturing Armour mitigation and missing melee=true scaling. Server contact timeline remains open.",
+            "test": "tests/test_v339_rules.py::test_sunder_shockwave_witness_and_lightning_rod_chain_count_witness"
           },
           "inspector": {
             "state": "partial",
@@ -5153,17 +5156,18 @@
           },
           "engine": {
             "state": "partial",
-            "note": "The paid boss cycle and verifier refuse a totem without reserved Spirit. AWT prices filmed share (0.30), pause, Mana of every slam, and placement time. Spell Totem earns nothing; Phase 4 Batch 1 found totem_placement.py:40 skips price() for Spell Totem (must be generalized before any future re-ablation).",
-            "test": "tests/test_totem_placement.py::test_preview_builds"
+            "note": "The paid boss cycle and verifier refuse a totem without reserved Spirit. AWT prices filmed share (0.30), pause, Mana of every slam, and placement time. v3.39 fixes scoring.py:678 and optimizer.py:6654 to bill full active cast/slam rate when placement_share > 0 (matching sim.py:2409), expands totem_placement.COSTS to *_per_second_cost and mana_percent_cost, and closes the unpaid secondary totem HaveTotem/SummonedTotemRecently buff leak via totem_placement.has_paid_totem. Spell Totem remains unresolved and unpaid officially.",
+            "test": "tests/test_v339_rules.py::test_totem_mana_life_es_billing_and_costs_with_placement_share"
           },
           "pob2": {
             "state": "partial",
-            "note": "The bridge reads reservation, duration and placement time of the active totem. Preview does not read ancestral_warrior_totem_total_use_time_%_as_idle_after_animation and lists the slams 1.5 times too fast.",
-            "test": "tests/test_totem_placement.py::test_preview_builds"
+            "note": "The bridge reads reservation, duration and placement time of the active totem and (v3.39) exports secondary totemSpiritReserved + manaPercentCost so secondary conditional totems cannot grant unpaid HaveTotem buffs. Preview still omits ancestral_warrior_totem_total_use_time_%_as_idle_after_animation.",
+            "test": "tests/test_v339_rules.py::test_unpaid_secondary_totem_never_leaks_have_totem_buffs"
           },
           "optimizer": {
             "state": "partial",
-            "note": "The native imported-build optimizer uses the shared count helper. Compare charge and reservation witnesses on both weapon sets."
+            "note": "v3.39 gates conditionHaveTotem / conditionSummonedTotemRecently in verifier.py, optimizer.py and pob_optimizer.py behind totem_placement.has_paid_totem / Ancestral Bond Spirit payment, closing unpaid secondary Spell Totem / AWT buff leaks while preserving paid AWT and ordinary totems.",
+            "test": "tests/test_v339_rules.py::test_unpaid_secondary_totem_never_leaks_have_totem_buffs"
           }
         }
       },
@@ -6023,8 +6027,8 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "v3.38 deletes the disproved flat 1.28x name multiplier. scoring.honest_meta_dps_multiplier uses a boss-only witness ceiling from MetaMirageArcherPlayer, returning 1.0 on empty groups, Blink builds, and map packs (for_pack=True). Official runs always apply 1.0.",
-            "test": "tests/test_v338_rules.py::test_projected_mirage_witness_ceiling_blink_and_crossbow_guards",
+            "note": "v3.38 deleted flat 1.28x. v3.39 forwards group_witnesses into map-boss simulations and blocks primary-lacking *AmmoPlayer crossbow gems in scoring._mirage_archer_ceiling_multiplier. Official runs pay 1.0.",
+            "test": "tests/test_v339_rules.py::test_mirage_deadeye_map_boss_witness_spawn_duration_and_crossbow_block",
             "patch": "poe2_1.0"
           },
           "trainer": {
@@ -6039,8 +6043,8 @@
           },
           "pob2": {
             "state": "tested",
-            "note": "v3.38 engine_bridge.lua evalWitnessGroup scans displaySkillList past MetaMirageArcherPlayer and MirageArcherSpawnPlayer to witness the socketed ranged attack's ownDps while preserving spawn duration and cooldown.",
-            "test": "tests/test_v338_rules.py::test_projected_mirage_witness_ceiling_blink_and_crossbow_guards",
+            "note": "v3.39 engine_bridge.lua reads Duration/Cooldown from MirageArcherSpawnPlayer and blocks primary-lacking *AmmoPlayer crossbow gems on imported Projected Mirage groups.",
+            "test": "tests/test_v339_rules.py::test_mirage_deadeye_map_boss_witness_spawn_duration_and_crossbow_block",
             "patch": "poe2_1.0"
           }
         },
@@ -6109,8 +6113,8 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "scoring.honest_meta_dps_multiplier asks official_credit. Official runs apply 1.0. A paired experiment may apply the estimate.",
-            "test": "tests/test_official_credit.py::test_name_multipliers_need_a_verified_rule",
+            "note": "v3.39 forwards group_witnesses into sim._simulate_interleaved_waystone_route (L4308) and map-boss simulations, and blocks primary-lacking *AmmoPlayer crossbow gems in scoring._mirage_deadeye_ceiling_multiplier. Official runs still pay 1.0.",
+            "test": "tests/test_v339_rules.py::test_mirage_deadeye_map_boss_witness_spawn_duration_and_crossbow_block",
             "patch": "poe2_1.0"
           },
           "trainer": {
@@ -6122,8 +6126,10 @@
             "note": "rotation_optimizer.py line 1159 uses the same gated helper."
           },
           "pob2": {
-            "state": "partial",
-            "note": "Preview exports the skill outside full DPS. Its own trigger rate was not compared with the estimate."
+            "state": "tested",
+            "note": "v3.39 engine_bridge.lua reads Duration/Cooldown from MirageDeadeyeSpawnPlayer (5s/6s Q20, 10s/7.16s CDR II) instead of MetaMirageDeadeyePlayer (0/0), and rejects primary-lacking *AmmoPlayer crossbow gems on imported Mirage groups.",
+            "test": "tests/test_v339_rules.py::test_mirage_deadeye_map_boss_witness_spawn_duration_and_crossbow_block",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Remove/replace disproved flat 1.25x main-skill multiplier in scoring.py:194 with additive boss-only socketed secondary-skill Mirage DPS (respecting -50% dmg and CannotConsumeCharges); run 5s in-game Crossbow socket check for the 6 *AmmoPlayer gems and measure realized boss attack uptime on 1.0.1 film."
@@ -6207,8 +6213,8 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "v3.38 deletes the disproved flat 1.15x name multiplier. scoring.honest_meta_dps_multiplier requires a melee main attack and a live MetaCastFireSpellOnHitPlayer witness (trigger_rate > 0, own_dps > 0) on bosses only, returning 1.0 on empty/non-melee groups and map packs (for_pack=True). Official runs always apply 1.0.",
-            "test": "tests/test_v338_rules.py::test_fire_spell_on_hit_requires_melee_and_triggered_fire_spell_witness",
+            "note": "v3.38 deleted flat 1.15x and gated on melee + MetaCastFireSpellOnHitPlayer witness. v3.39 forwards group_witnesses through map-boss simulations (sim.py:4308, 7517, 7914) for boss/map-boss parity. Official runs pay 1.0.",
+            "test": "tests/test_v339_rules.py::test_mirage_deadeye_map_boss_witness_spawn_duration_and_crossbow_block",
             "patch": "poe2_1.0"
           },
           "trainer": {
@@ -7814,18 +7820,19 @@
         "systems": {
           "optimizer": {
             "state": "tested",
-            "note": "Counts 90 Affinity from one elemental hit a second. The search uses the same function.",
-            "test": "tests/test_audited_prices.py::test_trinity_only_gains_affinity_for_the_highest_type",
+            "note": "v3.39 enforces one_element_full legality guards across combat_mechanics.paid_affinity, verifier.py and optimizer.py: active Trinity gem level >= 9 (gain >= 9), non-negative Spirit reservation, exclusion of Totem/Trap/Minion proxies and fakeHit skills (Flame Wall), and official_credit.allowed() on optimizer eval_stats=None fallback. above_one_element remains unresolved.",
+            "test": "tests/test_v339_rules.py::test_trinity_legality_guards_and_pre_resist_element_rolls",
             "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
-            "note": "Preview takes a typed configResonanceCount and models floor(total/30) + 250 Skill Speed threshold. Phase 4 Batch 1 found engine_bridge.lua:3105 reads post-resist Min/Max instead of StoredHitMin/Max."
+            "note": "v3.39 switches engine_bridge.lua elementRolls to pre-resistance StoredHitMin/StoredHitMax (fallback hand Min/Max) so boss resistances (e.g. 24/0/12) are not baked into roll ratios, exports skillFlags.fakeHit, and exports active trinityLevel and trinityGain from TrinityPlayer on the active weapon set.",
+            "test": "tests/test_v339_rules.py::test_trinity_legality_guards_and_pre_resist_element_rolls"
           },
           "trainer": {
             "state": "tested",
-            "note": "Counts 90 Affinity from one elemental hit a second. Uses the rolls of the final build.",
-            "test": "tests/test_audited_prices.py::test_trinity_pays_three_steps_from_one_hit_a_second",
+            "note": "Counts 90 Affinity from one elemental hit a second for legal player hits with active Trinity gem level >= 9 (v3.39). Uses pre-resistance StoredHitMin/Max rolls; above_one_element remains unresolved and unpaid officially.",
+            "test": "tests/test_v339_rules.py::test_trinity_legality_guards_and_pre_resist_element_rolls",
             "patch": "poe2_1.0"
           }
         },
@@ -12311,7 +12318,7 @@
         "kind": "archetype",
         "name": "Infernalist"
       },
-      "summary": "Vassal of K'Tash gives a Demon Magus that casts the Spells in its sockets. Preview knows the Minion with an empty skill list, so its damage is unknown.",
+      "summary": "Vassal of K'Tash gives a Demon Magus (0 Spirit, 15% more damage per distinct socketed spell, 50% less spell cost paid by player via parent_pays_for_me) that casts socketed Spells. Preview poeengine-1.0 already computes Demon Magus FullDPS and MinionManaPaidPerSecond, so v3.39 gates DemonMagusPlayer socketed-spell FullDPS and auto-enabled minion curses/buffs behind official_credit (0 official credit) and exports MinionManaPaidPerSecond into player Mana drain without double-counting.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
@@ -12327,24 +12334,43 @@
         "priority": 3,
         "systems": {
           "pob2": {
-            "state": "missing",
-            "note": "The Minion has no skills in Preview."
+            "state": "tested",
+            "note": "Preview poeengine-1.0 computes Demon Magus socketed-spell FullDPS and MinionManaPaidPerSecond. v3.39 gates DemonMagusPlayer via ENGINE_DEMON_MAGUS_SPELLS (default off in Official mode, zeroing FullDPS, default Melee fallback, and auto-enabled minion curses/buffs) and exports live minionManaPaidPerSecond when enabled experimentally.",
+            "test": "tests/test_v339_rules.py::test_demon_magus_official_gate_and_minion_mana_paid_per_second",
+            "patch": "poe2_1.0"
           },
           "engine": {
-            "state": "missing",
-            "note": "No credit."
+            "state": "tested",
+            "note": "v3.39 syncs ENGINE_DEMON_MAGUS_SPELLS behind official_credit.allowed('demon_magus_casts_socketed_spells', ''), filters Demon Magus trapped curses/spells out of activeBuffs/verifier/optimizer officially, and debits BuildStats.minion_mana_paid_per_second once in effective_mana_drain_per_sec and mana_sustainability_factor (no double-counting in upkeep_mana).",
+            "test": "tests/test_v339_rules.py::test_demon_magus_official_gate_and_minion_mana_paid_per_second",
+            "patch": "poe2_1.0"
           },
           "trainer": {
-            "state": "missing",
-            "note": "No credit."
+            "state": "tested",
+            "note": "Official mode earns 0 Demon Magus FullDPS and 0 auto-enabled minion curse/buff credit; experimental runs debit parent-paid MinionManaPaidPerSecond in scoring, rotation, and boss/map sim.",
+            "test": "tests/test_v339_rules.py::test_demon_magus_official_gate_and_minion_mana_paid_per_second",
+            "patch": "poe2_1.0"
           }
         },
-        "next": "Give the Minion its skills in Preview first.",
+        "next": "Collect 1-2 clean 1.0.1 Infernalist Demon Magus boss clips measuring cast cadence, 0.5x player Mana drain & 0-Mana stall, cooldown-spell interleaving, and boss-AoE revival downtime; keep Official credit strictly 0 until verified.",
         "parked": {
           "effect": "None on the builds that count today, because none of them names it.",
           "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
           "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
         }
+      },
+      "validation": {
+        "level": "weak",
+        "checked": "2026-12-27",
+        "patch": "poe2_1.0",
+        "sources": [
+          "PoE2 1.0.1 client build 27643583: PassiveSkills 6852 (Vassal of K'Tash), GemEffects 206, GrantedEffects 153/968, stat sets 181/1200",
+          "PoB2 Preview poeengine-1.0 (a6f0d01c8): CalcActiveSkill.lua:1324-1370 and Calcs.lua:332-405"
+        ],
+        "checked_by": "Wave A auditor on 27 December 2026",
+        "refutation": "Fixed 1.0.1 stats and parent_pays_for_me Mana payment are confirmed, and Preview already computes Demon Magus FullDPS, but zero 1.0/1.0.1 boss footage measures realized cast cadence, 0-Mana stall behavior, cooldown interleaving, -50% DemonMagusActionDistance range penalty, or 0%-resist boss-AoE revival downtime.",
+        "score_effect": "v3.39 closes two live Official-mode leaks (ungated DemonMagusPlayer FullDPS / auto-enabled minion curses & dropped MinionManaPaidPerSecond). Official credit remains 0.",
+        "overturned_by": "1-2 clean 1.0.1 Infernalist Demon Magus boss clips (Mana globe + minion bar + filler/CD spells) measuring cast cadence, 0.5x player Mana drain, CD interleaving, and revival uptime."
       }
     },
     {
@@ -12387,9 +12413,15 @@
             "test": "tests/test_audited_prices.py::test_only_the_counted_share_of_releases_lands_the_timed_part"
           },
           "pob2": {
-            "state": "partial",
-            "note": "Preview shows each part on its own and assumes the release at the end of the attack time. The bridge reports the timed part together with the damage of the plain one, and lets a Gathering Storm take twice the attack time.",
-            "test": "tests/test_audited_prices.py::test_gathering_storm_takes_two_attack_times",
+            "state": "tested",
+            "note": "v3.39 engine_bridge.lua exports both untimedDamage and untimedIgniteDps for timed stat sets (e.g. Perfect Strike SS=2 -> untimed_ignite_ratio << untimed_ratio).",
+            "test": "tests/test_v339_rules.py::test_perfect_timing_untimed_ignite_ratio_prevents_pack_ignite_overpayment",
+            "patch": "poe2_1.0"
+          },
+          "engine": {
+            "state": "tested",
+            "note": "v3.39 exports untimedIgniteDps from engine_bridge.lua into BuildStats.untimed_ignite_ratio and updates rotation_optimizer.timed_release_factor to blend Hit (untimed_ratio) and Ignite (untimed_ignite_ratio) separately, preventing 4x-5.7x pack/untimed IgniteDPS overpayment on statSet>=2 skills. perfect_strike remains unresolved and unpaid officially.",
+            "test": "tests/test_v339_rules.py::test_perfect_timing_untimed_ignite_ratio_prevents_pack_ignite_overpayment",
             "patch": "poe2_1.0"
           }
         }
@@ -13237,8 +13269,14 @@
           },
           "engine": {
             "state": "tested",
-            "note": "One answer for all elements. Exposing Cry needs a hit and 5 of 7.1 seconds. Groups that never meet the boss pay nothing.",
-            "test": "tests/test_boss_states.py::test_a_linked_exposure_needs_its_ailment",
+            "note": "v3.39 exports hasNativeExposure from engine_bridge.lua so an unpaid Exposure support in every never suppresses a separate legitimate native hit-Exposure source in boss_states.exposure_lasts, and extends rotation_optimizer.utility_upkeep to bill Mana for unlabeled XML Exposure utility groups experimentally (0 officially).",
+            "test": "tests/test_v339_rules.py::test_exposure_no_dead_flame_wall_injection_no_native_suppression_and_unlabeled_upkeep",
+            "patch": "poe2_1.0"
+          },
+          "optimizer": {
+            "state": "tested",
+            "note": "v3.39 removes dead ('Flame Wall', 'Fire Exposure') auto-injection for Fire spells in optimizer._pick_utility_skill_groups (Flame Wall is fakeHit with avgDmg=0).",
+            "test": "tests/test_v339_rules.py::test_exposure_no_dead_flame_wall_injection_no_native_suppression_and_unlabeled_upkeep",
             "patch": "poe2_1.0"
           }
         }
@@ -13532,8 +13570,14 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Ranged and Minion builds with Turning of the Seasons OR Fury of the King (Mods 9666, exported via bridge presenceExposes) stand just outside their Presence, including when passives enlarge Presence radius; melee and <=4 m short-reach skills keep Presence Exposure and periodic_wither stacks.",
-            "test": "tests/test_exposure_and_presence.py::test_fury_of_the_king_presence_exposure_requires_boss_inside_presence"
+            "note": "v3.39 broadens engine_bridge.lua presenceExposes to detect all offensive EnemyInPresence modifiers (Exposure, Xoph's Blood, The Coming Calamity, Original Sin, Doryani's Prototype, Sacred Flame, The Deepest Tower, Perfidy, Blood Price, hit_damage_+%_against_enemies_in_presence) so distance_for_presence pushes ranged bosses outside Presence radius, and fixes Cospri's Will (UniqueWitheringPresencePlayer) witherPeriod=0 regression.",
+            "test": "tests/test_v339_rules.py::test_presence_offense_broadened_and_cospris_will_wither_period"
+          },
+          "pob2": {
+            "state": "tested",
+            "note": "v3.39 engine_bridge.lua resolves UniqueWitheringPresencePlayer (Cospri's Will) witherPeriod (1.42s @L20) via gwSs.stats/grantedEffect.id even when gwSs.statMap is nil, and catches all offensive EnemyInPresence mods in modDB.",
+            "test": "tests/test_v339_rules.py::test_presence_offense_broadened_and_cospris_will_wither_period",
+            "patch": "poe2_1.0"
           }
         },
         "parked": {
@@ -15297,8 +15341,14 @@
         "systems": {
           "trainer": {
             "state": "tested",
-            "note": "Paid for every shot until v3.28 and not at all since.",
-            "test": "tests/test_batch2_mechanics_fixes.py::test_e9_verifier_witnesses_heat_only_with_rapid_shot",
+            "note": "Paid for every shot until v3.28 and not at all since. v3.39 closes the remaining Official-mode leak where synergy.py:655 injected incendiaryShotConsumedHeat=True into pob_optimizer.py partner trials and _price_own_rotation preserved imported incendiaryShotConsumedHeat=true without restrict_unproven_config().",
+            "test": "tests/test_v339_rules.py::test_incendiary_shot_heat_official_leak_closed_across_synergy_and_pob_optimizer",
+            "patch": "poe2_1.0"
+          },
+          "optimizer": {
+            "state": "tested",
+            "note": "v3.39 gates synergy.py:655 earned_config, calls restrict_unproven_config() in pob_optimizer.py partner trials, and strips imported incendiaryShotConsumedHeat=true in _price_own_rotation while rule is unverified.",
+            "test": "tests/test_v339_rules.py::test_incendiary_shot_heat_official_leak_closed_across_synergy_and_pob_optimizer",
             "patch": "poe2_1.0"
           }
         },

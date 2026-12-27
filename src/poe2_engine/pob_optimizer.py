@@ -1852,6 +1852,14 @@ def _price_own_rotation(worker, gd, gem, supports, xml_text, main_index, inspect
     Rage, while damage integrates pre-use states across the paid rotation.
     """
     both_sets = _swaps_weapons(gd, gem)
+    from .combat_mechanics import training_verified as _tr_verified
+    from .official_credit import allowed as _oc_allowed
+    if (
+        "incendiaryShotConsumedHeat" in xml_text
+        and not (_tr_verified("incendiary_shot_heat_supply") or _oc_allowed("incendiary_shot_heat_supply", "supply"))
+    ):
+        xml_text = _upsert_xml_config_inputs(xml_text, {"incendiaryShotConsumedHeat": False})
+        inspection = None
 
     def inspect(text, raw=None):
         raw = worker.inspect_xml(text) if raw is None else raw
@@ -2472,15 +2480,32 @@ def optimize_pob_xml(
         orig_xml = bound_xml
         orig_parsed = _parse_xml_tree_and_skills(orig_xml, gd)
 
-    # Auto-enable `conditionHaveTotem` when a build runs an active Totem skill (e.g. Shockwave Totem,
-    # Ballista, Dark Effigy) alongside "while you have a Totem" notables or Warbringer totem ascendancies
-    # (PoB2 only auto-sets HaveTotem when the main skill itself has skillFlags.totem).
+    # Auto-enable `conditionHaveTotem` when a build runs a paid active Totem skill (e.g. Shockwave Totem,
+    # Ballista, Dark Effigy, or Spirit-funded Ancestral Bond conditional totem) alongside "while you have a Totem"
+    # notables or Warbringer totem ascendancies. Never grant from unpaid secondary Spell Totem / AWT.
     try:
+        from . import totem_placement as _tp
+        _alloc_node_names = {
+            str(gd.nodes.get(nid, {}).get("name", "")).strip().lower()
+            for nid in (*orig_parsed["active_main_nodes"], *orig_parsed["asc_nodes"])
+        }
+        _has_ancestral_bond = "ancestral bond" in _alloc_node_names
+
+        def _is_paid_xml_totem_gem(ge: ET.Element) -> bool:
+            raw_n = str(ge.attrib.get("nameSpec", "") or "").strip()
+            low_n = raw_n.lower()
+            if not any(tk in low_n for tk in ("totem", "ballista", "dark effigy")):
+                return False
+            gobj = gd.gems_by_name.get(raw_n) or next((g for k, g in gd.gems_by_name.items() if k.lower() == low_n), None)
+            if gobj is not None and gobj.is_support:
+                return False
+            cond_part = _tp.conditional_totem_part(low_n)
+            if cond_part is not None:
+                return _has_ancestral_bond and _tp.allowed(_tp.RULE, cond_part, actor=raw_n)
+            return True
+
         _has_totem_skill = any(
-            any(
-                tk in str(ge.attrib.get("nameSpec", "") or "").lower()
-                for tk in ("totem", "ballista", "dark effigy")
-            )
+            _is_paid_xml_totem_gem(ge)
             for sg in orig_parsed["skill_groups"]
             if str(sg.attrib.get("enabled", "true")).lower() != "false"
             for ge in sg.findall("Gem")
@@ -4004,8 +4029,10 @@ def optimize_pob_xml(
                             ev_p0 = w.evaluate_xml(trial_p_xml)
                             if not ev_p0.ok:
                                 return None, None, False
+                            from .combat_mechanics import restrict_unproven_config
                             cfg_p = dict(_cand_cp.earned_config or {})
                             cfg_p.update(_earned_cfg_delta(chosen_spirits, trial_p_utils, ev_p0.stats))
+                            restrict_unproven_config(cfg_p, main_gem)
                             if cfg_p:
                                 trial_p_xml = _upsert_xml_config_inputs(trial_p_xml, cfg_p)
                                 ev_p0 = w.evaluate_xml(trial_p_xml)

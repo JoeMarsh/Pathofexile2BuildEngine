@@ -363,8 +363,8 @@ def test_fix3_mirage_deadeye_unpaid_officially_and_never_pays_empty_or_blind_1_2
         "activeBuffs": ["Mirage Deadeye"],
     })
     sec_w = GroupWitness(
-        2, "Mirage Deadeye (Shockburst Shards)", "Mirage Deadeye",
-        gems=["Mirage Deadeye", "Shockburst Shards", "Cooldown Recovery II"],
+        2, "Mirage Deadeye (Explosive Shot)", "Mirage Deadeye",
+        gems=["Mirage Deadeye", "Explosive Shot", "Cooldown Recovery II"],
         own_dps=2_800.0, duration=5.0, cooldown=10.0,
     )
     empty_w = GroupWitness(

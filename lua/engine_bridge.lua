@@ -635,8 +635,16 @@ local function isCastByHand(env, activeSkill)
 	return not (main and activeSkill.socketGroup == main)
 end
 
+local allowDemonMagusSpells = false
+
 function ENGINE_CURSE_BY_HAND(share)
 	curseShare = tonumber(share) or 1
+	return '{"ok":true}'
+end
+
+function ENGINE_DEMON_MAGUS_SPELLS(on)
+	allowDemonMagusSpells = (on == true or on == "true" or on == "1")
+	wipeGlobalCache()
 	return '{"ok":true}'
 end
 
@@ -674,6 +682,17 @@ local function compoundIgnites()
 			local name = activeSkill.activeEffect.grantedEffect.name or ""
 			if not (name:match("^Spectre") or name:match("^Companion")) then
 				buildMods(env, activeSkill)
+				if not allowDemonMagusSpells then
+					local ge = activeSkill.activeEffect and activeSkill.activeEffect.grantedEffect
+					if ge and ge.id == "DemonMagusPlayer" then
+						if activeSkill.skillData then
+							activeSkill.skillData.minionCastsSocketedSpells = nil
+						end
+						activeSkill.skillFlags = activeSkill.skillFlags or {}
+						activeSkill.skillFlags.disable = true
+						activeSkill.disableReason = "Demon Magus socketed spells are unverified in Official mode"
+					end
+				end
 				if isCastByHand(env, activeSkill) then
 					activeSkill.skillModList:NewMod("CurseEffect", "MORE", (curseShare - 1) * 100, "Cast by hand")
 				end
@@ -685,6 +704,23 @@ local function compoundIgnites()
 			local ok, err = pcall(buildMods, env, activeSkill)
 			tables.monsterDamageTable = monster
 			if not ok then error(err, 0) end
+		end
+		local createMinion = calcs.createMinionSkills
+		if createMinion then
+			function calcs.createMinionSkills(env, activeSkill)
+				if not allowDemonMagusSpells and activeSkill then
+					local ge = activeSkill.activeEffect and activeSkill.activeEffect.grantedEffect
+					if ge and ge.id == "DemonMagusPlayer" then
+						if activeSkill.skillData then
+							activeSkill.skillData.minionCastsSocketedSpells = nil
+						end
+						if activeSkill.minion and activeSkill.minion.modDB then
+							activeSkill.minion.modDB:NewMod("Damage", "MORE", -100, "DemonMagusGated")
+						end
+					end
+				end
+				return createMinion(env, activeSkill)
+			end
 		end
 		local offence = calcs.offence
 		function calcs.offence(env, actor, activeSkill)
@@ -3128,6 +3164,252 @@ local function igniteDischarge()
 	return hitBeside("TriggeredElementalDischargePlayer", { "IgniteConsumed" })
 end
 
+local function modHasEnemyInPresenceTag(mod)
+	if type(mod) ~= "table" then return false end
+	for j = 1, #mod do
+		local tag = mod[j]
+		if type(tag) == "table" and tag.var == "EnemyInPresence" and not tag.neg then
+			return true
+		end
+	end
+	return false
+end
+
+local _PRESENCE_PLAYER_OFFENSE_MODS = {
+	"EnemyLightningResistEqualToYours",
+	"ElementalDamageUsesLowestResistance",
+	"Damage",
+	"PhysicalDamage",
+	"ElementalDamage",
+	"FireDamage",
+	"ColdDamage",
+	"LightningDamage",
+	"ChaosDamage",
+	"CritChance",
+	"CritMultiplier",
+	"Penetration",
+	"FirePenetration",
+	"ColdPenetration",
+	"LightningPenetration",
+	"ChaosPenetration",
+	"IgniteMagnitude",
+	"AilmentMagnitude",
+}
+
+local function isOffensivePresenceEnemyMod(inner)
+	if type(inner) ~= "table" or type(inner.name) ~= "string" then return false end
+	local nm = inner.name
+	if nm:match("^%a+Exposure$")
+		or nm == "ElementalDamageUsesLowestResistance"
+		or nm == "Condition:LowLife"
+		or nm == "Condition:Intimidated"
+		or nm == "Condition:Blinded"
+		or nm == "Condition:Hindered"
+		or nm == "LifeReservationPercent"
+		or nm:match("CriticalWeakness")
+	then
+		return true
+	end
+	if nm:match("Resist$") then
+		if inner.type == "OVERRIDE" then
+			return (tonumber(inner.value) or 0) <= 0
+		end
+		return (tonumber(inner.value) or 0) < 0
+	end
+	if nm == "ActionSpeed" or nm == "LifeRegen" then
+		return (tonumber(inner.value) or 0) < 0
+	end
+	if nm:match("DamageTaken$") then
+		return (tonumber(inner.value) or 0) > 0
+	end
+	return false
+end
+
+-- Detects ALL offensive EnemyInPresence modifiers (Exposure, Xoph's Blood -FireRes,
+-- The Coming Calamity 0 EleRes, Original Sin 0 ChaosRes, Doryani's Prototype, Sacred Flame,
+-- The Deepest Tower LowLife, Perfidy Intimidated, Blood Price LifeReservation, hit damage in presence).
+local function hasPresenceOffense(modDB)
+	local db = modDB
+	while db do
+		local mods = db.mods
+		if mods then
+			local ems = mods.EnemyModifier
+			if ems then
+				for i = 1, #ems do
+					local em = ems[i]
+					local val = em and em.value
+					local inner = val and val.mod
+					if inner and (modHasEnemyInPresenceTag(em) or modHasEnemyInPresenceTag(inner))
+						and isOffensivePresenceEnemyMod(inner)
+					then
+						return true
+					end
+				end
+			end
+			for k = 1, #_PRESENCE_PLAYER_OFFENSE_MODS do
+				local mList = mods[_PRESENCE_PLAYER_OFFENSE_MODS[k]]
+				if mList then
+					for i = 1, #mList do
+						if modHasEnemyInPresenceTag(mList[i]) then
+							return true
+						end
+					end
+				end
+			end
+		end
+		db = db.parent
+	end
+	return false
+end
+
+-- Returns (trinityLevel, trinityGain) for an active, enabled, Spirit-funded Trinity on the current weapon set.
+-- Returns (0, 0) if Trinity is absent, disabled, on an inactive weapon set, fails requirements, or Spirit < 0.
+local function activeTrinityInfo(mainEnv, out, activeWs)
+	if not mainEnv or not mainEnv.player or safeNum(out and out.SpiritUnreserved) < 0 then
+		return 0, 0
+	end
+	local bestLevel, bestGain = 0, 0
+	for _, skill in ipairs(mainEnv.player.activeSkillList or {}) do
+		local eff = skill and skill.activeEffect
+		local ge = eff and eff.grantedEffect
+		local grp = skill and skill.socketGroup
+		if ge and ge.id == "TrinityPlayer"
+			and grp and grp.enabled ~= false
+			and (not activeWs or grp["set" .. activeWs] ~= false)
+			and not skill.disableReason
+			and not (skill.skillFlags and skill.skillFlags.disable)
+		then
+			local lvl = tonumber(eff.level) or 0
+			local ss = (ge.statSets and ge.statSets[1]) or eff.statSet
+			local gain = 0
+			if ss then
+				local okS, stVals = pcall(calcLib.buildSkillInstanceStats, eff, ge, ss, mainEnv.useAltGemQualityStats)
+				if okS and type(stVals) == "table" then
+					gain = safeNum(stVals.trinity_resonance_to_grant)
+				end
+			end
+			if lvl > bestLevel then
+				bestLevel = lvl
+				bestGain = gain
+			end
+		end
+	end
+	return bestLevel, bestGain
+end
+
+local _EXPOSURE_SUPPORT_SOURCES = {
+	["Skill:SupportFireExposurePlayer"] = true,
+	["Skill:SupportColdExposurePlayer"] = true,
+	["Skill:SupportLightningExposurePlayer"] = true,
+	["Skill:ExposingCryPlayer"] = true,
+}
+
+-- True if any non-Exposure-support, non-Exposing-Cry source (passive, item, ascendancy, or native skill)
+-- can inflict Elemental Exposure via ExposureChance / InflictExposure.
+local function hasNativeExposureSource(mainEnv, modDB)
+	local names = { "FireExposureChance", "ColdExposureChance", "LightningExposureChance", "InflictExposure" }
+	if modDB then
+		for _, nm in ipairs(names) do
+			local db = modDB
+			while db do
+				local ml = db.mods and db.mods[nm]
+				if ml then
+					for i = 1, #ml do
+						local m = ml[i]
+						if m and not _EXPOSURE_SUPPORT_SOURCES[m.source] then
+							if (nm == "InflictExposure" and m.type == "FLAG" and m.value)
+								or (nm ~= "InflictExposure" and m.type == "BASE" and (tonumber(m.value) or 0) > 0)
+							then
+								return true
+							end
+						end
+					end
+				end
+				db = db.parent
+			end
+		end
+	end
+	for _, skill in ipairs(mainEnv and mainEnv.player and mainEnv.player.activeSkillList or {}) do
+		local ge = skill and skill.activeEffect and skill.activeEffect.grantedEffect
+		if ge and ge.id ~= "ExposingCryPlayer"
+			and not skill.disableReason
+			and not (skill.skillFlags and skill.skillFlags.disable)
+			and skill.skillModList and skill.skillModList.mods
+		then
+			for _, nm in ipairs(names) do
+				local ml = skill.skillModList.mods[nm]
+				if ml then
+					for i = 1, #ml do
+						local m = ml[i]
+						if m and not _EXPOSURE_SUPPORT_SOURCES[m.source] then
+							if (nm == "InflictExposure" and m.type == "FLAG" and m.value)
+								or (nm ~= "InflictExposure" and m.type == "BASE" and (tonumber(m.value) or 0) > 0)
+							then
+								return true
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return false
+end
+
+-- Probe Sunder's StatSet 2 (SunderShockwavePlayer) directly so experimental shockwave pack damage
+-- reflects Armour mitigation and missing melee scaling rather than a hardcoded 0.40 ratio.
+local function sunderShockwaveHit(activeGe, activeSsIdx)
+	if not (activeGe and activeGe.id == "SunderPlayer" and activeSsIdx == 1 and activeGe.statSets and activeGe.statSets[2]) then
+		return 0
+	end
+	local mainIdx = tonumber(build.mainSocketGroup) or 1
+	local grp = build.skillsTab and build.skillsTab.socketGroupList and build.skillsTab.socketGroupList[mainIdx]
+	local g1 = grp and grp.gemList and grp.gemList[1]
+	if not g1 then return 0 end
+	local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
+	local alt = { [activeGe.id] = 2 }
+	g1.statSet, g1.statSetCalcs = alt, alt
+	local ok, other = pcall(function()
+		local calcsMod = build.calcsTab and build.calcsTab.calcs
+		if calcsMod and calcsMod.initEnv and calcsMod.perform then
+			local cached = build.calcsTab.mainEnv and build.calcsTab.mainEnv._engineCachedDBs
+			local sEnv = calcsMod.initEnv(build, "CALCULATOR", { mainSocketGroup = mainIdx }, cached and {
+				cachedPlayerDB = cached[1],
+				cachedEnemyDB = cached[2],
+				cachedMinionDB = cached[3],
+			} or nil)
+			calcsMod.perform(sEnv, true)
+			return sEnv.player and sEnv.player.output
+		end
+		local cf = build.calcsTab and build.calcsTab:GetMiscCalculator()
+		return cf and cf({ mainSocketGroup = mainIdx }, false, nil, true) or nil
+	end)
+	g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
+	return (ok and other) and safeNum(other.AverageDamage) or 0
+end
+
+local function secondaryTotemSpiritReserved(mainEnv, grp, out)
+	if not (mainEnv and mainEnv.player and mainEnv.modDB and mainEnv.modDB:Flag(nil, "AncestralBond")) then
+		return 0
+	end
+	if safeNum(out and out.SpiritUnreserved) < 0 then
+		return 0
+	end
+	for _, skill in ipairs(mainEnv.player.activeSkillList or {}) do
+		if skill.actor == mainEnv.player and skill.socketGroup == grp and not skill.disableReason
+			and not (skill.skillFlags and skill.skillFlags.disable)
+			and skill.skillTypes and skill.skillTypes[SkillType.SummonsTotem]
+			and skill.skillTypes[SkillType.RequiresCharges]
+		then
+			local paid = safeNum(skill.skillData and skill.skillData.SpiritReservedBase)
+			if paid > 0 then
+				return paid
+			end
+		end
+	end
+	return 0
+end
+
 local function collectBuildMetrics(includeExports, exportMeta)
 	local out = build.calcsTab.mainOutput or {}
 	local mainSkill = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
@@ -3196,11 +3478,20 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local coldHitAvg = getHitAvgForType(dmgOut, "Cold")
 	local lightHitAvg = getHitAvgForType(dmgOut, "Lightning")
 	local chaosHitAvg = getHitAvgForType(dmgOut, "Chaos")
-	-- Trinity builds Affinity for the highest elemental type of each of the player's own hits
+	-- Trinity builds Affinity for the highest elemental type of each of the player's own hits.
+	-- Prefer pre-resistance StoredHitMin/Max so enemy resistances (e.g. Pinnacle 24/0/12) are not baked in.
 	local elementRolls = {}
 	for _, dtype in ipairs({ "Fire", "Cold", "Lightning" }) do
-		local hand = (safeNum(skOut[dtype .. "Max"]) > 0 and skOut) or skOut.MainHand or skOut.OffHand or skOut
-		elementRolls[dtype] = { safeNum(hand[dtype .. "Min"]), safeNum(hand[dtype .. "Max"]) }
+		local sMinKey, sMaxKey = dtype .. "StoredHitMin", dtype .. "StoredHitMax"
+		local hand = (safeNum(skOut[sMaxKey]) > 0 and skOut)
+			or (skOut.MainHand and safeNum(skOut.MainHand[sMaxKey]) > 0 and skOut.MainHand)
+			or (skOut.OffHand and safeNum(skOut.OffHand[sMaxKey]) > 0 and skOut.OffHand)
+		if hand then
+			elementRolls[dtype] = { safeNum(hand[sMinKey]), safeNum(hand[sMaxKey]) }
+		else
+			local fallback = (safeNum(skOut[dtype .. "Max"]) > 0 and skOut) or skOut.MainHand or skOut.OffHand or skOut
+			elementRolls[dtype] = { safeNum(fallback[dtype .. "Min"]), safeNum(fallback[dtype .. "Max"]) }
+		end
 	end
 	local sumHitAvg = physHitAvg + fireHitAvg + coldHitAvg + lightHitAvg + chaosHitAvg
 	local baseHitDps = safeNum(dmgOut.TotalDPS)
@@ -3253,6 +3544,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			if grp.enabled ~= false and grp["set" .. activeWs] ~= false then
 				local first = grp.gemList and grp.gemList[1]
 				local aura = first and first.enabled ~= false and first.gemData and first.gemData.grantedEffectId == "BlasphemyPlayer"
+				local isBlockedMagus = (not allowDemonMagusSpells) and first and first.enabled ~= false
+					and first.gemData and first.gemData.grantedEffectId == "DemonMagusPlayer"
 				local payload = aura and blasphemyPayload(build.calcsTab.mainEnv, grp, out)
 				for _, g in ipairs(grp.gemList or {}) do
 					if g.enabled ~= false then
@@ -3260,7 +3553,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 						if payload and payload[gname] then
 							table.insert(blasphemyCurses, gname)
 						end
-						if gname and not seenBuffs[gname] and (not payload or (next(payload) and
+						if isBlockedMagus and g ~= first and not (g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support) then
+							-- Do not leak auto-enabled Demon Magus curses/buffs into activeBuffs while unverified.
+						elseif gname and not seenBuffs[gname] and (not payload or (next(payload) and
 							(g == first or payload[gname] or (g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support)))) then
 							seenBuffs[gname] = true
 							table.insert(activeBuffs, gname)
@@ -3306,6 +3601,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			and not skTypes[SkillType.SupportedByElementalDischarge]) or false,
 		duration = skFlags.duration == true or (SkillType and skTypes[SkillType.Duration] == true) or false,
 		warcry = (SkillType and skTypes[SkillType.Warcry] == true) or false,
+		fakeHit = skFlags.fakeHit == true or false,
 	}
 	local activeEff = mainSkill and mainSkill.activeEffect
 	local activeGe = activeEff and activeEff.grantedEffect
@@ -3336,6 +3632,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	end
 	local activeSsIdx = (activeEff and activeEff.statSet and tonumber(activeEff.statSet.index)) or _resolveStatSetIdx(activeEff and activeEff.srcInstance, activeGe)
 	local activeStatSetTbl = (activeGe and activeGe.statSets and (activeGe.statSets[activeSsIdx] or activeGe.statSets[1])) or (activeEff and activeEff.statSet)
+	if not skillFlagsOut.fakeHit and type(activeStatSetTbl) == "table" and activeStatSetTbl.baseFlags and activeStatSetTbl.baseFlags.fakeHit == true then
+		skillFlagsOut.fakeHit = true
+	end
 	local mainCanShotgun = skillFlagsOut.merging
 	local mainProjNotFired = false
 	local mainSpreadStdDev = 0
@@ -3724,6 +4023,17 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			hitChance = safeNum(out.HitChance),
 			manaCost = manaCost,
 			manaPerSecondCost = manaPerSecondCost,
+			manaPercentCost = safeNum(out.ManaPercentCost),
+			minionManaPaidPerSecond = (function()
+				if not allowDemonMagusSpells then return 0 end
+				local paid = safeNum(out.MinionManaPaidPerSecond)
+				if paid <= 0 and mainSkill and mainSkill.skillData and mainSkill.skillData.minionCostPaidByParent
+					and out.Minion
+				then
+					paid = safeNum(out.Minion.ManaPerSecondCost)
+				end
+				return paid
+			end)(),
 			life = safeNum(out.Life),
 			lifeUnreserved = safeNum(out.LifeUnreserved),
 			energyShield = safeNum(out.EnergyShield),
@@ -3792,6 +4102,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			blasphemyCurses = blasphemyCurses,
 			curseByHand = curseByHand,
 			elementRolls = elementRolls,
+			trinityLevel = (select(1, activeTrinityInfo(mainEnv, out, activeWs))),
+			trinityGain = (select(2, activeTrinityInfo(mainEnv, out, activeWs))),
 			shockChance = safeNum(out.ShockChance),
 			igniteChance = (out.IgniteChancePerHit ~= nil) and safeNum(out.IgniteChancePerHit) or safeNum(out.IgniteChance),
 			igniteChancePerHit = safeNum(out.IgniteChancePerHit),
@@ -3874,28 +4186,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			reservationDpsMultiplier = safeNum(out.ReservationDpsMultiplier or 1),
 			movingSkillSpeed = safeNum(out.MovementSpeedWhileUsingSkill),
 			presenceRadius = safeNum(out.PresenceRadius),
-			presenceExposes = (function()
-				local db = modDB
-				while db do
-					local ems = db.mods and db.mods.EnemyModifier
-					if ems then
-						for i = 1, #ems do
-							local val = ems[i] and ems[i].value
-							local inner = val and val.mod
-							if inner and type(inner.name) == "string" and inner.name:match("^%a+Exposure$") then
-								for j = 1, #inner do
-									local tag = inner[j]
-									if type(tag) == "table" and tag.var == "EnemyInPresence" then
-										return true
-									end
-								end
-							end
-						end
-					end
-					db = db.parent
-				end
-				return false
-			end)(),
+			presenceExposes = hasPresenceOffense(modDB),
+			shockwaveAverageDamage = sunderShockwaveHit(activeGe, activeSsIdx),
 			areaRadius = safeNum(out.AreaOfEffectRadius),
 			skillDuration = safeNum(out.Duration),
 			stormSeconds = stormSeconds(mainSkill, out),
@@ -3958,6 +4250,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			canApplyFireExposure = hasFlag("Condition:CanApplyFireExposure"),
 			canApplyColdExposure = hasFlag("Condition:CanApplyColdExposure"),
 			canApplyLightningExposure = hasFlag("Condition:CanApplyLightningExposure"),
+			hasNativeExposure = hasNativeExposureSource(mainEnv, modDB),
 			canApplyCriticalWeakness = canApplyCritWeak,
 			canCorrode = canCorrode,
 			haveCompanion = hasFlag("Condition:HaveCompanion"),
@@ -4362,11 +4655,14 @@ local function collectGroupWitnesses(targetIndices)
 	local baseArmour = enemy and enemy.modDB and enemy.modDB:Sum("BASE", { source = "Config" }, "Armour") or 0
 	local okLoop, loopErr = pcall(function()
 	for gIdx, grp in ipairs(build.skillsTab.socketGroupList) do
-		if (not targetSet or targetSet[gIdx]) and grp and grp.enabled ~= false and grp.gemList and grp.gemList[1]
-			and (gIdx == savedMainGrp or not grp.source or grp._engineGrant or #grp.gemList > 1) then
-			local g1 = grp.gemList[1]
+		local g1Pre = grp and grp.gemList and grp.gemList[1]
+		local g1PreId = g1Pre and ((g1Pre.gemData and g1Pre.gemData.grantedEffectId) or (g1Pre.grantedEffect and g1Pre.grantedEffect.id) or g1Pre.skillId) or ""
+		if (not targetSet or targetSet[gIdx]) and grp and grp.enabled ~= false and g1Pre
+			and (gIdx == savedMainGrp or not grp.source or grp._engineGrant or #grp.gemList > 1
+				or g1PreId == "UniqueWitheringPresencePlayer" or g1PreId == "WitheringPresencePlayer") then
+			local g1 = g1Pre
 			local gd = g1.gemData
-			local ge = gd and gd.grantedEffect
+			local ge = (gd and gd.grantedEffect) or g1.grantedEffect or (g1.skillId and data.skills and data.skills[g1.skillId])
 			local ge2 = gd and gd.additionalGrantedEffectId1 and data.skills and data.skills[gd.additionalGrantedEffectId1]
 			local st1 = (ge and ge.skillTypes) or {}
 			local st2 = (ge2 and ge2.skillTypes) or {}
@@ -4450,7 +4746,10 @@ local function collectGroupWitnesses(targetIndices)
 					debuffMultiplier = 1 + (count * mod.value + (mod[1].base or 0)) / 100
 				end
 			end
-			if gwSs and gwSs.statMap and gwSs.statMap.skill_withering_presence_frequency_ms then
+			local hasWitherFreq = (gwSs and gwSs.statMap and gwSs.statMap.skill_withering_presence_frequency_ms ~= nil)
+				or (gwSs and gwSs.stats and isValueInArray(gwSs.stats, "skill_withering_presence_frequency_ms"))
+				or (gwGe and (gwGe.id == "WitheringPresencePlayer" or gwGe.id == "UniqueWitheringPresencePlayer"))
+			if hasWitherFreq then
 				local env = build.calcsTab.mainEnv
 				for _, skill in ipairs(env.player.activeSkillList) do
 					if skill.socketGroup == grp and skill.activeEffect.grantedEffect == gwGe and not (skill.skillFlags and skill.skillFlags.disable) then
@@ -4475,11 +4774,29 @@ local function collectGroupWitnesses(targetIndices)
 						metaTargetIdx = 2
 					elseif isMirageHost or isFsohHost then
 						local dList = grp.displaySkillList or {}
-						if isMirageHost and #dList >= 1 then
-							local okBase, oBase = pcall(evalWitnessGroup, gIdx, false)
-							if okBase and oBase then
-								mirageDur = safeNum(oBase.Duration)
-								mirageCd = safeNum(oBase.EffectiveCooldown or oBase.Cooldown)
+						if isMirageHost then
+							-- Read Duration/Cooldown from the Spawn sub-skill (MirageDeadeyeSpawnPlayer / MirageArcherSpawnPlayer,
+							-- hidden=true), NOT MetaMirageDeadeyePlayer whose own Duration/Cooldown are 0/0.
+							local spawnId = (hostId == "MetaMirageDeadeyePlayer") and "MirageDeadeyeSpawnPlayer" or "MirageArcherSpawnPlayer"
+							local envM = build.calcsTab and build.calcsTab.mainEnv
+							for _, skM in ipairs(envM and envM.player and envM.player.activeSkillList or {}) do
+								local skGe = skM and skM.activeEffect and skM.activeEffect.grantedEffect
+								if skM.socketGroup == grp and skGe and skGe.id == spawnId then
+									local okSp, child = pcall(build.calcsTab.calcs.buildActiveSkill, envM, "MAIN", skM)
+									local spOut = okSp and child and child.player and child.player.output
+									if spOut then
+										mirageDur = safeNum(spOut.Duration)
+										mirageCd = safeNum(spOut.EffectiveCooldown or spOut.Cooldown)
+									end
+									break
+								end
+							end
+							if (mirageDur <= 0 or mirageCd <= 0) and #dList >= 1 then
+								local okBase, oBase = pcall(evalWitnessGroup, gIdx, false)
+								if okBase and oBase then
+									if mirageDur <= 0 then mirageDur = safeNum(oBase.Duration) end
+									if mirageCd <= 0 then mirageCd = safeNum(oBase.EffectiveCooldown or oBase.Cooldown) end
+								end
 							end
 						end
 						local skipIds = {
@@ -4493,7 +4810,10 @@ local function collectGroupWitnesses(targetIndices)
 							local dGe = dSkill and dSkill.activeEffect and dSkill.activeEffect.grantedEffect
 							local dId = (dGe and dGe.id) or ""
 							local dTypes = (dSkill and dSkill.skillTypes) or {}
-							if dId ~= "" and not skipIds[dId] and not (dSkill.skillFlags and dSkill.skillFlags.disable) then
+							local dPrimaryGe = dSkill and dSkill.activeEffect and dSkill.activeEffect.gemData and dSkill.activeEffect.gemData.grantedEffect
+							local dPrimaryTypes = (dPrimaryGe and dPrimaryGe.skillTypes) or {}
+							local blockedMirageAmmo = isMirageHost and dPrimaryTypes[SkillType.CrossbowAmmoSkill] and not dPrimaryTypes[SkillType.MirageArcherCanUse]
+							if dId ~= "" and not skipIds[dId] and not blockedMirageAmmo and not (dSkill.skillFlags and dSkill.skillFlags.disable) then
 								if (not isFsohHost) or (dTypes[SkillType.Spell] and dTypes[SkillType.Fire] and dTypes[SkillType.Triggerable]) then
 									local nextSkill = dList[di + 1]
 									local nextTypes = (nextSkill and nextSkill.skillTypes) or {}
@@ -4566,7 +4886,7 @@ local function collectGroupWitnesses(targetIndices)
 			local detonationDamage, impactDps = 0, 0
 			local terminalStatSet, terminalDps, terminalAvgDmg, terminalAreaRadius = 0, 0, 0, 0
 			local isChargeMoveSpeed = type(gwSs) == "table" and isValueInArray(gwSs.stats, "display_charge_speed_is_move_speed")
-			local isChargeTerminal, isTimedPart, untimedDamage = false, false, 0
+			local isChargeTerminal, isTimedPart, untimedDamage, untimedIgniteDps = false, false, 0, 0
 			local now, future = recover(gOut), nil
 			-- Keep use speed, commitment and infusion supply independent. Never
 			-- infer a fire remnant from a shock or from an unlinked reservation.
@@ -4652,6 +4972,7 @@ local function collectGroupWitnesses(targetIndices)
 					terminalAreaRadius = safeNum(other.AreaOfEffectRadius)
 				elseif isTimedPart then
 					untimedDamage = ok and other and safeNum(other.AverageDamage) or 0
+					untimedIgniteDps = ok and other and safeNum(other.IgniteDPS) or 0
 				elseif ok and other and safeNum(gOut.DetonationLimit) == 0 then
 					now = recover(other)
 					impactDps = safeNum(other.AverageDamage) * safeNum(gOut.Speed)
@@ -4795,6 +5116,37 @@ local function collectGroupWitnesses(targetIndices)
 					end
 				end
 			end
+			-- Export chainCount on GroupWitness (probing secondary Beam statSet when primary statSet
+			-- carries base_projectiles_cannot_chain, e.g. Lightning Arrow StatSet 2 Beam).
+			local gwChainCount = safeNum(gOut and gOut.ChainMax)
+			if gwChainCount <= 0 and gOut and ge and ge.statSets and gwGe == ge and gwSsIdx == 1 and #ge.statSets >= 2 then
+				local beamIdx = nil
+				for si = 2, #ge.statSets do
+					local ssC = ge.statSets[si]
+					if ssC then
+						if isValueInArray(ssC.stats, "number_of_chains") then
+							beamIdx = si
+							break
+						end
+						for _, cs in ipairs(ssC.constantStats or {}) do
+							if cs[1] == "number_of_chains" then
+								beamIdx = si
+								break
+							end
+						end
+						if beamIdx then break end
+					end
+				end
+				if beamIdx then
+					local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
+					g1.statSet, g1.statSetCalcs = { [ge.id] = beamIdx }, { [ge.id] = beamIdx }
+					local okC, beamOut = pcall(evalWitnessGroup, gIdx, true)
+					g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
+					if okC and beamOut then
+						gwChainCount = math.max(gwChainCount, safeNum(beamOut.ChainMax))
+					end
+				end
+			end
 			table.insert(witnesses, {
 				infusionElement = infusionElement, infusionBaseDps = infusionBaseDps,
 				infusionBaseIgnite = infusionBaseIgnite, infusedDps = infusedDps, siphonFire = siphonFire, manaFuel = manaFuel,
@@ -4865,6 +5217,9 @@ local function collectGroupWitnesses(targetIndices)
 				usesChargeMoveSpeed = isChargeMoveSpeed,
 				timedPart = isTimedPart,
 				untimedDamage = untimedDamage,
+				untimedIgniteDps = untimedIgniteDps,
+				chainCount = gwChainCount,
+				totemSpiritReserved = secondaryTotemSpiritReserved(build.calcsTab and build.calcsTab.mainEnv, grp, build.calcsTab and build.calcsTab.mainOutput),
 				frozenPartDamage = frozenPartDamage,
 				chargedPartDamage = chargedPartDamage,
 				frenzyCooldown = frenzyCooldown,

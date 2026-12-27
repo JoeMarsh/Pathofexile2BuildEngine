@@ -106,14 +106,20 @@ def test_e7_exploit_weakness_and_fakehit_do_not_self_credit_armour_break():
     assert cfg_real.get("conditionEnemyArmourBroken") is True
 
 
-def test_e9_synergy_prefers_rolling_magma_and_rapid_shot():
+def test_e9_synergy_prefers_rolling_magma_and_rapid_shot(monkeypatch):
+    from poe2_engine import combat_mechanics
     gd = load_game_data(auto_extract=False)
     sg = ProducerConsumerGraph(gd)
     gas = sg.resolve_combo_partner(gd.find_gem("Gas Arrow"))
     assert gas is not None and gas.partner_skill == "Rolling Magma"
     inc = sg.resolve_combo_partner(gd.find_gem("Incendiary Shot"))
     assert inc is not None and inc.partner_skill == "Rapid Shot"
-    assert inc.earned_config.get("incendiaryShotConsumedHeat") is True
+    # Official mode: never leak unverified incendiaryShotConsumedHeat via synergy.earned_config!
+    assert not inc.earned_config.get("incendiaryShotConsumedHeat")
+    real = combat_mechanics.training_verified
+    monkeypatch.setattr(combat_mechanics, "training_verified", lambda rule: rule == "incendiary_shot_heat_supply" or real(rule))
+    inc_exp = sg.resolve_combo_partner(gd.find_gem("Incendiary Shot"))
+    assert inc_exp is not None and inc_exp.earned_config.get("incendiaryShotConsumedHeat") is True
 
 
 def test_e9_verifier_witnesses_heat_only_with_rapid_shot(monkeypatch):
