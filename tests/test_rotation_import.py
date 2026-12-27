@@ -32,7 +32,7 @@ def test_snapshot_keeps_quest_flags_and_paid_set_and_drops_free_conditions(gd):
         <Skill source="Default Attack"><Gem nameSpec="Raise Shield"/></Skill>
         <Skill><Gem nameSpec="Eternal Rage"/></Skill>
         <Skill set2="false"><Gem nameSpec="Shield Wall"/></Skill>
-        <Skill><Gem nameSpec="Shockwave Totem"/></Skill>
+        <Skill><Gem nameSpec="Sunder"/></Skill>
         <Skill><Gem nameSpec="Berserk"/></Skill>
       </SkillSet></Skills>
     </PathOfBuilding>""")
@@ -46,6 +46,10 @@ def test_snapshot_keeps_quest_flags_and_paid_set_and_drops_free_conditions(gd):
     assert spec["skills"][0]["gems"][0]["name"] == "Shield Wall"
     assert [names for names, _ in _reservation_options(gd, spec)] == [
         ["Eternal Rage"], ["Berserk"], ["Eternal Rage", "Berserk"]]
+    # Replacing player Slam with a totem Slam (Shockwave Totem) must NOT earn conditionShieldWallSlammed!
+    doc.find("Skills/SkillSet/Skill[4]/Gem").set("nameSpec", "Shockwave Totem")
+    assert "conditionShieldWallSlammed" not in _seed(gd, doc)["config"]
+    doc.find("Skills/SkillSet/Skill[4]/Gem").set("nameSpec", "Sunder")
     doc.find("Skills/SkillSet/Skill[4]").set("enabled", "false")
     assert "conditionShieldWallSlammed" not in _seed(gd, doc)["config"]
 

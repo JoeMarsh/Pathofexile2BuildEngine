@@ -145,12 +145,66 @@ def shocked_ground_share(main_gem, stats) -> float:
     return BOSS_ON_GROUND["melee" if "melee" in (main_gem.tags or ()) else "ranged"]
 
 
+_SLAM_SHATTER_NAMES = frozenset({
+    "sunder", "rolling slam", "earthquake", "earthshatter", "stampede",
+    "leap slam", "supercharged slam", "forge hammer",
+})
+_CONSUMABLE_MARK_NAMES = frozenset({
+    "sniper's mark", "freezing mark", "voltaic mark", "assassin's mark",
+})
+
+
+def shield_wall_shatter_allowed(
+    partner_name: str,
+    partner_tags: Collection[str] = (),
+    *,
+    source: str = "boss_states",
+) -> bool:
+    """Return True when `partner_name` is legally allowed to shatter Shield Wall under `official_credit`.
+
+    Explicitly separates player Slams (`"slam"`) from Totem Slams (`"totem_slam"`, e.g. Shockwave Totem)
+    so unverified Totem slams never earn `conditionShieldWallSlammed` in Official mode.
+    """
+    name_low = str(partner_name or "").strip().lower()
+    tags_low = {str(t).strip().lower() for t in (partner_tags or ())}
+    if "totem" in tags_low or "totem" in name_low:
+        part = "totem_slam"
+    elif "warcry" in tags_low or name_low.endswith(" cry"):
+        part = "warcry"
+    elif name_low == "shield charge":
+        part = "shield_charge"
+    elif "slam" in tags_low or name_low in _SLAM_SHATTER_NAMES:
+        part = "slam"
+    else:
+        return False
+    return (
+        allowed("shield_wall_slam_shatter", part, actor=partner_name or "Shield Wall", source=source)
+        and allowed("shield_wall_slam_shatter", "slammed_bonus", actor="Shield Wall", source=source)
+    )
+
+
+def _has_legal_consumable_mark(witnesses) -> bool:
+    """Return True when an active, non-Clear consumable Mark witness is present."""
+    for w in witnesses or ():
+        lbl = str(getattr(w, "label", "") or "").strip().lower()
+        if lbl.startswith(("clear", "set-2 clear")):
+            continue
+        if bool(getattr(w, "is_mark", False)):
+            return True
+        gname = str(getattr(w, "gem_name", "") or "").strip().lower()
+        if gname in _CONSUMABLE_MARK_NAMES:
+            return True
+    return False
+
+
 def armour_stays_broken(witnesses) -> bool:
     """Does one skill keep the boss's Armour broken for 70% of the time, counting the hits that break it again?
 
-    A second skill that Consumes the broken Armour leaves the enemy immune to it for a second (KeywordPopups 176).
+    Any active skill that Consumes broken Armour (including a main skill such as Leap Slam or one linked to
+    Exploit Weakness / Armour Implosion) removes Fully Broken Armour and starts a 1-second immunity
+    (KeywordPopups 176).
     """
-    if (any(w.consumes_armour_break and w.index != 1 for w in witnesses)
+    if (any(w.consumes_armour_break for w in witnesses)
             and not allowed("armour_between_consumptions", "broken_for_payoff")):
         return False
 
@@ -214,12 +268,32 @@ def boss_states(cfg, main_gem, stats, witnesses, uses_per_second: float, every=N
     exposed = [e for e in ("Fire", "Cold", "Lightning") if getattr(stats, f"can_apply_{e.lower()}_exposure")]
     if exposed and exposure_lasts(witnesses, every, has_native_exposure=bool(getattr(stats, "has_native_exposure", False))):
         cfg.update({f"conditionEnemy{element}Exposure": True for element in exposed})
-    if stats.can_apply_critical_weakness and (
-            "bullseye" not in notables or allowed("critical_weakness_from_mark", "mark_consumed")):
-        # One stack for each hit unless a Mark has to be consumed for them.
-        stacks = 10 if "bullseye" in notables else min(10, int(uses_per_second * CRITICAL_WEAKNESS_SECONDS))
-        if stacks:
-            cfg.update(conditionEnemyCriticalWeakness=True, enemyCriticalWeaknessStacks=stacks)
+    cw_sources = getattr(stats, "critical_weakness_sources", None) or {}
+    skill_flags = getattr(stats, "skill_flags", None) or {}
+    main_tags_low = {str(t).strip().lower() for t in (main_gem.tags or ())}
+    cw_stacks = 0
+    if cw_sources:
+        if cw_sources.get("onHit") and not skill_flags.get("fakeHit"):
+            cw_stacks = max(cw_stacks, min(10, int(uses_per_second * CRITICAL_WEAKNESS_SECONDS)))
+        pres_cap = int(cw_sources.get("presenceStacks") or 0)
+        if pres_cap > 0 and boss_in_presence(main_gem, stats):
+            cw_stacks = max(cw_stacks, min(10, pres_cap))
+        spell_crit_n = int(cw_sources.get("spellCritStacks") or 0)
+        if spell_crit_n > 0 and ("spell" in main_tags_low or skill_flags.get("spell")) and not skill_flags.get("fakeHit"):
+            crit_p = min(1.0, max(0.0, float(getattr(stats, "crit_chance", 0.0) or 0.0) / 100.0))
+            cw_stacks = max(cw_stacks, min(10, int(uses_per_second * crit_p * CRITICAL_WEAKNESS_SECONDS * spell_crit_n)))
+        mark_n = int(cw_sources.get("markStacks") or 0)
+        if mark_n > 0 or "bullseye" in notables:
+            if allowed("critical_weakness_from_mark", "mark_consumed") and _has_legal_consumable_mark(witnesses):
+                cw_stacks = max(cw_stacks, min(10, mark_n if mark_n > 0 else 10))
+    elif stats.can_apply_critical_weakness:
+        if "bullseye" in notables:
+            if allowed("critical_weakness_from_mark", "mark_consumed") and _has_legal_consumable_mark(witnesses):
+                cw_stacks = 10
+        elif not skill_flags.get("fakeHit"):
+            cw_stacks = min(10, int(uses_per_second * CRITICAL_WEAKNESS_SECONDS))
+    if cw_stacks > 0:
+        cfg.update(conditionEnemyCriticalWeakness=True, enemyCriticalWeaknessStacks=cw_stacks)
     if "predatory instinct" in notables and allowed("open_weakness_window", "share_of_life"):
         cfg.update(conditionEnemyHasOpenWeakness=True, conditionOpenWeaknessEnemyPresence=True)
     if "strike twice" in notables and cfg.get("conditionEnemyShocked") and two_active(

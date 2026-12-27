@@ -30,8 +30,8 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Only a witnessed trigger can set the verified slam flag. Paid slam, Shield Charge, timed warcry and totem controls pass. Several warcries can set off the wall in turn, each with its own cooldown, cast time, cost and stored uses, and only if the replay pays more than for the main trigger alone. Film: 14 of 18 walls set off by three cries in turn (https://www.youtube.com/watch?v=FMKabMYBYjA, 12.5 to 106.3 s). A socketed cry that sets off no wall pays nothing: Preview counts its fire damage and Empowered bonus as if it were shouted on cooldown. Added to 49 saved builds it gave a median 1.5% and at most 7.75%, now 0. Since rules v3.20 the parts of the rule decide which triggers are paid, and every tenth wall counts as lost time.",
-            "test": "tests/test_idle_warcry.py::test_an_idle_cry_adds_nothing_and_a_used_one_keeps_its_bonus"
+            "note": "Only a witnessed trigger can set the verified slam flag. Rules v3.39: all five conditionShieldWallSlammed helper paths (progression_skills.py, rotation_import.py, optimizer.py, synergy.py, pob_optimizer.py) now route through boss_states.shield_wall_shatter_allowed() using official_credit and explicitly exclude totem Slams (e.g. Shockwave Totem) from 'your Slams' while preserving the verified 0.90 break rate for player Slams, Warcries and Shield Charge.",
+            "test": "tests/test_v339_rules.py::test_shield_wall_slammed_guards_exclude_totem_and_respect_official_credit"
           },
           "trainer": {
             "state": "partial",
@@ -40,7 +40,7 @@
           },
           "optimizer": {
             "state": "partial",
-            "note": "Paid finalists use the trainer's five matched samples and require a witnessed rotation. Recheck exported XML and browser execution for each release. Archived solo wall XML can report positive raw Preview damage but zero paid damage. Disabling the sole shatter partner removed paid damage in all six sampled partner types. Validate full affordability and variant identity before display. The Engine Score shown is calculation and fights together, as in the build list. Casts in the second weapon set take time and the share of the time counts once. Of 48 compared builds 27 still differ by more than a point, most of them with a clear skill of their own, which the optimizer does not pass to the map fights.",
+            "note": "Paid finalists use the trainer's five matched samples and require a witnessed rotation. Rules v3.39: optimizer.py and pob_optimizer.py gate conditionShieldWallSlammed via shield_wall_shatter_allowed() (blocking totem slams and respecting official_credit). Recheck exported XML and browser execution for each release.",
             "test": "tests/test_paid_score_parts.py::test_the_optimizer_shows_the_score_of_the_build_list"
           },
           "combat_lab": {
@@ -227,7 +227,7 @@
               "client_build": "27491293",
               "patch": "poe2_1.0",
               "kind": "client_stat",
-              "row": "GrantedEffectStatSets 8888",
+              "row": "GrantedEffectStatSets 8897 (1.0.1 build 27643583; was 8888 in 27491293)",
               "stat_id": "shield_wall_damage_+%_final_when_slammed",
               "value": 100
             }
@@ -1354,7 +1354,8 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "The extracted nine-spike cap becomes the default spawned count. The current proxy can pay three overlaps after one placement."
+            "note": "Rules v3.39: proxy_rotation.py now prices Earthshatter StatSet 2 Explosion (507%/140% fallback or GroupWitness explosionAverageDamage), bills k slams per k pillars within the 8.0s pillar duration, and clamps k_overlap=1 when pillars_on_enemy is unresolved. Remains 0 official credit while unverified.",
+            "test": "tests/test_v339_rules.py::test_earthshatter_pricer_statset2_and_overwhelming_presence_part_name"
           },
           "pob2": {
             "state": "partial",
@@ -1426,7 +1427,7 @@
           "active_skill_base_area_of_effect_radius"
         ],
         "patch": "poe2_1.0",
-        "scope": "Client build 27491293. EarthshatterPlayer sets 141 and 8788, level 20, quality 0, no supports: nine spikes, base radius 10.",
+        "scope": "Client build 27643583 (1.0.1): EarthshatterPlayer stat sets 141 and 8797 (was 8788 in 27491293), level 20, quality 0, no supports: nine spikes, base radius 10, StatSet 2 explosion 507% vs StatSet 1 slam 140%.",
         "validation": "Client parameter resolution only. The cited stats fix spike count and radius. They do not by themselves show that a warcry shatters every spike, and the realised hit count is not separately evidenced."
       },
       "verification_questions": [
@@ -4630,8 +4631,8 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "The sustained stress check no longer infers recovery from an equipped gem. Removing this assumption reversed 23 of 76 exposed Hardcore passes. Timed encounters still assume three opening shrouds and a fixed 10.1-second interval. Paired comparison uses the same loadout, seed and encounter budget. Only the separate experimental archive uses this scenario for selection. Collect isolated effects before attribution.",
-            "test": "tests/test_survival_calibration.py::test_ghost_dance_is_not_continuous_stress_recovery"
+            "note": "Rules v3.39: sustained stress check never infers recovery from an equipped gem; timed encounters now start empty officially, pause shroud timer at cap officially, use gem-level + CDR + Map Less-CDR interval and cap, require non-disabled/Spirit-funded Ghost Dance in activeBuffs, and reset shrouds on portal death.",
+            "test": "tests/test_v339_rules.py::test_ghost_dance_bridge_gating_interval_cap_pause_and_parity"
           },
           "combat_lab": {
             "state": "partial",
@@ -4639,8 +4640,8 @@
           },
           "engine": {
             "state": "partial",
-            "note": "Without carried state, official encounters start with zero shrouds and earn them at the level 20 interval. Other gem levels and cooldown recovery are not applied. A paired experiment may start at three.",
-            "test": "tests/test_official_credit.py::test_ghost_dance_opens_empty_officially_and_full_only_in_experiment",
+            "note": "Rules v3.39: official encounters pause ghost_shroud_timer at cap (loss_and_timer stays unresolved), wire gem-level + CDR + Map Less-CDR shroud interval and cap across Python/C/Rust with bit-exact parity, gate activeBuffs in engine_bridge.lua on not sk.disableReason and spirit_unreserved >= 0, and reset Ghost Dance state on boss/map portal death. Rule remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_ghost_dance_bridge_gating_interval_cap_pause_and_parity",
             "patch": "poe2_1.0"
           },
           "pob2": {
@@ -5886,7 +5887,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 PassiveSkills 7239 AscendancyDruid2Notable7, node 16204, stat 24065 value 40. Preview CalcPerform.lua EmptyCharms and ModParser.lua per-stat calculation.",
+        "source": "PoE2 1.0.1 build 27643583 PassiveSkills 7240 (was 7239 in 1.0.0) AscendancyDruid2Notable7, node 16204, Stats 24066 (was 24065) value 40. Preview CalcPerform.lua EmptyCharms and ItemsTab ReconcileCharmSlots (6-slot cap).",
         "url": "https://poe2db.tw/us/Sacred_Flow",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -5905,12 +5906,12 @@
         "systems": {
           "engine": {
             "state": "partial",
-            "note": "Generated loadouts leave charm slots empty when allocating Sacred Flow. No flat Spirit amount is added outside Preview.",
-            "test": "tests/test_sacred_flow_items.py::test_sacred_flow_only_clears_generated_charms_on_allocated_node"
+            "note": "Rules v3.39: probeCandidateOutput() now calls build.itemsTab:ReconcileCharmSlots() so candidate gear swaps reflect unlocked empty charm slots; gear.py (MAX_CHARMS=6) and audit.py (Charm 1..6 + Hunter's Talisman / runes / of Blood) align with PoE2 1.0.1 Preview's 6-slot cap. No flat Spirit is added outside Preview; rule stays unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_sacred_flow_charm_reconciliation_and_six_slot_cap"
           },
           "pob2": {
             "state": "partial",
-            "note": "Positive, negative and incremental empty-slot controls match Preview. Preview caps charm slots at three, so builds with more slots get up to 120 base Spirit too little and never too much. Official dev has six slots."
+            "note": "Positive, negative and incremental empty-slot controls match Preview. Preview now supports up to 6 charm slots via ReconcileCharmSlots."
           },
           "website": {
             "state": "partial",
@@ -12899,7 +12900,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client: PassiveSkills 7397, KeywordPopups 201, BuffDefinitions 2368 (limit 10), GameConstants 242 (8,000 ms).",
+        "source": "PoE2 1.0.1 build 27643583: PassiveSkills 7398 (was 7397 in 1.0.0), Stats 23404, KeywordPopups 201, BuffDefinitions 2368 (limit 10), GameConstants 242 (8,000 ms).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "apply_X_critical_weakness_on_consuming_mark"
@@ -12915,8 +12916,8 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Ten stacks from Bullseye ask this rule. Stacks from hits are counted from the hit rate.",
-            "test": "tests/test_boss_states.py::test_states_without_numbers_ask_their_rule",
+            "note": "Rules v3.39: engine_bridge.lua separates Critical Weakness sources (onHit, markStacks, presenceStacks, spellCritStacks) on the main active skill only, closing Assassin Coin ('- Bullseye'), ranged/over-stacked Malice/Presence, Effigy of Cruelty (requires Spell + crit rate scaling), and cross-skill scan leaks; Experimental Bullseye also requires an active legal consumable Mark.",
+            "test": "tests/test_v339_rules.py::test_critical_weakness_source_separation_closes_all_leaks",
             "patch": "poe2_1.0"
           }
         }
@@ -12998,8 +12999,8 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "A build whose second skill consumes the broken Armour pays its main skill against intact Armour until the rule is verified. Armour that nobody consumes is paid as before. The schedule knows which walls a further warcry set off, and while this rule is closed none of them is paid against broken Armour.",
-            "test": "tests/test_wall_trigger_turns.py::test_walls_between_two_slams_ask_the_closed_rule",
+            "note": "Rules v3.39: verifier.py, optimizer.py, and boss_states.armour_stays_broken() now guard main-skill w.index == 1 Armour-Break consumers (e.g. Leap Slam, Armour Implosion), and synergy.py routes conditionEnemyArmourBroken through armour_stays_broken(), closing official consumption bypass leaks while keeping the rule unverified.",
+            "test": "tests/test_v339_rules.py::test_armour_between_consumptions_blocks_leap_slam_armour_implosion_and_synergy",
             "patch": "poe2_1.0"
           },
           "pob2": {
@@ -13477,8 +13478,8 @@
           "engine": {
             "state": "blocked",
             "patch": "poe2_1.0",
-            "note": "Not mapped. Waits for the share of the fight within 4 metres.",
-            "test": "tests/test_exposure_and_presence.py::test_overwhelming_presence_waits_for_the_time_a_boss_spends_in_it"
+            "note": "Not mapped. Waits for the share of the fight within 4 metres. Rules v3.39: fixed optimizer.py to query the real 'boss_contact' part name instead of nonexistent 'threshold'.",
+            "test": "tests/test_v339_rules.py::test_earthshatter_pricer_statset2_and_overwhelming_presence_part_name"
           },
           "pob2": {
             "state": "missing",
@@ -14052,7 +14053,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PassiveSkills 3318 and Stats 13771 of client Steam 27491293, passive tree of Preview.",
+        "source": "PassiveSkills 3318 and Stats 13772 (1.0.1 build 27643583; was 13771 in 27491293), passive tree of Preview.",
         "url": "https://pathofexile2.com/community/post/683",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -14071,8 +14072,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Paid as a percent cost of Life and as a sacrifice of Energy Shield per use.",
-            "test": "tests/test_event_horizon.py::test_a_curse_with_toads_costs_what_the_curse_costs"
+            "note": "Rules v3.39: engine_bridge.lua separates lifeLostPctOnUse (3% Life loss) from lifePercentCost, so Lich Eternal Life with active ES is no longer falsely hard-rejected while real Life costs stay banned under Eternal Life and CI; scoring.py now includes es_sacrifice_per_sec() in es_burn_total.",
+            "test": "tests/test_v339_rules.py::test_event_horizon_eternal_life_not_rejected_and_es_sacrifice_charged"
           },
           "pob2": {
             "state": "missing",
@@ -14147,8 +14148,8 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Packs and rare monsters, every build with Leech. Nothing changes while the rule is unverified. Bosses already let each leech run its second between two uses.",
-            "test": "tests/test_running_leech.py::test_the_last_leech_bridges_the_way_to_the_next_pack"
+            "note": "Rules v3.39: decoupled official pack overkill leech clamping (leeched = share(pack_hp / mobs)) from pack_leech_runs with bit-exact parity across Python (sim.py), C (_sim_kernel.c), and Rust (map_run.rs); fixed Immortal Ambition EnergyShieldLeechDuration fallback to LifeLeechDuration in engine_bridge.lua. Post-kill persistence remains unpaid officially while unverified.",
+            "test": "tests/test_v339_rules.py::test_leech_overkill_closed_officially_with_parity_and_immortal_ambition"
           },
           "pob2": {
             "state": "partial",

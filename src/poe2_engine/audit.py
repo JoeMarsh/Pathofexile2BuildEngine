@@ -1038,13 +1038,35 @@ def audit_site_exports(
             iid = sl.attrib.get("itemId", "")
             if snm and iid and iid != "0" and snm not in slots_by_name_aud:
                 slots_by_name_aud[snm] = items_by_id.get(iid, "")
-        eq_charms = sum(1 for ck in ("Charm 1", "Charm 2", "Charm 3") if ck in slots_by_name_aud)
-        m_belt_cs = re.search(r"Charm Slots:\s*(\d+)", slots_by_name_aud.get("Belt", ""))
-        quest_slot = any("Medallion" in i.get("name", "") and "Charm Slot" in i.get("string", "")
-                         for i in root.iter("Input")) or 22820 in alloc_node_ids_aud  # a passive since PoB 0.28
-        if m_belt_cs and eq_charms > int(m_belt_cs.group(1)) + quest_slot:
-            violations["charm_slots_exceeded"].append(
-                f"{bid}: {eq_charms} charms > belt Charm Slots {m_belt_cs.group(1)} + quest {int(quest_slot)}")
+        eq_charms = sum(1 for i in range(1, 7) if f"Charm {i}" in slots_by_name_aud)
+        belt_txt = slots_by_name_aud.get("Belt", "")
+        m_belt_cs = re.search(r"Charm Slots:\s*(\d+)", belt_txt)
+        quest_slot = int(
+            any("Medallion" in i.get("name", "") and "Charm Slot" in i.get("string", "")
+                for i in root.iter("Input")) or 22820 in alloc_node_ids_aud  # a passive since PoB 0.28
+        )
+        # Include PoE2 1.0.1 passive/item sources of +Charm Slots (Hunter's Talisman 33099, Rune of Liberation,
+        # Idol of Maxarius, Bloodmarked `of Blood`, AssassinCoinIntricateSigils1) up to Preview's 6-slot cap.
+        passive_charm_slots = 1 if (33099 in alloc_node_ids_aud or "hunter's talisman" in alloc_node_names) else 0
+        extra_item_charm_slots = 0
+        for sname_c, raw_c in slots_by_name_aud.items():
+            if sname_c.startswith("Charm ") or sname_c.endswith(" Swap"):
+                continue
+            for ln_c in raw_c.splitlines():
+                clean_c = re.sub(r"\{[^}]+\}", "", ln_c).strip()
+                m_add_c = re.match(r"^(?:Has\s+)?\+(\d+)\s+(?:to\s+)?Charm\s+Slots?$", clean_c, re.I)
+                if m_add_c and sname_c != "Belt":
+                    extra_item_charm_slots += int(m_add_c.group(1))
+                elif m_add_c and sname_c == "Belt" and "of blood" in raw_c.lower():
+                    # Bloodmarked `of Blood` adds global Stat[15677] num_charm_slots outside Belt's local Charm Slots header.
+                    extra_item_charm_slots += int(m_add_c.group(1))
+        if m_belt_cs:
+            allowed_charms = min(6, int(m_belt_cs.group(1)) + quest_slot + passive_charm_slots + extra_item_charm_slots)
+            if eq_charms > allowed_charms:
+                violations["charm_slots_exceeded"].append(
+                    f"{bid}: {eq_charms} charms > allowed {allowed_charms} "
+                    f"(belt {m_belt_cs.group(1)} + quest {quest_slot} + passives {passive_charm_slots} + extra {extra_item_charm_slots})"
+                )
 
         if "chaos inoculation" in ks_names and 27491 in alloc_node_ids_aud:
             violations["ci_es_bypass_lethal"].append(f"{bid}: Chaos Inoculation + Heavy Buffer (27491)")

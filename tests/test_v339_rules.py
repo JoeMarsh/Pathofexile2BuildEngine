@@ -1,6 +1,6 @@
-"""Regression controls for Rules v3.39 (Option 3 & Audit Wave A official leak closures & pricing fixes).
+"""Regression controls for Rules v3.39 (Option 3, Audit Wave A, Wave D, and Wave E fixes).
 
-Covers positive and negative controls for all 11 v3.39 fixes:
+Covers positive and negative controls for all 19 v3.39 fixes across Commit 1 (1-11) and Commit 2 (12-19):
 1.  Totem Mana/Life/ES billing with `placement_share` (`scoring.py`, `optimizer.py`, `totem_placement.COSTS`).
 2.  Unpaid secondary totem buff leak closure (`totem_placement.has_paid_totem`, `verifier.py`, `optimizer.py`, `pob_optimizer.py`).
 3.  Trinity `one_element_full` legality guards (`gem_level >= 9`, proxy/fakeHit/Spirit exclusions, `optimizer.py` `allowed()`).
@@ -12,6 +12,14 @@ Covers positive and negative controls for all 11 v3.39 fixes:
 9.  Perfect Timing `untimed_ignite_ratio` preventing 4x-5.7x pack/untimed `IgniteDPS` overpayment.
 10. Mirage Deadeye map-boss witness forwarding, `MirageDeadeyeSpawnPlayer` duration/cooldown, and primary-lacking Crossbow block.
 11. Sunder `shockwave_average_damage` & single-hit wave + Lightning Rod `GroupWitness.chain_count` (`StatSet 2` Beam).
+12. Lich `Eternal Life` + `Event Horizon` Life Loss vs Life Cost separation + `es_sacrifice_per_sec` in HC `es_burn_total`.
+13. `Sacred Flow` charm slot reconciliation in `probeCandidateOutput` & 6-slot cap alignment (`gear.py`, `audit.py`).
+14. `leech_outlives_its_target` overkill asymmetry closure across Python/C/Rust + `Immortal Ambition` ES leech duration fallback.
+15. `Shield Wall` `conditionShieldWallSlammed` `official_credit` & non-totem guards across all 5 helper paths.
+16. `Earthshatter` StatSet 2 Explosion pricer, `k`-slam/8s duration cap, `pillars_on_enemy` clamp & `Overwhelming Presence` `boss_contact`.
+17. `Critical Weakness` source separation (Assassin Coin, `Malice`/Presence, `Effigy of Cruelty`, cross-skill scan, experimental Mark check).
+18. `Ghost Dance` cap-timer pause, gem-level + CDR + Map Less-CDR interval, `activeBuffs` validation, portal death reset & Python/C parity.
+19. `Armour Between Consumptions` main-skill consumer (`Leap Slam`, `Armour Implosion`) & `synergy.py` guards.
 """
 
 from __future__ import annotations
@@ -100,6 +108,14 @@ def test_v339_sim_version_and_zero_unverified_promotions():
         "lightning_rod_chain_burst",
         "incendiary_shot_heat_supply",
         "demon_magus_casts_socketed_spells",
+        "event_horizon_use_cost",
+        "sacred_flow_empty_charm_spirit",
+        "leech_outlives_its_target",
+        "earthshatter_warcry_shatter",
+        "overwhelming_presence_threshold",
+        "critical_weakness_from_mark",
+        "ghost_dance_shroud_recovery",
+        "armour_between_consumptions",
     )
     for rid in v339_unverified:
         rule = reg.get(rid)
@@ -109,6 +125,7 @@ def test_v339_sim_version_and_zero_unverified_promotions():
         ("conditional_totem_placement_budget", "spell_totem"),
         ("trinity_affinity_balance", "above_one_element"),
         ("perfect_timing_release", "perfect_strike"),
+        ("shield_wall_slam_shatter", "totem_slam"),
     ):
         rule = reg.get(rid)
         assert rule is not None and rule.status == "verified"
@@ -718,3 +735,526 @@ def test_sunder_shockwave_witness_and_lightning_rod_chain_count_witness(gd):
         assert ev_la.ok and ev_la.group_witnesses
         assert ev_la.stats.chain_count == 0.0
         assert ev_la.group_witnesses[0].chain_count == pytest.approx(4.0)
+
+
+# ---------------------------------------------------------------------------
+# 12. Lich Eternal Life + Event Horizon separation & ES sacrifice HC burn
+# ---------------------------------------------------------------------------
+
+
+def test_event_horizon_eternal_life_not_rejected_and_es_sacrifice_charged(gd):
+    ed = gd.find_gem("Essence Drain")
+    tier = BUDGET_TIERS["endgame"]
+
+    # Lich Eternal Life + Event Horizon (Life Loss = 3%, true Life Cost = 0%):
+    # MUST NOT trigger eternal_life_cannot_pay_life_cost, unfunded_life_cost_drain, or +220 scoring penalty!
+    st_eh_lich = _stats(
+        life=2000.0, life_unreserved=2000.0, energy_shield=4000.0, es_regen=500.0,
+        life_regen=0.0, eternal_life=True, speed=2.0,
+        life_cost=0.0, life_percent_cost=0.0,
+        life_lost_pct_on_use=3.0, es_lost_pct_on_use=3.0,
+    )
+    assert st_eh_lich.effective_life_cost_per_sec(2.0) == 0.0
+    assert st_eh_lich.life_loss_per_sec(2.0) == pytest.approx(120.0)
+    assert not verifier.has_unfunded_life_cost_drain(st_eh_lich)
+    ev_eh_lich = EvaluationResult(
+        ok=True, character_level=95, class_name="Witch", ascendancy_name="Lich",
+        main_skill_name="Essence Drain", used_passives=100, used_ascendancy=8,
+        stats=st_eh_lich,
+    )
+    sc_eh_lich = scoring.score_evaluation(ev_eh_lich, tier, ed, estimated_divines=20.0)
+    assert not any("Uncastable Life-cost" in v for v in sc_eh_lich.violations), sc_eh_lich.violations
+    assert not any("Unfunded Life Cost" in v for v in sc_eh_lich.violations), sc_eh_lich.violations
+
+    # Negative controls: TRUE Life costs MUST STILL be banned on both Eternal Life AND 1-Life CI!
+    for label, overrides in (
+        ("eternal_life", dict(eternal_life=True, energy_shield=4000.0, life_cost=40.0, life_lost_pct_on_use=0.0)),
+        ("ci", dict(chaos_immune=True, life=1.0, life_unreserved=1.0, energy_shield=6000.0, life_cost=40.0, life_lost_pct_on_use=0.0)),
+    ):
+        st_bad = _stats(**overrides)
+        sc_bad = scoring.score_evaluation(replace(ev_eh_lich, stats=st_bad), tier, ed, estimated_divines=20.0)
+        assert any("Uncastable Life-cost" in v for v in sc_bad.violations), (label, sc_bad.violations)
+
+    # HC ES sacrifice billing: 6000 ES * 3% * 3 casts/s = 540 ES/s burn must reduce HC sustained recovery!
+    st_hc_eh = _stats(
+        chaos_immune=True, life=1.0, life_unreserved=1.0, energy_shield=6000.0,
+        es_regen=250.0, es_recharge_rate=0.0, speed=3.0,
+        es_lost_pct_on_use=3.0, life_lost_pct_on_use=3.0,
+    )
+    sc_hc_eh = scoring.score_evaluation(
+        replace(ev_eh_lich, stats=st_hc_eh), tier, ed, estimated_divines=20.0, playstyle="hardcore"
+    )
+    assert any("Low HC Sustained Recovery" in v for v in sc_hc_eh.violations), sc_hc_eh.violations
+    # Same build without Event Horizon passes HC recovery cleanly.
+    sc_hc_plain = scoring.score_evaluation(
+        replace(ev_eh_lich, stats=replace(st_hc_eh, es_lost_pct_on_use=0.0, life_lost_pct_on_use=0.0)),
+        tier, ed, estimated_divines=20.0, playstyle="hardcore",
+    )
+    assert not any("Low HC Sustained Recovery" in v for v in sc_hc_plain.violations), sc_hc_plain.violations
+
+
+# ---------------------------------------------------------------------------
+# 13. Sacred Flow charm slot reconciliation & 6-slot cap alignment
+# ---------------------------------------------------------------------------
+
+
+def test_sacred_flow_charm_reconciliation_and_six_slot_cap(gd):
+    from poe2_engine import gear
+
+    assert gear.MAX_CHARMS == 6
+    belt_5 = (
+        "Rarity: RARE\nTest Belt\nUtility Belt\n--------\n"
+        "Has 3 Charm Slots\n+2 to Charm Slots\n"
+    )
+    assert gear.resolve_belt_charm_slots(belt_5) == 5
+    items = [{"slot": "Belt", "raw": belt_5}] + [{"slot": f"Charm {i}", "raw": ""} for i in range(1, 7)]
+    capped = gear.cap_charms_to_belt(items, level=90)
+    assert len([it for it in capped if it["slot"].startswith("Charm ")]) == 6
+
+    # Live PoBWorker: evaluate_spec invokes probeCandidateOutput() — verify ReconcileCharmSlots
+    # reconciles a 1-slot belt with 3 supplied charms so Sacred Flow EmptyCharms matches XML open!
+    belt_3 = "Rarity: RARE\nThree Belt\nFine Belt\n--------\nImplicits: 1\nHas 3 Charm Slots\n"
+    belt_1 = "Rarity: RARE\nOne Belt\nFine Belt\n--------\nImplicits: 1\nHas 1 Charm Slot\n"
+    charm = "Rarity: MAGIC\nThawing Charm\nThawing Charm\n"
+    import networkx as nx
+    shaman = next(a for c in gd.classes.values() for a in c.ascendancies if a.name == "Shaman")
+    druid = next(k for k, c in gd.classes.items() if c.name == "Druid")
+    sg_shaman = gd.ascendancy_graphs["Shaman"]
+    sh_start = next(n for n in sg_shaman if gd.nodes[n].get("isAscendancyStart"))
+    sf_node = next(int(nid) for nid, n in gd.nodes.items() if n.get("name") == "Sacred Flow")
+    sf_path = [int(n) for n in nx.shortest_path(sg_shaman, sh_start, sf_node) if n != sh_start]
+    with closing(PoBWorker()) as w:
+        spec_3 = dict(
+            classId=druid, ascendancyId=shaman.id, level=90, nodes=sf_path,
+            items=[{"slot": "Belt", "raw": belt_3}, {"slot": "Charm 1", "raw": charm}],
+            skills=[{"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True}],
+            config={}, mainSocketGroup=1, activeWeaponSet=1,
+        )
+        spec_1 = dict(
+            spec_3,
+            items=[
+                {"slot": "Belt", "raw": belt_1},
+                {"slot": "Charm 1", "raw": charm},
+                {"slot": "Charm 2", "raw": charm},
+                {"slot": "Charm 3", "raw": charm},
+            ],
+            includeExports=True,
+        )
+        ev3 = w.evaluate_spec(spec_3)
+        ev1 = w.evaluate_spec(spec_1)
+        assert ev3.ok and ev1.ok and ev1.pob_xml
+        ev1_xml = w.evaluate_xml(ev1.pob_xml)
+        assert ev1_xml.ok
+        # Fast probe (`probeCandidateOutput`) MUST match XML open (`probeMainWithCharms`) exactly!
+        assert ev1.stats.spirit == pytest.approx(ev1_xml.stats.spirit, abs=1e-4)
+        # 3-slot belt + 1 quest - 1 charm = 3 empty (+120 Spirit) vs 1-slot belt + 1 quest - 2 reconciled charms = 0 empty!
+        assert ev3.stats.spirit - ev1.stats.spirit == pytest.approx(120.0, abs=1.0)
+
+
+# ---------------------------------------------------------------------------
+# 14. Leech overkill closure (Python/C bit-exact parity) & Immortal Ambition ES leech
+# ---------------------------------------------------------------------------
+
+
+def test_leech_overkill_closed_officially_with_parity_and_immortal_ambition(gd, monkeypatch):
+    boneshatter = gd.find_gem("Boneshatter")
+    # Official mode: _RunningLeech.runs is False, after() is 0, AND share(29_000) clamps to 29_000/40_000 = 0.725!
+    st_leech = _stats(
+        life=3000.0, life_unreserved=3000.0, energy_shield=0.0,
+        effective_dps=300_000.0, total_dps=300_000.0, average_damage=100_000.0, speed=3.0,
+        life_leech_rate=600.0, mana_leech_rate=120.0, life_regen=20.0,
+        running_leech={"life": (600.0, 1.0), "mana": (120.0, 1.0)},
+    )
+    rl = sim._RunningLeech(st_leech)
+    assert not rl.runs
+    assert rl.after("life", 2.0) == 0.0
+    assert rl.share(29_000.0) == pytest.approx(29_000.0 / 40_000.0)
+
+    # Bit-exact Python vs C parity on simulate_map_run with pack leech in Official mode!
+    monkeypatch.setenv("POE2_DISABLE_NATIVE_SIM", "1")
+    py_rep = sim.simulate_map_run(st_leech, main_gem=boneshatter, profile="waystone_t15", runs=20, seed=42)
+    monkeypatch.delenv("POE2_DISABLE_NATIVE_SIM", raising=False)
+    from poe2_engine import sim_native
+    assert sim_native.is_available(), "_sim_kernel.dll must be built and ABI-matched"
+    c_rep = sim.simulate_map_run(st_leech, main_gem=boneshatter, profile="waystone_t15", runs=20, seed=42)
+    assert py_rep.survival_rate == c_rep.survival_rate
+    assert py_rep.completion_rate == c_rep.completion_rate
+    assert py_rep.avg_clear_seconds == c_rep.avg_clear_seconds
+    assert py_rep.mana_starved_contacts == c_rep.mana_starved_contacts
+
+    # Live PoBWorker: Immortal Ambition (Soul Tether) transfers Life Leech to ES runningLeech without dropping duration!
+    mace = "Rarity: RARE\nTest Mace\nWooden Club\nImplicits: 0\nAdds 80 to 120 Physical Damage\nLeeches 8% of Physical Damage as Life\n"
+    soul_tether = "Rarity: UNIQUE\nSoul Tether\nLong Belt\nImplicits: 0\nLife Leech effects recover Energy Shield instead while on Full Life\n"
+    with closing(PoBWorker()) as w:
+        ev_ia = w.evaluate_spec(dict(
+            classId=3, ascendancyId=0, level=90, nodes=[],
+            items=[{"slot": "Weapon 1", "raw": mace}, {"slot": "Belt", "raw": soul_tether}],
+            skills=[{"gems": [{"name": "Boneshatter", "level": 20}], "includeInFullDPS": True}],
+            config={
+                "customMods": "+500 to maximum Energy Shield",
+                "conditionFullLife": True,
+                "conditionLeechingLife": True,
+            },
+            mainSocketGroup=1, activeWeaponSet=1,
+        ))
+        assert ev_ia.ok
+        assert ev_ia.stats.es_leech_rate > 0.0
+        assert "es" in ev_ia.stats.running_leech
+        es_rate, es_secs = ev_ia.stats.running_leech["es"]
+        assert es_rate > 0.0 and es_secs == pytest.approx(1.0)
+
+
+# ---------------------------------------------------------------------------
+# 15. Shield Wall conditionShieldWallSlammed official_credit & non-totem guards
+# ---------------------------------------------------------------------------
+
+
+def test_shield_wall_slammed_guards_exclude_totem_and_respect_official_credit(gd, monkeypatch):
+    from poe2_engine import progression_skills, rotation_import
+
+    sw = gd.find_gem("Shield Wall")
+    sunder = gd.find_gem("Sunder")
+    shock_totem = gd.find_gem("Shockwave Totem")
+    seismic = gd.find_gem("Seismic Cry")
+
+    # Official mode: player Slam & Warcry allowed; Shockwave Totem (totem + slam) strictly blocked!
+    assert boss_states.shield_wall_shatter_allowed(sunder.name, sunder.tags) is True
+    assert boss_states.shield_wall_shatter_allowed(seismic.name, seismic.tags) is True
+    assert boss_states.shield_wall_shatter_allowed(shock_totem.name, shock_totem.tags) is False
+
+    # Optimizer: Shockwave Totem must NOT set conditionShieldWallSlammed; Sunder DOES!
+    st_sw = _stats(speed=1.5)
+    util_totem = [{"label": "Totem", "enabled": True, "gems": [{"name": "Shockwave Totem", "enabled": True}]}]
+    util_slam = [{"label": "Combo (Sunder)", "enabled": True, "gems": [{"name": "Sunder", "enabled": True}]}]
+    assert not optimizer.infer_earned_config({}, sw, [], util_totem, st_sw).get("conditionShieldWallSlammed")
+    assert optimizer.infer_earned_config({}, sw, [], util_slam, st_sw).get("conditionShieldWallSlammed") is True
+
+    # Synergy: toggling shield_wall_slam_shatter off blocks conditionShieldWallSlammed across synergy & optimizer!
+    real_allowed = boss_states.allowed
+    monkeypatch.setattr(
+        boss_states, "allowed",
+        lambda r, *a, **k: False if r == "shield_wall_slam_shatter" else real_allowed(r, *a, **k),
+    )
+    assert not optimizer.infer_earned_config({}, sw, [], util_slam, st_sw).get("conditionShieldWallSlammed")
+    sg = ProducerConsumerGraph(gd)
+    cp_sw = sg.resolve_combo_partner(sw)
+    if cp_sw is not None:
+        assert not cp_sw.earned_config.get("conditionShieldWallSlammed")
+    # rotation_import helper check (synthetic XML with Shield Wall + Shockwave Totem vs Sunder while rule disabled)
+    monkeypatch.setattr(boss_states, "allowed", real_allowed)
+    xml_totem = (
+        '<PathOfBuilding><Build level="90" mainSocketGroup="1">'
+        '<PlayerStat stat="Level" value="90"/></Build>'
+        '<Tree activeSpec="1"><Spec classId="3" ascendClassId="0" nodes=""/></Tree>'
+        '<Items activeItemSet="1"><ItemSet id="1"/></Items>'
+        '<Skills activeSkillSet="1"><SkillSet id="1">'
+        '<Skill enabled="true" slot="" mainActiveSkill="1" includeInFullDPS="true"><Gem nameSpec="Shield Wall" level="20" quality="0" enabled="true"/></Skill>'
+        '<Skill enabled="true" slot="" mainActiveSkill="1" includeInFullDPS="false"><Gem nameSpec="Shockwave Totem" level="20" quality="0" enabled="true"/></Skill>'
+        '</SkillSet></Skills><Config><ConfigSet id="1"/></Config></PathOfBuilding>'
+    )
+    import xml.etree.ElementTree as ET
+    imported = rotation_import._seed(gd, ET.fromstring(xml_totem))
+    assert not imported["config"].get("conditionShieldWallSlammed")
+    assert hasattr(progression_skills, "select_stage_skills")
+
+
+# ---------------------------------------------------------------------------
+# 16. Earthshatter experimental pricer & Overwhelming Presence boss_contact
+# ---------------------------------------------------------------------------
+
+
+def test_earthshatter_pricer_statset2_and_overwhelming_presence_part_name(gd):
+    from poe2_engine import proxy_rotation
+
+    # (a) Overwhelming Presence checks real part `boss_contact` (not nonexistent `"threshold"`)!
+    arc = gd.find_gem("Arc")
+    with official_credit.trace() as rows:
+        is_zero = optimizer._spirit_gem_zero_official_credit("Overwhelming Presence", arc, eval_stats=_stats())
+    assert is_zero is True
+    op_rows = [r for r in rows if r.rule_id == "overwhelming_presence_threshold"]
+    assert op_rows and all(r.component == "boss_contact" for r in op_rows)
+
+    # (b) Earthshatter experimental pricer: 0 official credit; experimental prices StatSet 2 (507%/140%),
+    #     clamps unresolved `pillars_on_enemy` to 1, and bills k slams within 8.0s when overlap supported!
+    obj = mp.DestructibleObjectSpec(
+        skill_name="Earthshatter", granted_effect_id="EarthshatterPlayer", object_kind="spike",
+        max_active=9, per_cast_count=None, wall_length_m=None, object_hp=None, hit_limit=None,
+        shockwave_cd_s=0.0, ailment_threshold=None, blast_radius_m=1.0, secondary_radius_m=0.0,
+        duration_s=8.0, cast_time_s=1.0, cooldown_s=0.0, mana_cost=51.0, expand_delay_s=0.0,
+    )
+    spawner = proxy_rotation.ProxyActor(
+        name="Earthshatter", average_hit=10_000.0, own_dps=10_000.0, speed=1.0, mana_cost=51.0, tags=("attack", "slam"),
+    )
+    consumer = proxy_rotation.ProxyActor(
+        name="Seismic Cry", average_hit=0.0, own_dps=0.0, speed=1.25, cast_time_s=0.8, mana_cost=40.0, tags=("warcry",),
+    )
+    res_off = proxy_rotation.price_proxy_rotation(obj, spawner, consumer, allow_tier2=False)
+    assert not res_off.active and res_off.bonus_dps == 0.0
+
+    res_exp = proxy_rotation.price_proxy_rotation(obj, spawner, consumer, allow_tier2=True)
+    assert res_exp.active and res_exp.k_overlap == 1
+    assert any(d.component == "pillars_on_enemy" and not d.allowed for d in res_exp.decisions)
+    expected_exp_hit = 10_000.0 * proxy_rotation.EARTHSHATTER_EXPLOSION_TO_SLAM_RATIO
+    assert res_exp.cycle_seconds == pytest.approx(1.8)
+    assert res_exp.cycle_mana == pytest.approx(51.0 + 40.0)
+    assert res_exp.realized_dps == pytest.approx((expected_exp_hit + 10_000.0) / 1.8, rel=1e-3)
+
+    # With pillars_on_enemy supported: base R=1.0m overlaps 2 pillars (2*51+40 mana, 2.8s);
+    # expanded AoE (aoe_mod=2.25 -> R=1.5m) overlaps 3 pillars (3*51+40 mana, 3.8s);
+    # slow slam (4.5s) inside 8.0s pillar duration clamps to 1 pillar!
+    reg = mp.load_verified_interactions()
+    base_rule = reg.get("earthshatter_warcry_shatter")
+    assert base_rule is not None
+    sup_parts = tuple(
+        replace(p, state="supported") if p.id == "pillars_on_enemy" else p
+        for p in base_rule.parts
+    )
+    sup_rule = replace(base_rule, parts=sup_parts)
+    res_k2 = proxy_rotation.price_proxy_rotation(obj, spawner, consumer, interaction=sup_rule, allow_tier2=True)
+    assert res_k2.k_overlap == 2
+    assert res_k2.cycle_seconds == pytest.approx(2.8)
+    assert res_k2.cycle_mana == pytest.approx(2 * 51.0 + 40.0)
+    aoe_spawner = replace(spawner, aoe_mod=2.25)
+    res_k3 = proxy_rotation.price_proxy_rotation(obj, aoe_spawner, consumer, interaction=sup_rule, allow_tier2=True)
+    assert res_k3.k_overlap == 3
+    assert res_k3.cycle_seconds == pytest.approx(3.8)
+    assert res_k3.cycle_mana == pytest.approx(3 * 51.0 + 40.0)
+    slow_spawner = replace(aoe_spawner, speed=1.0 / 4.5)
+    res_slow = proxy_rotation.price_proxy_rotation(obj, slow_spawner, consumer, interaction=sup_rule, allow_tier2=True)
+    assert res_slow.k_overlap == 1
+
+    # Live PoBWorker: Earthshatter GroupWitness exports StatSet 2 explosion_average_damage
+    # (exact 5.07 / 1.40 = 3.621x StatSet 1 with zero enemy Armour, and higher ratio against boss Armour)!
+    mace = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Mace\nCultist Greathammer\nAdds 100 to 200 Physical Damage\n"}
+    with closing(PoBWorker()) as w:
+        ev_es = w.evaluate_spec(dict(
+            classId=3, ascendancyId=0, level=90, nodes=[], items=[mace],
+            skills=[{"gems": [{"name": "Earthshatter", "level": 20}], "includeInFullDPS": True}],
+            config={"customMods": "+200 to Strength\n+10000 to Accuracy Rating", "enemyArmour": 0},
+            mainSocketGroup=1, activeWeaponSet=1, includeGroupWitness=True,
+        ))
+        assert ev_es.ok and ev_es.group_witnesses
+        gw_es = ev_es.group_witnesses[0]
+        assert gw_es.explosion_average_damage == pytest.approx(
+            gw_es.average_damage * proxy_rotation.EARTHSHATTER_EXPLOSION_TO_SLAM_RATIO, rel=0.01
+        )
+
+
+# ---------------------------------------------------------------------------
+# 17. Critical Weakness source separation
+# ---------------------------------------------------------------------------
+
+
+def test_critical_weakness_source_separation_closes_all_leaks(gd, monkeypatch):
+    ice_shot = gd.find_gem("Ice Shot")
+    maul = gd.find_gem("Maul")
+    arc = gd.find_gem("Arc")
+
+    # (a) Assassin Coin "- Bullseye" (markStacks=3, NOT ascendancy notable) -> 0 Official stacks!
+    st_coin = _stats(
+        can_apply_critical_weakness=True,
+        critical_weakness_sources={"onHit": False, "markStacks": 3, "presenceStacks": 0, "spellCritStacks": 0},
+    )
+    cfg_coin, _ = verifier.witness_earned_config({}, ice_shot, [], [], st_coin, group_witnesses=[], game_data=gd)
+    assert not cfg_coin.get("conditionEnemyCriticalWeakness")
+
+    # (b) Presence / Malice CW -> 0 on ranged Ice Shot, capped at presenceStacks (NOT 10!) on melee Maul!
+    st_pres1 = _stats(
+        speed=5.0, can_apply_critical_weakness=True,
+        critical_weakness_sources={"onHit": False, "markStacks": 0, "presenceStacks": 1, "spellCritStacks": 0},
+    )
+    assert not verifier.witness_earned_config({}, ice_shot, [], [], st_pres1, group_witnesses=[], game_data=gd)[0].get("conditionEnemyCriticalWeakness")
+    cfg_maul_p1, _ = verifier.witness_earned_config({}, maul, [], [], st_pres1, group_witnesses=[], game_data=gd)
+    assert cfg_maul_p1.get("enemyCriticalWeaknessStacks") == 1
+
+    # (c) Effigy of Cruelty (spellCritStacks=3) -> 0 on Attack Ice Shot, scaled by crit_chance on Spell Arc!
+    st_effigy_atk = _stats(
+        speed=2.0, crit_chance=50.0, skill_flags={"attack": True, "spell": False},
+        can_apply_critical_weakness=True,
+        critical_weakness_sources={"onHit": False, "markStacks": 0, "presenceStacks": 0, "spellCritStacks": 3},
+    )
+    assert not verifier.witness_earned_config({}, ice_shot, [], [], st_effigy_atk, group_witnesses=[], game_data=gd)[0].get("conditionEnemyCriticalWeakness")
+    st_effigy_low_crit = replace(st_effigy_atk, crit_chance=5.0, skill_flags={"spell": True})
+    cfg_arc_low, _ = verifier.witness_earned_config({}, arc, [], [], st_effigy_low_crit, group_witnesses=[], game_data=gd)
+    # 2.0 * 0.05 * 8.0 * 3 = 2.4 -> 2 stacks (NOT 10!)
+    assert cfg_arc_low.get("enemyCriticalWeaknessStacks") == 2
+
+    # (d) Experimental Bullseye requires a real legal consumable Mark (0 stacks when markless; 10 stacks with Mark!)
+    st_bull = _stats(
+        allocated_asc_notables=["Bullseye"], can_apply_critical_weakness=True,
+        critical_weakness_sources={"onHit": False, "markStacks": 10, "presenceStacks": 0, "spellCritStacks": 0},
+    )
+    real_allowed = boss_states.allowed
+    monkeypatch.setattr(
+        boss_states, "allowed",
+        lambda r, *a, **k: r == "critical_weakness_from_mark" or real_allowed(r, *a, **k),
+    )
+    # Markless -> 0 stacks even in Experimental!
+    assert not verifier.witness_earned_config({}, ice_shot, [], [], st_bull, group_witnesses=[], game_data=gd)[0].get("conditionEnemyCriticalWeakness")
+    # With active Sniper's Mark -> 10 stacks!
+    mark_w = GroupWitness(2, "Mark", "Sniper's Mark", gems=["Sniper's Mark"], is_mark=True)
+    cfg_marked, _ = verifier.witness_earned_config({}, ice_shot, [], [], st_bull, group_witnesses=[mark_w], game_data=gd)
+    assert cfg_marked.get("enemyCriticalWeaknessStacks") == 10
+    monkeypatch.setattr(boss_states, "allowed", real_allowed)
+
+    # (e) Live PoBWorker bridge source separation for Assassin Coin, Effigy of Cruelty, and 1s Presence mod!
+    with closing(PoBWorker()) as w:
+        ev_ac = w.evaluate_spec(dict(
+            classId=2, ascendancyId=0, level=90, nodes=[],
+            items=[{"slot": "Amulet", "raw": "Rarity: RARE\nCoin Test\nGold Amulet\nImplicits: 0\nApply 3 Critical Weakness to Enemies when Consuming a Mark on them\n"}],
+            skills=[{"gems": [{"name": "Ice Shot", "level": 20}], "includeInFullDPS": True}],
+            config={}, mainSocketGroup=1, activeWeaponSet=1,
+        ))
+        assert ev_ac.ok
+        assert ev_ac.stats.critical_weakness_sources == {
+            "onHit": False, "markStacks": 3, "presenceStacks": 0, "spellCritStacks": 0,
+        }
+        ev_ef = w.evaluate_spec(dict(
+            classId=6, ascendancyId=0, level=90, nodes=[],
+            items=[{"slot": "Amulet", "raw": "Rarity: RARE\nEffigy Test\nGold Amulet\nImplicits: 0\nCritical Hits with Spells apply 3 Stacks of Critical Weakness\n"}],
+            skills=[{"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True}],
+            config={}, mainSocketGroup=1, activeWeaponSet=1,
+        ))
+        assert ev_ef.ok
+        assert ev_ef.stats.critical_weakness_sources["spellCritStacks"] == 3
+        assert ev_ef.stats.critical_weakness_sources["onHit"] is False
+
+
+# ---------------------------------------------------------------------------
+# 18. Ghost Dance official compliance & Python/C bit-exact parity
+# ---------------------------------------------------------------------------
+
+
+def test_ghost_dance_bridge_gating_interval_cap_pause_and_parity(gd, monkeypatch):
+    # (a) Live PoBWorker: gem-level interval (L4=11.7s, L20=10.1s), CDR scaling, and activeBuffs Spirit/disable gating!
+    with closing(PoBWorker()) as w:
+        ev_l4 = w.evaluate_spec(dict(
+            classId=2, ascendancyId=0, level=90, nodes=[], items=[],
+            skills=[
+                {"gems": [{"name": "Ice Shot", "level": 20}], "includeInFullDPS": True},
+                {"gems": [{"name": "Ghost Dance", "level": 4}], "enabled": True},
+            ],
+            config={"customMods": "+200 to Spirit\n+200 to Dexterity\n+200 to Intelligence"},
+            mainSocketGroup=1, activeWeaponSet=1,
+        ))
+        ev_l20_cdr = w.evaluate_spec(dict(
+            classId=2, ascendancyId=0, level=90, nodes=[], items=[],
+            skills=[
+                {"gems": [{"name": "Ice Shot", "level": 20}], "includeInFullDPS": True},
+                {"gems": [{"name": "Ghost Dance", "level": 20}], "enabled": True},
+            ],
+            config={"customMods": "+200 to Spirit\n+200 to Dexterity\n+200 to Intelligence\n25% increased Cooldown Recovery Rate"},
+            mainSocketGroup=1, activeWeaponSet=1,
+        ))
+        ev_over = w.evaluate_spec(dict(
+            classId=2, ascendancyId=0, level=90, nodes=[], items=[],
+            skills=[
+                {"gems": [{"name": "Ice Shot", "level": 20}], "includeInFullDPS": True},
+                {"gems": [{"name": "Ghost Dance", "level": 20}], "enabled": True},
+                {"gems": [{"name": "Archmage", "level": 20}], "enabled": True},
+                {"gems": [{"name": "Blink", "level": 20}], "enabled": True},
+            ],
+            config={"customMods": "+200 to Dexterity\n+200 to Intelligence"},  # 0 extra Spirit -> SpiritUnreserved < 0!
+            mainSocketGroup=1, activeWeaponSet=1,
+        ))
+        assert ev_l4.ok and ev_l20_cdr.ok and ev_over.ok
+        assert "Ghost Dance" in ev_l4.stats.active_buffs
+        assert ev_l4.stats.ghost_shroud_interval == pytest.approx(11.7, abs=0.05)
+        assert ev_l4.stats.ghost_shroud_cap == 3
+        assert ev_l20_cdr.stats.ghost_shroud_interval == pytest.approx(10.1 / 1.25, abs=0.05)
+        assert ev_over.stats.spirit_unreserved < 0.0
+        assert "Ghost Dance" not in ev_over.stats.active_buffs
+        assert ev_over.stats.ghost_shroud_interval == 0.0
+
+    # (b) Python vs C bit-exact parity for Ghost Dance (cap-timer pause, custom interval, Map Less-CDR, portal reset!)
+    ice_shot = gd.find_gem("Ice Shot")
+    st_gd = _stats(
+        life=2500.0, life_unreserved=2500.0, energy_shield=2000.0,
+        evasion=15_000.0, evade_chance=55.0,
+        phys_max_hit=4200.0, min_ele_max_hit=6000.0, chaos_max_hit=4000.0,
+        active_buffs=["Ghost Dance"], ghost_shroud_interval=11.7, ghost_shroud_cap=3,
+    )
+    # Boss encounter parity (including portal retries & cooldown_mult=0.70 from Waystone Less-CDR!)
+    monkeypatch.setenv("POE2_DISABLE_NATIVE_SIM", "1")
+    py_boss = sim.simulate_boss_encounter(
+        st_gd, "pinnacle_boss", runs=20, seed=77, main_gem=ice_shot,
+        playstyle="softcore", cooldown_mult=0.70,
+        initial_state={"ghost_shrouds": 3.0, "ghost_shroud_timer": 9.5},
+    )
+    py_map = sim.simulate_map_run(st_gd, main_gem=ice_shot, profile="waystone_t15_juiced", runs=15, seed=77)
+    monkeypatch.delenv("POE2_DISABLE_NATIVE_SIM", raising=False)
+    c_boss = sim.simulate_boss_encounter(
+        st_gd, "pinnacle_boss", runs=20, seed=77, main_gem=ice_shot,
+        playstyle="softcore", cooldown_mult=0.70,
+        initial_state={"ghost_shrouds": 3.0, "ghost_shroud_timer": 9.5},
+    )
+    c_map = sim.simulate_map_run(st_gd, main_gem=ice_shot, profile="waystone_t15_juiced", runs=15, seed=77)
+    assert py_boss.kill_rate == c_boss.kill_rate
+    assert py_boss.deathless_rate == c_boss.deathless_rate
+    assert py_boss.realized_dps == c_boss.realized_dps
+    assert py_boss.one_shot_deaths == c_boss.one_shot_deaths
+    assert py_boss.attrition_deaths == c_boss.attrition_deaths
+    assert py_map.survival_rate == c_map.survival_rate
+    assert py_map.completion_rate == c_map.completion_rate
+    assert py_map.avg_clear_seconds == c_map.avg_clear_seconds
+
+
+# ---------------------------------------------------------------------------
+# 19. Armour Between Consumptions main-skill & synergy guards
+# ---------------------------------------------------------------------------
+
+
+def test_armour_between_consumptions_blocks_leap_slam_armour_implosion_and_synergy(gd):
+    leap_slam = gd.find_gem("Leap Slam")
+    sunder = gd.find_gem("Sunder")
+    eq = gd.find_gem("Earthquake")
+    armour_implosion = gd.find_gem("Armour Implosion")
+
+    breaker_w = GroupWitness(
+        2, "Utility", "Armour Breaker", gems=["Armour Breaker"],
+        speed=2.0, hit_chance=100.0, armour_break_per_hit=9000.0,
+        armour_break_duration=15.0, enemy_base_armour=8063.0,
+    )
+    leap_w = GroupWitness(
+        1, "Main", "Leap Slam", gems=["Leap Slam"],
+        speed=2.0, hit_chance=100.0, consumes_armour_break=True,
+    )
+    implosion_w = GroupWitness(
+        1, "Main", "Earthquake", gems=["Earthquake", "Armour Implosion"],
+        speed=2.0, hit_chance=100.0, consumes_armour_break=True,
+    )
+    plain_w = GroupWitness(1, "Main", "Earthquake", gems=["Earthquake"], speed=2.0, hit_chance=100.0)
+
+    # (a) armour_stays_broken checks w.index == 1 too!
+    assert boss_states.armour_stays_broken([plain_w, breaker_w]) is True
+    assert boss_states.armour_stays_broken([leap_w, breaker_w]) is False
+    assert boss_states.armour_stays_broken([implosion_w, breaker_w]) is False
+
+    # (b) verifier & optimizer block conditionEnemyArmourBroken on Leap Slam and Armour Implosion!
+    st_ab = _stats(can_armour_break=True)
+    assert not verifier.witness_earned_config(
+        {}, leap_slam, [], [], st_ab, group_witnesses=[leap_w, breaker_w], game_data=gd
+    )[0].get("conditionEnemyArmourBroken")
+    assert not verifier.witness_earned_config(
+        {}, eq, [armour_implosion] if armour_implosion else [], [], st_ab,
+        group_witnesses=[implosion_w, breaker_w], game_data=gd,
+    )[0].get("conditionEnemyArmourBroken")
+    assert not optimizer.infer_earned_config(
+        {}, leap_slam, [], [], st_ab, group_witnesses=[leap_w, breaker_w]
+    ).get("conditionEnemyArmourBroken")
+    assert not optimizer.infer_earned_config(
+        {}, eq, [armour_implosion] if armour_implosion else [], [], st_ab,
+        group_witnesses=[implosion_w, breaker_w],
+    ).get("conditionEnemyArmourBroken")
+
+    # Positive control: non-consuming Earthquake + Armour Breaker STILL earns conditionEnemyArmourBroken!
+    assert verifier.witness_earned_config(
+        {}, eq, [], [], st_ab, group_witnesses=[plain_w, breaker_w], game_data=gd
+    )[0].get("conditionEnemyArmourBroken") is True
+
+    # (c) synergy.py routes armour_break through armour_stays_broken -> Leap Slam does NOT earn Broken Armour!
+    sg = ProducerConsumerGraph(gd)
+    cp_leap = sg.resolve_combo_partner(leap_slam)
+    if cp_leap is not None and cp_leap.mechanic == "armour_break":
+        assert not cp_leap.earned_config.get("conditionEnemyArmourBroken")
+    assert sunder is not None

@@ -2146,7 +2146,7 @@ def _spirit_gem_zero_official_credit(
     if b == "overwhelming presence":
         return not allowed(
             "overwhelming_presence_threshold",
-            "threshold",
+            "boss_contact",
             actor="Overwhelming Presence",
             source="optimizer",
         )
@@ -3075,10 +3075,19 @@ def infer_earned_config(
         )
 
     skill_flags = dict(getattr(eval_stats, "skill_flags", None) or {}) if eval_stats is not None else {}
+    main_consumes_break = (
+        "exploit weakness" in support_names
+        or "armour implosion" in support_names
+        or mname == "leap slam"
+        or any(
+            getattr(gw, "index", 0) == 1 and getattr(gw, "consumes_armour_break", False)
+            for gw in (group_witnesses or ())
+        )
+    )
     can_credit_break = (
         "minion" not in tags
         and not skill_flags.get("fakeHit")
-        and "exploit weakness" not in support_names
+        and not main_consumes_break
         and bool(getattr(eval_stats, "can_armour_break", False))
     )
 
@@ -3535,16 +3544,15 @@ def infer_earned_config(
             equipped_names & {"frost bomb", "orb of storms", "siphon elements", "living bomb", "frost wall", "snap"}
         ):
             cfg["conditionInfusionConsumedRecently"] = True
-        _SLAM_SHATTER_FALLBACK = (
-            "sunder", "rolling slam", "earthquake", "earthshatter", "stampede",
-            "leap slam", "supercharged slam", "forge hammer", "shield charge",
-        )
-        if not one_button and mname == "shield wall" and (
-            any(n.endswith(" cry") for n in equipped_names)
-            or any(n in _SLAM_SHATTER_FALLBACK for n in equipped_names)
-            or (combo_pair is not None and combo_pair.mechanic in ("wall_shatter", "warcry_shatter"))
-        ):
-            cfg["conditionShieldWallSlammed"] = True
+        from .boss_states import shield_wall_shatter_allowed
+        if not one_button and mname == "shield wall":
+            shatter_candidates = [n for n in equipped_names if n != mname]
+            if combo_pair is not None and combo_pair.mechanic in ("wall_shatter", "warcry_shatter"):
+                cp_name = str(getattr(combo_pair, "partner_skill", "") or "")
+                if cp_name:
+                    shatter_candidates.append(cp_name)
+            if any(shield_wall_shatter_allowed(cn, (), source="optimizer") for cn in shatter_candidates):
+                cfg["conditionShieldWallSlammed"] = True
         if mname == "incendiary shot":
             from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _is_frag_ov
 

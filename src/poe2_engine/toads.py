@@ -178,7 +178,8 @@ def price(stats: BuildStats, toads: dict[str, Any]) -> BuildStats:
         speed=rate or casts, skill_trigger_rate=0.0, trigger_source="", skill_duration=float(toads["duration"]),
         mana_cost=float(toads["manaCost"]) * per_hit, life_cost=float(toads["lifeCost"]) * per_hit,
         es_cost=float(toads["esCost"]) * per_hit, es_lost_pct_on_use=stats.es_lost_pct_on_use * per_hit,
-        life_percent_cost=(float(toads["lifePercentCost"]) + stats.es_lost_pct_on_use) * per_hit,
+        life_lost_pct_on_use=stats.life_lost_pct_on_use * per_hit,
+        life_percent_cost=float(toads["lifePercentCost"]) * per_hit,
         es_sacrifice_pct_on_cast=stats.es_sacrifice_pct_on_cast * per_hit,
         running_leech={k: (leech * share, seconds) for k, (leech, seconds) in stats.running_leech.items()},
         skill_flags={**stats.skill_flags, "toads": True})

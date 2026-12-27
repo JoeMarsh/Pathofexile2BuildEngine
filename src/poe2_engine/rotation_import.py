@@ -101,8 +101,10 @@ def _seed(gd, doc, *, enemy_level=82, enemy_is_boss="Pinnacle"):
     stages = int(typed) if typed.isdigit() else _default_stage_count_for_gem(primary) if primary else None
     if stages:
         skills[0]["gems"][0]["skillStageCount"] = stages
+    from .boss_states import shield_wall_shatter_allowed
     if primary and gd.gem_has_skill_type(primary, "Wall") and any(
-        g.get(f"set{active}") and (gem := gd.find_gem(g["gems"][0]["name"])) and "slam" in gem.tags
+        g.get(f"set{active}") and (gem := gd.find_gem(g["gems"][0]["name"]))
+        and shield_wall_shatter_allowed(gem.name, gem.tags, source="rotation_import")
         for g in skills[1:]
     ):
         config["conditionShieldWallSlammed"] = True

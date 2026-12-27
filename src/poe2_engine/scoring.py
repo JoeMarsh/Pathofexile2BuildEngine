@@ -717,9 +717,24 @@ def score_evaluation(
                 f"Severe Mana Deficit ({mana_recovery:.0f}/{mana_burn:.0f} mana/s = {mana_ratio * 100:.0f}%)"
             )
 
-    # Life-cost sustain check (catches Atalui's Bloodletting / Lifetap / channelling life drain on 1-Life CI or 0-regen casters!)
-    life_burn_total = s.effective_life_drain_per_sec(eff_cast_rate)
-    es_burn_total = s.effective_es_drain_per_sec(eff_cast_rate)
+    # Life-cost vs Life-loss & ES-sacrifice sustain check:
+    # - True Life COSTS (Atalui's Bloodletting / Lifetap / Blood Magic / LifePercentCost) are uncastable on 1-Life CI
+    #   and Lich Eternal Life (PoE2 1.0.0c).
+    # - Event Horizon 3% Life Loss is NOT a Life cost (prevented by Eternal Life while ES > 0), whereas its 3% ES Loss
+    #   and Eldritch Empowerment's 5% ES Sacrifice MUST be charged in `es_burn_total`.
+    eternal_life_lc = bool(getattr(s, "eternal_life", False) and s.energy_shield > 100.0)
+    life_cost_total = (
+        s.effective_life_cost_per_sec(eff_cast_rate)
+        if hasattr(s, "effective_life_cost_per_sec")
+        else s.effective_life_drain_per_sec(eff_cast_rate)
+    )
+    life_loss_total = (
+        0.0
+        if eternal_life_lc
+        else (s.life_loss_per_sec(eff_cast_rate) if hasattr(s, "life_loss_per_sec") else 0.0)
+    )
+    life_burn_total = life_cost_total + life_loss_total
+    es_burn_total = s.effective_es_drain_per_sec(eff_cast_rate) + s.es_sacrifice_per_sec(eff_cast_rate)
     if not campaign_mode and ps == "hardcore":
         is_ci_hc = bool(getattr(s, "chaos_immune", False) or s.life <= 10.0)
         hc_cont_rec = (
@@ -747,43 +762,42 @@ def score_evaluation(
             penalty += min(55.0, rec_ratio * 42.0)
             if hc_net_rec < 80.0:
                 violations.append(f"Low HC Sustained Recovery ({hc_net_rec:.0f}/s < 155/s)")
-    life_cost_cast = life_burn_total / max(0.2, eff_cast_rate)
-    if life_cost_cast > 0.5:
-        is_ci_lc = bool(getattr(s, "chaos_immune", False) or s.life <= 10.0)
-        eternal_life_lc = bool(getattr(s, "eternal_life", False) and s.energy_shield > 100.0)
-        if is_ci_lc:
-            penalty += 220.0
-            violations.append("Uncastable Life-cost skill on 1-Life CI build")
-        elif eternal_life_lc:
-            # PoE2 1.0.0c fix: skills with Life costs cannot be used while Lich Eternal Life prevents paying the Life cost!
-            penalty += 220.0
-            violations.append("Uncastable Life-cost skill under Eternal Life (1.0.0c)")
-        else:
-            life_burn = life_burn_total
-            life_rec = (
-                max(0.0, s.life_regen)
-                + max(0.0, s.life_leech_rate)
-                + max(0.0, s.life_on_hit_rate)
-                + life_flask_rate(s)
+    life_cost_cast = life_cost_total / max(0.2, eff_cast_rate)
+    life_drain_cast = life_burn_total / max(0.2, eff_cast_rate)
+    is_ci_lc = bool(getattr(s, "chaos_immune", False) or s.life <= 10.0)
+    if life_cost_cast > 0.5 and is_ci_lc:
+        penalty += 220.0
+        violations.append("Uncastable Life-cost skill on 1-Life CI build")
+    elif life_cost_cast > 0.5 and eternal_life_lc:
+        # PoE2 1.0.0c fix: skills with Life costs cannot be used while Lich Eternal Life prevents paying the Life cost!
+        penalty += 220.0
+        violations.append("Uncastable Life-cost skill under Eternal Life (1.0.0c)")
+    elif life_drain_cast > 0.5 and not is_ci_lc and not eternal_life_lc:
+        life_burn = life_burn_total
+        life_rec = (
+            max(0.0, s.life_regen)
+            + max(0.0, s.life_leech_rate)
+            + max(0.0, s.life_on_hit_rate)
+            + life_flask_rate(s)
+        )
+        net_life_drain = life_burn - life_rec
+        if life_burn > 5.0 and life_rec < 0.5 * life_burn:
+            # Match verifier.py:1153 unfunded_life_cost_drain gate so Blood Price / Life-cost uniques
+            # cannot slip past scoring on 0-regen / 0-leech builds.
+            drain_frac = max(0.0, net_life_drain) / max(100.0, eff_life)
+            penalty += min(160.0, 45.0 + drain_frac * 220.0)
+            violations.append(
+                f"Unfunded Life Cost Drain ({life_rec:.0f}/{life_burn:.0f} life/s)"
             )
-            net_life_drain = life_burn - life_rec
-            if life_burn > 5.0 and life_rec < 0.5 * life_burn:
-                # Match verifier.py:1153 unfunded_life_cost_drain gate so Blood Price / Life-cost uniques
-                # cannot slip past scoring on 0-regen / 0-leech builds.
-                drain_frac = max(0.0, net_life_drain) / max(100.0, eff_life)
-                penalty += min(160.0, 45.0 + drain_frac * 220.0)
-                violations.append(
-                    f"Unfunded Life Cost Drain ({life_rec:.0f}/{life_burn:.0f} life/s)"
-                )
-            else:
-                free_life_drain = 0.0 if ps == "hardcore" else max(25.0, eff_life * 0.10)
-                if net_life_drain > free_life_drain:
-                    drain_frac = net_life_drain / max(100.0, eff_life)
-                    penalty += min(140.0, (25.0 if ps == "hardcore" else 15.0) + drain_frac * (260.0 if ps == "hardcore" else 220.0))
-                    if drain_frac >= (0.05 if ps == "hardcore" else 0.22):
-                        violations.append(
-                            f"Unsustainable Life Cost ({life_rec:.0f}/{life_burn:.0f} life/s)"
-                        )
+        else:
+            free_life_drain = 0.0 if ps == "hardcore" else max(25.0, eff_life * 0.10)
+            if net_life_drain > free_life_drain:
+                drain_frac = net_life_drain / max(100.0, eff_life)
+                penalty += min(140.0, (25.0 if ps == "hardcore" else 15.0) + drain_frac * (260.0 if ps == "hardcore" else 220.0))
+                if drain_frac >= (0.05 if ps == "hardcore" else 0.22):
+                    violations.append(
+                        f"Unsustainable Life Cost ({life_rec:.0f}/{life_burn:.0f} life/s)"
+                    )
 
     # Action-Economy & QoL Automation incentive:
     # Self-cast curses suffer cast lock + 1.5s ground activation delay (3.0s with Whispers of Doom) and 0% white-pack uptime;

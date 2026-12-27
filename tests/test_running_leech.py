@@ -22,7 +22,8 @@ def stats(**changes):
 
 def test_nothing_runs_on_while_the_rule_is_unverified():
     leech = sim._RunningLeech(stats())
-    assert not leech.runs and leech.after("life", 5.) == 0 and leech.share(1.) == 1
+    assert not leech.runs and leech.after("life", 5.) == 0
+    assert leech.share(1e4) == 0.25, "overkill leech stays bounded by monster HP even when after_kill is unverified"
 
 
 def test_the_last_leech_bridges_the_way_to_the_next_pack(verified):

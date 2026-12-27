@@ -593,6 +593,8 @@ pub fn boss_trial_loop(
                         life_flask_timer = 0.0;
                         mana_flask_timer = 0.0;
                         es_recharge_delay = 0.0;
+                        ghost_shrouds = p.reset_ghost_shrouds;
+                        ghost_shroud_timer = 0.0;
                         ghost_regen_timer = 0.0;
                         conv_cast = 0.0;
                         conv_uninterruptible = 0.0;
@@ -642,11 +644,29 @@ pub fn boss_trial_loop(
             }
 
             if p.has_ghost_dance != 0 {
-                ghost_shroud_timer += dt;
-                if ghost_shroud_timer >= 10.1 {
-                    ghost_shroud_timer -= 10.1;
-                    if ghost_shrouds < 3 {
+                let gd_int = if p.ghost_shroud_interval > 0.0 {
+                    p.ghost_shroud_interval
+                } else {
+                    10.1
+                };
+                let gd_cap = if p.ghost_shroud_cap > 0 {
+                    p.ghost_shroud_cap
+                } else {
+                    3
+                };
+                if ghost_shrouds < gd_cap {
+                    ghost_shroud_timer += dt;
+                    if ghost_shroud_timer >= gd_int {
+                        ghost_shroud_timer -= gd_int;
                         ghost_shrouds += 1;
+                        if ghost_shrouds >= gd_cap && p.ghost_timer_runs_at_cap == 0 {
+                            ghost_shroud_timer = 0.0;
+                        }
+                    }
+                } else if p.ghost_timer_runs_at_cap != 0 {
+                    ghost_shroud_timer += dt;
+                    if ghost_shroud_timer >= gd_int {
+                        ghost_shroud_timer -= gd_int;
                     }
                 }
             }

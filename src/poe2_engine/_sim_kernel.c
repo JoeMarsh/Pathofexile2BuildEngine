@@ -1129,6 +1129,13 @@ typedef struct {
     int32_t _pad1;
     double clip_part_window[MAX_CLIP_PARTS];
     double clip_part_percent[MAX_CLIP_PARTS];
+
+    /* Ghost Dance */
+    double ghost_shroud_interval;
+    int32_t ghost_shroud_cap;
+    int32_t ghost_timer_runs_at_cap;
+    int32_t reset_ghost_shrouds;
+    int32_t _pad_gd;
 } BossTrialParams;
 
 typedef struct {
@@ -1581,6 +1588,8 @@ SIM_EXPORT int32_t boss_trial_loop_c(
                 life_flask_timer = 0.0; \
                 mana_flask_timer = 0.0; \
                 es_recharge_delay = 0.0; \
+                ghost_shrouds = p->reset_ghost_shrouds; \
+                ghost_shroud_timer = 0.0; \
                 ghost_regen_timer = 0.0; \
                 conv_cast = 0.0; \
                 conv_uninterruptible = 0.0; \
@@ -1621,10 +1630,22 @@ SIM_EXPORT int32_t boss_trial_loop_c(
             }
 
             if (p->has_ghost_dance) {
-                ghost_shroud_timer += dt;
-                if (ghost_shroud_timer >= 10.1) {
-                    ghost_shroud_timer -= 10.1;
-                    if (ghost_shrouds < 3) ghost_shrouds += 1;
+                double gd_int = (p->ghost_shroud_interval > 0.0) ? p->ghost_shroud_interval : 10.1;
+                int gd_cap = (p->ghost_shroud_cap > 0) ? p->ghost_shroud_cap : 3;
+                if (ghost_shrouds < gd_cap) {
+                    ghost_shroud_timer += dt;
+                    if (ghost_shroud_timer >= gd_int) {
+                        ghost_shroud_timer -= gd_int;
+                        ghost_shrouds += 1;
+                        if (ghost_shrouds >= gd_cap && !p->ghost_timer_runs_at_cap) {
+                            ghost_shroud_timer = 0.0;
+                        }
+                    }
+                } else if (p->ghost_timer_runs_at_cap) {
+                    ghost_shroud_timer += dt;
+                    if (ghost_shroud_timer >= gd_int) {
+                        ghost_shroud_timer -= gd_int;
+                    }
                 }
             }
 
@@ -2591,6 +2612,10 @@ typedef struct {
     int32_t no_life_flask_recovery;
     int32_t has_ghost_dance;
     int32_t has_time_of_need;
+    int32_t ghost_shroud_cap;
+    double ghost_shroud_interval;
+    int32_t ghost_timer_runs_at_cap;
+    int32_t _pad_gd;
 } MapRunParams;
 
 typedef struct {
@@ -2809,6 +2834,9 @@ static inline int map_handle_death(const MapRunParams *p, MapLiveState *st, int 
         st->life_flask_charges = p->no_life_flask_recovery ? 0.0 : p->lf_capacity;
         st->mana_flask_charges = p->mf_capacity;
         st->es_recharge_delay = 0.0;
+        st->ghost_shrouds = p->init_ghost_shrouds;
+        st->ghost_shroud_timer = 0.0;
+        st->ghost_regen_timer = 0.0;
         return 1;
     }
     st->dead = 1;
@@ -2874,10 +2902,25 @@ static void map_advance_rare(
     if (st->conv_active < 0.0) st->conv_active = 0.0;
 
     if (p->has_ghost_dance) {
-        st->ghost_shroud_timer += dt;
-        while (st->ghost_shroud_timer >= 10.1) {
-            st->ghost_shroud_timer -= 10.1;
-            if (st->ghost_shrouds < 3) st->ghost_shrouds += 1;
+        double gd_int = (p->ghost_shroud_interval > 0.0) ? p->ghost_shroud_interval : 10.1;
+        int gd_cap = (p->ghost_shroud_cap > 0) ? p->ghost_shroud_cap : 3;
+        if (st->ghost_shrouds < gd_cap) {
+            st->ghost_shroud_timer += dt;
+            while (st->ghost_shroud_timer >= gd_int) {
+                st->ghost_shroud_timer -= gd_int;
+                if (st->ghost_shrouds < gd_cap) {
+                    st->ghost_shrouds += 1;
+                    if (st->ghost_shrouds >= gd_cap && !p->ghost_timer_runs_at_cap) {
+                        st->ghost_shroud_timer = 0.0;
+                        break;
+                    }
+                }
+            }
+        } else if (p->ghost_timer_runs_at_cap) {
+            st->ghost_shroud_timer += dt;
+            while (st->ghost_shroud_timer >= gd_int) {
+                st->ghost_shroud_timer -= gd_int;
+            }
         }
     }
 
@@ -3084,7 +3127,7 @@ static int32_t map_run_packs_and_rares_impl(
         }
 
         double leeched = 1.0;
-        if (p->pack_leech_runs && p->pack_leech_hit > 0.0) {
+        if (p->pack_leech_hit > 0.0) {
             double share = (pack_hp / (double)mobs) / p->pack_leech_hit;
             leeched = (share < 1.0) ? share : 1.0;
         }
@@ -3242,10 +3285,25 @@ static int32_t map_run_packs_and_rares_impl(
             }
         }
         if (p->has_ghost_dance) {
-            st.ghost_shroud_timer += dt_step;
-            while (st.ghost_shroud_timer >= 10.1) {
-                st.ghost_shroud_timer -= 10.1;
-                if (st.ghost_shrouds < 3) st.ghost_shrouds += 1;
+            double gd_int = (p->ghost_shroud_interval > 0.0) ? p->ghost_shroud_interval : 10.1;
+            int gd_cap = (p->ghost_shroud_cap > 0) ? p->ghost_shroud_cap : 3;
+            if (st.ghost_shrouds < gd_cap) {
+                st.ghost_shroud_timer += dt_step;
+                while (st.ghost_shroud_timer >= gd_int) {
+                    st.ghost_shroud_timer -= gd_int;
+                    if (st.ghost_shrouds < gd_cap) {
+                        st.ghost_shrouds += 1;
+                        if (st.ghost_shrouds >= gd_cap && !p->ghost_timer_runs_at_cap) {
+                            st.ghost_shroud_timer = 0.0;
+                            break;
+                        }
+                    }
+                }
+            } else if (p->ghost_timer_runs_at_cap) {
+                st.ghost_shroud_timer += dt_step;
+                while (st.ghost_shroud_timer >= gd_int) {
+                    st.ghost_shroud_timer -= gd_int;
+                }
             }
         }
         if (p->has_time_of_need && !p->no_life_flask_recovery) {
@@ -3482,10 +3540,25 @@ static int32_t map_run_packs_and_rares_impl(
             if (st.conv_active < 0.0) st.conv_active = 0.0;
 
             if (p->has_ghost_dance) {
-                st.ghost_shroud_timer += step_travel;
-                while (st.ghost_shroud_timer >= 10.1) {
-                    st.ghost_shroud_timer -= 10.1;
-                    if (st.ghost_shrouds < 3) st.ghost_shrouds += 1;
+                double gd_int = (p->ghost_shroud_interval > 0.0) ? p->ghost_shroud_interval : 10.1;
+                int gd_cap = (p->ghost_shroud_cap > 0) ? p->ghost_shroud_cap : 3;
+                if (st.ghost_shrouds < gd_cap) {
+                    st.ghost_shroud_timer += step_travel;
+                    while (st.ghost_shroud_timer >= gd_int) {
+                        st.ghost_shroud_timer -= gd_int;
+                        if (st.ghost_shrouds < gd_cap) {
+                            st.ghost_shrouds += 1;
+                            if (st.ghost_shrouds >= gd_cap && !p->ghost_timer_runs_at_cap) {
+                                st.ghost_shroud_timer = 0.0;
+                                break;
+                            }
+                        }
+                    }
+                } else if (p->ghost_timer_runs_at_cap) {
+                    st.ghost_shroud_timer += step_travel;
+                    while (st.ghost_shroud_timer >= gd_int) {
+                        st.ghost_shroud_timer -= gd_int;
+                    }
                 }
             }
             if (!p->chaos_immune) {
@@ -3935,6 +4008,12 @@ SIM_EXPORT int32_t run_map_suite_c(
         p.sc_shock_p = dev->sc_shock_p;
         p.sc_ambush_p = dev->sc_ambush_p;
         p.sc_ground_p = dev->sc_ground_p;
+        double gd_cd = (has_device && dev->dev_cooldown > 0.0)
+            ? ((dev->dev_cooldown < 0.25) ? 0.25 : dev->dev_cooldown)
+            : 1.0;
+        if (opt->base_params.ghost_shroud_interval > 0.0) {
+            p.ghost_shroud_interval = opt->base_params.ghost_shroud_interval / gd_cd;
+        }
 
         double move_mps = opt->base_move_mps;
         if (has_device) {
@@ -4165,6 +4244,9 @@ SIM_EXPORT int32_t run_map_suite_c(
                     bp_p.can_overleech = (bp_p.life_leech_overflow && bp_p.leech_tick > 0.0) ? 1 : 0;
                     bp_p.runs = 1;
                     bp_p.stop_on_death = 0;
+                    if (btpl->base_params.ghost_shroud_interval > 0.0) {
+                        bp_p.ghost_shroud_interval = btpl->base_params.ghost_shroud_interval / gd_cd;
+                    }
                     boss_prepared = 1;
                 }
 
@@ -4266,7 +4348,7 @@ SIM_EXPORT int32_t run_map_suite_c(
 }
 
 SIM_EXPORT int32_t sim_kernel_abi_version(void) {
-    return 2;
+    return 3;
 }
 
 SIM_EXPORT void sim_kernel_struct_sizes(int32_t out[7]) {

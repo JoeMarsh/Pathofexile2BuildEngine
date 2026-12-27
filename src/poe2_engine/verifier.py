@@ -299,8 +299,16 @@ def restore_earned_mark_buffs(
 
 
 def has_unfunded_life_cost_drain(stats: Any) -> bool:
-    """True when net life-cost drain exceeds 5/s and recovery is below 50% of drain."""
-    eff_life_drain = float(stats.effective_life_drain_per_sec())
+    """True when net life-cost drain exceeds 5/s and recovery is below 50% of drain.
+
+    Lich Eternal Life prevents Life Loss (e.g. Event Horizon) while Energy Shield > 0, so
+    only true Life costs are counted when Eternal Life is active with Energy Shield.
+    """
+    eternal_protected = bool(getattr(stats, "eternal_life", False) and float(getattr(stats, "energy_shield", 0.0) or 0.0) > 100.0)
+    if eternal_protected and hasattr(stats, "effective_life_cost_per_sec"):
+        eff_life_drain = float(stats.effective_life_cost_per_sec())
+    else:
+        eff_life_drain = float(stats.effective_life_drain_per_sec())
     eff_life_rec = (
         max(0.0, float(getattr(stats, "life_regen", 0.0) or 0.0))
         + max(0.0, float(getattr(stats, "life_leech_rate", 0.0) or 0.0))
@@ -433,11 +441,17 @@ def witness_earned_config(
     sup_set = set(sup_names)
 
     # The player's capability flag cannot witness a summoned actor's hits,
-    # boss armour threshold, or a consuming link's reapplication cycle.
+    # boss armour threshold, or a consuming link/skill's reapplication cycle.
+    main_consumes_break = (
+        "exploit weakness" in sup_set
+        or "armour implosion" in sup_set
+        or mlow == "leap slam"
+        or any(getattr(gw, "index", 0) == 1 and getattr(gw, "consumes_armour_break", False) for gw in (group_witnesses or ()))
+    )
     can_credit_break = (
         "minion" not in tags
         and not skill_flags.get("fakeHit")
-        and "exploit weakness" not in sup_set
+        and not main_consumes_break
         and stats.can_armour_break
     )
     spirit_names = {g.name.strip().lower() for g in (spirit_gems or ())}

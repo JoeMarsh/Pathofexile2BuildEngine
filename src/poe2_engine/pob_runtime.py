@@ -140,6 +140,8 @@ class BuildStats:
     active_buffs: list[str] = field(default_factory=list)
     blasphemy_curses: list[str] = field(default_factory=list)
     curse_by_hand: bool = False  # the damage holds a hand-cast curse only for the share of a boss fight in which it is on
+    ghost_shroud_interval: float = 0.0  # gem-level & CDR adjusted Ghost Dance repeat interval (seconds; 0 if inactive)
+    ghost_shroud_cap: int = 0  # max Ghost Shroud stacks (default 3, 4 with Alt-Quality 20%)
     element_rolls: dict[str, tuple[float, float]] = field(default_factory=dict)  # lowest and highest roll of one hit
     trinity_level: int | None = None
     trinity_gain: int = 0
@@ -178,6 +180,7 @@ class BuildStats:
     minion_mana_paid_per_second: float = 0.0
     life_per_second_cost: float = 0.0
     life_percent_cost: float = 0.0
+    life_lost_pct_on_use: float = 0.0  # Event Horizon Life Loss on Chaos Skill use (NOT a Life cost; prevented by Eternal Life while ES > 0)
     life_percent_per_second_cost: float = 0.0
     es_cost: float = 0.0
     es_per_second_cost: float = 0.0
@@ -187,7 +190,7 @@ class BuildStats:
     self_ignite_on_crit: bool = False
     es_sacrifice_pct_on_cast: float = 0.0
     es_sacrifice_more: float = 0.0  # percent more damage of a spell whose sacrifice was fully made
-    es_lost_pct_on_use: float = 0.0  # Event Horizon, for every use of a Chaos Skill. The Life part is a percent cost.
+    es_lost_pct_on_use: float = 0.0  # Event Horizon ES Loss on Chaos Skill use
     has_infernal_flame: bool = False
     eternal_life: bool = False
     life_unreserved: float = 0.0
@@ -275,6 +278,7 @@ class BuildStats:
     can_apply_lightning_exposure: bool = False
     has_native_exposure: bool = False
     can_apply_critical_weakness: bool = False
+    critical_weakness_sources: dict[str, Any] = field(default_factory=dict)
     can_corrode: bool = False
     have_companion: bool = False
     can_have_tailwind: bool = False
@@ -370,8 +374,8 @@ class BuildStats:
         ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.mana_cost <= 0.0 and pct_use <= 0.0 and mps > 0.0) else 1.0
         return max(per_use, mps * ch_duty) * self.upkeep_share(rate, every_use) + minion_mps
 
-    def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
-        """Active life-cost drain/sec across per-use (`life_cost`), burst skills (`average_burst_hits`), channelling (`life_per_second_cost`), and Blood Magic."""
+    def effective_life_cost_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
+        """Active true Life-cost drain/sec (excluding Life Loss such as Event Horizon)."""
         # Synthetic encounter costs can be normalized to the simulator's 0.2/s
         # minimum. Native costs already include the actual cooldown-limited rate.
         rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
@@ -387,6 +391,22 @@ class BuildStats:
         ch_duty = 0.68 if (not self.skill_flags.get("channel") and self.life_cost <= 0.0 and pct_use <= 0.0 and lps > 0.0) else 1.0
         bm_drain = self.effective_mana_drain_per_sec(rate, every_use) if self.blood_magic else 0.0
         return max(per_use, lps * ch_duty) * self.upkeep_share(rate, every_use) + bm_drain
+
+    def life_loss_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
+        """Active Life Loss per second on skill use (e.g. Event Horizon 3% max Life loss; not a Life cost)."""
+        if self.life_lost_pct_on_use <= 0.0:
+            return 0.0
+        rate = max(0.2, self.speed if eff_cast_rate is None else float(eff_cast_rate))
+        hits_per_use = self.hits_per_use()
+        loss_use = max(0.0, self.life_lost_pct_on_use) * max(0.0, self.life) / 100.0
+        return (loss_use / hits_per_use) * rate * self.upkeep_share(rate, every_use)
+
+    def effective_life_drain_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
+        """Active life drain/sec across true Life costs, Blood Magic, and Life Loss on skill use."""
+        return (
+            self.effective_life_cost_per_sec(eff_cast_rate, every_use)
+            + self.life_loss_per_sec(eff_cast_rate, every_use)
+        )
 
     def effective_es_drain_per_sec(self, eff_cast_rate: float | None = None, every_use: bool = False) -> float:
         """Active Energy Shield drain/sec from ESCost, ESPerSecondCost (e.g. Derange), and Covenant of K'Tash (5%/s max ES)."""
@@ -521,6 +541,8 @@ class BuildStats:
             active_buffs=[str(b) for b in buffs],
             blasphemy_curses=[str(b) for b in d.get("blasphemyCurses") or ()],
             curse_by_hand=bool(d.get("curseByHand", False)),
+            ghost_shroud_interval=max(0.0, float(d.get("ghostShroudInterval", 0.0) or 0.0)),
+            ghost_shroud_cap=max(0, int(d.get("ghostShroudCap", 0) or 0)),
             element_rolls={str(k): (float(v[0]), float(v[1])) for k, v in (d.get("elementRolls") or {}).items()},
             trinity_level=int(d["trinityLevel"]) if d.get("trinityLevel") is not None else None,
             trinity_gain=max(0, int(d.get("trinityGain") or 0)),
@@ -559,6 +581,7 @@ class BuildStats:
             minion_mana_paid_per_second=max(0.0, float(d.get("minionManaPaidPerSecond", 0.0) or 0.0)),
             life_per_second_cost=max(0.0, float(d.get("lifePerSecondCost", 0.0) or 0.0)),
             life_percent_cost=max(0.0, float(d.get("lifePercentCost", 0.0) or 0.0)),
+            life_lost_pct_on_use=max(0.0, float(d.get("lifeLostPctOnUse", 0.0) or 0.0)),
             life_percent_per_second_cost=max(0.0, float(d.get("lifePercentPerSecondCost", 0.0) or 0.0)),
             es_cost=max(0.0, float(d.get("esCost", 0.0) or 0.0)),
             es_per_second_cost=max(0.0, float(d.get("esPerSecondCost", 0.0) or 0.0)),
@@ -648,6 +671,7 @@ class BuildStats:
             can_apply_lightning_exposure=bool(d.get("canApplyLightningExposure", False)),
             has_native_exposure=bool(d.get("hasNativeExposure", False)),
             can_apply_critical_weakness=bool(d.get("canApplyCriticalWeakness", False)),
+            critical_weakness_sources=dict(d.get("criticalWeaknessSources") or {}),
             can_corrode=bool(d.get("canCorrode", False)),
             have_companion=bool(d.get("haveCompanion", False)),
             can_have_tailwind=bool(d.get("canHaveTailwind", False)),
@@ -746,6 +770,7 @@ class GroupWitness:
     untimed_ratio: float = 1.0
     untimed_ignite_ratio: float | None = None
     chain_count: float = 0.0
+    explosion_average_damage: float = 0.0
     totem_spirit_reserved: float = 0.0
     frozen_part_damage: float = 0.0  # Snipe as a second skill: its explosion on a Frozen enemy
     charged_part_damage: float = 0.0  # the main skill's part that takes a Frenzy Charge, while Combat Frenzy is on
@@ -942,6 +967,7 @@ class GroupWitness:
                 else None
             ),
             chain_count=max(0.0, float(d.get("chainCount") or 0.0)),
+            explosion_average_damage=max(0.0, float(d.get("explosionAverageDamage") or 0.0)),
             totem_spirit_reserved=max(0.0, float(d.get("totemSpiritReserved") or 0.0)),
             frozen_part_damage=max(0.0, float(d.get("frozenPartDamage") or 0)),
             charged_part_damage=max(0.0, float(d.get("chargedPartDamage") or 0)),

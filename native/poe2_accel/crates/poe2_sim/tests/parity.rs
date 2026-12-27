@@ -47,7 +47,7 @@ fn struct_sizes_match_sim_native_ctypes() {
             "BossTrialParams",
             size_of::<BossTrialParams>(),
             align_of::<BossTrialParams>(),
-            1648,
+            1672,
             8,
         ),
         (
@@ -68,7 +68,7 @@ fn struct_sizes_match_sim_native_ctypes() {
             "MapRunParams",
             size_of::<MapRunParams>(),
             align_of::<MapRunParams>(),
-            2632,
+            2648,
             8,
         ),
         (
@@ -934,7 +934,7 @@ mod win_dll_parity {
         let abi: FnAbi = load_proc(lib, "sim_kernel_abi_version");
         let abi_ver = abi();
         assert!(
-            abi_ver == 1 || abi_ver == 2,
+            (1..=3).contains(&abi_ver),
             "unexpected _sim_kernel.dll ABI version: {abi_ver}"
         );
         let sizes_fn: FnSizes = load_proc(lib, "sim_kernel_struct_sizes");

@@ -3867,7 +3867,13 @@ def optimize_pob_xml(
                             None,
                         )
                         if inc_cp is None:
+                            from poe2_engine.boss_states import shield_wall_shatter_allowed
                             from poe2_engine.synergy import ComboPair
+                            inc_gem_obj = gd.find_gem(incumbent_partner_name) if gd is not None else None
+                            inc_tags_w = tuple(inc_gem_obj.tags) if inc_gem_obj is not None else ()
+                            allow_inc_slammed = needs_wall_shatter and shield_wall_shatter_allowed(
+                                incumbent_partner_name, inc_tags_w, source="pob_optimizer"
+                            )
                             inc_cp = ComboPair(
                                 main_skill=main_gem.name,
                                 partner_skill=incumbent_partner_name,
@@ -3875,7 +3881,7 @@ def optimize_pob_xml(
                                 role="co_dps_payoff",
                                 include_partner_in_full_dps=True,
                                 rotation_dps_mult=0.55,
-                                earned_config={"conditionShieldWallSlammed": True} if needs_wall_shatter else {},
+                                earned_config={"conditionShieldWallSlammed": True} if allow_inc_slammed else {},
                             )
                         tourn_pairs.append(inc_cp)
                         seen_tp.add(inc_low_t)

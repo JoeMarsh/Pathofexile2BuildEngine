@@ -27,8 +27,9 @@ def lost():
 
 def test_every_use_of_a_chaos_skill_costs_life_and_energy_shield(lost):
     paid, plain = lost("Essence Drain"), lost("Essence Drain", anointed=False)
-    assert (plain.es_lost_pct_on_use, plain.life_percent_cost) == (0, 0)
-    assert (paid.es_lost_pct_on_use, paid.life_percent_cost) == (3, 3)
+    assert (plain.es_lost_pct_on_use, plain.life_lost_pct_on_use, plain.life_percent_cost) == (0, 0, 0)
+    assert (paid.es_lost_pct_on_use, paid.life_lost_pct_on_use, paid.life_percent_cost) == (3, 3, 0)
+    assert paid.effective_life_cost_per_sec(2.0) == 0.0
     assert paid.effective_life_drain_per_sec(2.0) == pytest.approx(.06 * paid.life)
     assert paid.es_sacrifice_per_sec(2.0) == pytest.approx(.06 * paid.energy_shield)
 

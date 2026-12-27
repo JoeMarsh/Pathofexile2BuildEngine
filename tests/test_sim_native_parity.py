@@ -321,6 +321,7 @@ def _run_boss_native_mirror(
     else:
         cc_duration_s, cc_rate_per_s = 0.0, 0.0
 
+    ghost_interval, ghost_cap, ghost_timer_runs_at_cap = sim._ghost_dance_params(has_ghost_dance, stats)
     native_out = sim_native.boss_trial_loop_c(
         runs=runs,
         seed=seed,
@@ -407,7 +408,11 @@ def _run_boss_native_mirror(
         has_alchemist_boon=has_alchemist_boon,
         has_blink=has_blink,
         is_passive_dmg=is_passive_dmg,
-        opening_shrouds=sim._opening_shrouds(has_ghost_dance, initial_state),
+        opening_shrouds=sim._opening_shrouds(has_ghost_dance, initial_state, cap=ghost_cap),
+        ghost_shroud_interval=ghost_interval,
+        ghost_shroud_cap=ghost_cap,
+        ghost_timer_runs_at_cap=ghost_timer_runs_at_cap,
+        reset_ghost_shrouds=sim._opening_shrouds(has_ghost_dance, None, cap=ghost_cap),
         initial_state=initial_state,
         uses=uses,
         clips=clips,

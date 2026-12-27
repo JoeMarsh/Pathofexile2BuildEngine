@@ -268,6 +268,9 @@ fn map_handle_death(p: &MapRunParams, st: &mut MapLiveState, cause_code: i32) ->
         };
         st.mana_flask_charges = p.mf_capacity;
         st.es_recharge_delay = 0.0;
+        st.ghost_shrouds = p.init_ghost_shrouds;
+        st.ghost_shroud_timer = 0.0;
+        st.ghost_regen_timer = 0.0;
         return true;
     }
     st.dead = true;
@@ -362,11 +365,32 @@ fn map_advance_rare(
     }
 
     if p.has_ghost_dance != 0 {
-        st.ghost_shroud_timer += dt;
-        while st.ghost_shroud_timer >= 10.1 {
-            st.ghost_shroud_timer -= 10.1;
-            if st.ghost_shrouds < 3 {
-                st.ghost_shrouds += 1;
+        let gd_int = if p.ghost_shroud_interval > 0.0 {
+            p.ghost_shroud_interval
+        } else {
+            10.1
+        };
+        let gd_cap = if p.ghost_shroud_cap > 0 {
+            p.ghost_shroud_cap
+        } else {
+            3
+        };
+        if st.ghost_shrouds < gd_cap {
+            st.ghost_shroud_timer += dt;
+            while st.ghost_shroud_timer >= gd_int {
+                st.ghost_shroud_timer -= gd_int;
+                if st.ghost_shrouds < gd_cap {
+                    st.ghost_shrouds += 1;
+                    if st.ghost_shrouds >= gd_cap && p.ghost_timer_runs_at_cap == 0 {
+                        st.ghost_shroud_timer = 0.0;
+                        break;
+                    }
+                }
+            }
+        } else if p.ghost_timer_runs_at_cap != 0 {
+            st.ghost_shroud_timer += dt;
+            while st.ghost_shroud_timer >= gd_int {
+                st.ghost_shroud_timer -= gd_int;
             }
         }
     }
@@ -609,7 +633,7 @@ pub fn map_run_packs_and_rares(
         }
 
         let mut leeched = 1.0;
-        if p.pack_leech_runs != 0 && p.pack_leech_hit > 0.0 {
+        if p.pack_leech_hit > 0.0 {
             let share = (pack_hp / (mobs as f64)) / p.pack_leech_hit;
             leeched = if share < 1.0 { share } else { 1.0 };
         }
@@ -856,11 +880,32 @@ pub fn map_run_packs_and_rares(
             }
         }
         if p.has_ghost_dance != 0 {
-            st.ghost_shroud_timer += dt_step;
-            while st.ghost_shroud_timer >= 10.1 {
-                st.ghost_shroud_timer -= 10.1;
-                if st.ghost_shrouds < 3 {
-                    st.ghost_shrouds += 1;
+            let gd_int = if p.ghost_shroud_interval > 0.0 {
+                p.ghost_shroud_interval
+            } else {
+                10.1
+            };
+            let gd_cap = if p.ghost_shroud_cap > 0 {
+                p.ghost_shroud_cap
+            } else {
+                3
+            };
+            if st.ghost_shrouds < gd_cap {
+                st.ghost_shroud_timer += dt_step;
+                while st.ghost_shroud_timer >= gd_int {
+                    st.ghost_shroud_timer -= gd_int;
+                    if st.ghost_shrouds < gd_cap {
+                        st.ghost_shrouds += 1;
+                        if st.ghost_shrouds >= gd_cap && p.ghost_timer_runs_at_cap == 0 {
+                            st.ghost_shroud_timer = 0.0;
+                            break;
+                        }
+                    }
+                }
+            } else if p.ghost_timer_runs_at_cap != 0 {
+                st.ghost_shroud_timer += dt_step;
+                while st.ghost_shroud_timer >= gd_int {
+                    st.ghost_shroud_timer -= gd_int;
                 }
             }
         }
@@ -1253,11 +1298,32 @@ pub fn map_run_packs_and_rares(
             }
 
             if p.has_ghost_dance != 0 {
-                st.ghost_shroud_timer += step_travel;
-                while st.ghost_shroud_timer >= 10.1 {
-                    st.ghost_shroud_timer -= 10.1;
-                    if st.ghost_shrouds < 3 {
-                        st.ghost_shrouds += 1;
+                let gd_int = if p.ghost_shroud_interval > 0.0 {
+                    p.ghost_shroud_interval
+                } else {
+                    10.1
+                };
+                let gd_cap = if p.ghost_shroud_cap > 0 {
+                    p.ghost_shroud_cap
+                } else {
+                    3
+                };
+                if st.ghost_shrouds < gd_cap {
+                    st.ghost_shroud_timer += step_travel;
+                    while st.ghost_shroud_timer >= gd_int {
+                        st.ghost_shroud_timer -= gd_int;
+                        if st.ghost_shrouds < gd_cap {
+                            st.ghost_shrouds += 1;
+                            if st.ghost_shrouds >= gd_cap && p.ghost_timer_runs_at_cap == 0 {
+                                st.ghost_shroud_timer = 0.0;
+                                break;
+                            }
+                        }
+                    }
+                } else if p.ghost_timer_runs_at_cap != 0 {
+                    st.ghost_shroud_timer += step_travel;
+                    while st.ghost_shroud_timer >= gd_int {
+                        st.ghost_shroud_timer -= gd_int;
                     }
                 }
             }

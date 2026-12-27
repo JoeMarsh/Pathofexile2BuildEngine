@@ -1109,19 +1109,19 @@ def _defense_profile_for_gem(gem: GemInfo, ascendancy_name: str = "") -> str:
 
 # Both choices of the Act 2 reward "Medallion" give a slot. The Lua bridge grants the same one.
 QUEST_CHARM_LEVEL = 26
-# Patch 1.0 allows six. The pinned calculator stops at three.
-MAX_CHARMS = 3
+# Patch 1.0 & Preview (`CalcPerform.lua:2116`, `ItemsTab.lua:288`) allow up to six Charm slots.
+MAX_CHARMS = 6
 
 
 def resolve_belt_charm_slots(belt_raw: str) -> int:
-    """Resolve exact active Charm slot count (1..3) from a PoB2 raw Belt item text block."""
+    """Resolve exact active Charm slot count (1..6) from a PoB2 raw Belt item text block."""
     if not belt_raw:
         return 1
     lines = [ln.strip() for ln in belt_raw.splitlines() if ln.strip()]
     for ln in lines:
         m_hdr = re.match(r"^Charm Slots:\s*(\d+)\b", ln, re.I)
         if m_hdr:
-            return max(1, min(3, int(m_hdr.group(1))))
+            return max(1, min(MAX_CHARMS, int(m_hdr.group(1))))
 
     selected_var: str | None = None
     version_count = 0
@@ -1188,7 +1188,7 @@ def resolve_belt_charm_slots(belt_raw: str) -> int:
             extra_slots += int(m_plus_fix.group(1))
 
     resolved = (base_slots if base_slots is not None else 1) + extra_slots
-    return max(1, min(3, resolved))
+    return max(1, min(MAX_CHARMS, resolved))
 
 
 def generated_loadout_items(items: list[dict[str, Any]], nodes: set[int], game_data: GameData | None) -> list[dict[str, Any]]:

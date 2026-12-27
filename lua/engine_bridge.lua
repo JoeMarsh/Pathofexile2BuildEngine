@@ -3410,6 +3410,244 @@ local function secondaryTotemSpiritReserved(mainEnv, grp, out)
 	return 0
 end
 
+local function isSpiritReservationGem(g)
+	local ge = (g and g.gemData and g.gemData.grantedEffect) or (g and g.grantedEffect)
+	if not ge then return false end
+	if SkillType and ge.skillTypes and ge.skillTypes[SkillType.HasReservation] then
+		return true
+	end
+	local lvls = ge.levels
+	if type(lvls) == "table" then
+		local l = lvls[tonumber(g.level) or 1] or lvls[1]
+		if type(l) == "table" and safeNum(l.spiritReservationFlat) > 0 then
+			return true
+		end
+	end
+	return false
+end
+
+local function collectActiveBuffs(mainEnv, out, activeWs, allowDemonMagusSpells)
+	local activeBuffs, blasphemyCurses = {}, {}
+	local spiritUnreserved = safeNum(out and out.SpiritUnreserved)
+	local enabledByGroupGem, disabledByGroupGem = {}, {}
+	for _, sk in ipairs(mainEnv and mainEnv.player and mainEnv.player.activeSkillList or {}) do
+		local grp = sk and sk.socketGroup
+		local eff = sk and sk.activeEffect
+		local src = eff and eff.srcInstance
+		if grp and src then
+			local key = tostring(grp) .. "|" .. tostring(src)
+			if sk.disableReason ~= nil or (sk.skillFlags and sk.skillFlags.disable) then
+				disabledByGroupGem[key] = true
+			else
+				enabledByGroupGem[key] = true
+			end
+		end
+	end
+	local seenBuffs = {}
+	if build.skillsTab and build.skillsTab.socketGroupList then
+		for _, grp in ipairs(build.skillsTab.socketGroupList) do
+			if grp.enabled ~= false and grp["set" .. activeWs] ~= false then
+				local first = grp.gemList and grp.gemList[1]
+				local aura = first and first.enabled ~= false and first.gemData and first.gemData.grantedEffectId == "BlasphemyPlayer"
+				local isBlockedMagus = (not allowDemonMagusSpells) and first and first.enabled ~= false
+					and first.gemData and first.gemData.grantedEffectId == "DemonMagusPlayer"
+				local payload = aura and blasphemyPayload(mainEnv, grp, out)
+				for _, g in ipairs(grp.gemList or {}) do
+					if g.enabled ~= false then
+						local isSupport = g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support
+						local gKey = tostring(grp) .. "|" .. tostring(g)
+						local skillDisabled = (not isSupport) and disabledByGroupGem[gKey] and not enabledByGroupGem[gKey]
+						local spiritBlocked = (not isSupport) and spiritUnreserved < -1e-4 and isSpiritReservationGem(g)
+						local gname = g.nameSpec or (g.gemData and g.gemData.name)
+						if not skillDisabled and not spiritBlocked then
+							if payload and payload[gname] then
+								table.insert(blasphemyCurses, gname)
+							end
+							if isBlockedMagus and g ~= first and not isSupport then
+								-- Do not leak auto-enabled Demon Magus curses/buffs into activeBuffs while unverified.
+							elseif gname and not seenBuffs[gname] and (not payload or (next(payload) and
+								(g == first or payload[gname] or isSupport))) then
+								seenBuffs[gname] = true
+								table.insert(activeBuffs, gname)
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return activeBuffs, blasphemyCurses
+end
+
+local function collectGhostDanceInfo(mainEnv, out)
+	if safeNum(out and out.SpiritUnreserved) < -1e-4 then
+		return 0, 0
+	end
+	for _, sk in ipairs(mainEnv and mainEnv.player and mainEnv.player.activeSkillList or {}) do
+		local effect = sk and sk.activeEffect
+		if effect and effect.grantedEffect and effect.grantedEffect.id == "GhostDancePlayer"
+			and not sk.disableReason and not (sk.skillFlags and sk.skillFlags.disable)
+			and effect.statSet
+		then
+			local baseMs, maxStacks = 10100, 3
+			if calcLib and calcLib.buildSkillInstanceStats then
+				local okV, vals = pcall(
+					calcLib.buildSkillInstanceStats,
+					effect,
+					effect.grantedEffect,
+					effect.statSet.statSet or effect.statSet,
+					mainEnv.useAltGemQualityStats
+				)
+				if okV and type(vals) == "table" then
+					local bm = safeNum(vals.base_cooldown_modifiable_repeat_interval_ms)
+					if bm > 0 then baseMs = bm end
+					local ms = math.floor(safeNum(vals.ghost_dance_max_stacks))
+					if ms > 0 then maxStacks = ms end
+				end
+			end
+			local cdRate = 1.0
+			if sk.skillModList and calcLib and calcLib.mod then
+				local okC, cr = pcall(calcLib.mod, sk.skillModList, sk.skillCfg, "CooldownRecovery")
+				if okC and type(cr) == "number" and cr > 0 then
+					cdRate = cr
+				end
+			end
+			local interval = (baseMs / 1000.0) / math.max(0.1, cdRate)
+			return interval, math.max(1, maxStacks)
+		end
+	end
+	return 0, 0
+end
+
+local function parseCritWeakLine(line, outTbl)
+	local low = string.lower(string.gsub(tostring(line or ""), "{[^}]*}", ""))
+	if not string.find(low, "critical weakness", 1, true) then
+		return
+	end
+	local markN = string.match(low, "apply (%d+) critical weakness to enemies when consuming a mark")
+	if markN then
+		outTbl.markStacks = math.max(outTbl.markStacks, tonumber(markN) or 0)
+		return
+	end
+	local spellN = string.match(low, "critical hits with spells apply (%d+) stacks? of critical weakness")
+	if spellN then
+		outTbl.spellCritStacks = math.max(outTbl.spellCritStacks, tonumber(spellN) or 0)
+		return
+	end
+	local presDur = string.match(low, "every second, inflicts critical weakness on enemies in your presence for (%d+) seconds?")
+	if presDur then
+		outTbl.presenceStacks = math.max(outTbl.presenceStacks, math.min(10, tonumber(presDur) or 0))
+		return
+	end
+	if string.find(low, "enemies in your presence gain critical weakness every second", 1, true) then
+		outTbl.presenceStacks = math.max(outTbl.presenceStacks, 8)
+		return
+	end
+	local perSec = string.match(low, "applies critical weakness to enemies every ([%d%.]+) seconds?")
+	if perSec then
+		local p = tonumber(perSec) or 0
+		if p > 0 then
+			outTbl.presenceStacks = math.max(outTbl.presenceStacks, math.min(10, math.max(1, math.floor(4.0 / p))))
+		end
+		return
+	end
+	if string.find(low, "inflicts critical weakness on hit", 1, true)
+		or string.find(low, "inflict critical weakness on hit", 1, true)
+		or string.find(low, "apply critical weakness on hit", 1, true)
+	then
+		outTbl.onHit = true
+		return
+	end
+end
+
+local function collectCriticalWeaknessSources(mainEnv, mainSkill, activeItemList, activeWs)
+	local src = { onHit = false, markStacks = 0, presenceStacks = 0, spellCritStacks = 0 }
+	local seenNodes = {}
+	for id, node in pairs(build.spec and build.spec.allocNodes or {}) do seenNodes[id] = node end
+	for id in pairs(mainEnv and mainEnv.grantedPassives or {}) do seenNodes[id] = build.spec and build.spec.tree and build.spec.tree.nodes[id] end
+	for _, node in pairs(seenNodes) do
+		if type(node) == "table" and ((node.allocMode or 0) == 0 or node.allocMode == activeWs) then
+			for _, ln in ipairs(node.sd or {}) do
+				parseCritWeakLine(ln, src)
+			end
+		end
+	end
+	for _, item in pairs(activeItemList or {}) do
+		if type(item) == "table" then
+			for _, key in ipairs({ "implicitModLines", "explicitModLines", "enchantModLines", "scourgeModLines", "crucibleModLines" }) do
+				for _, ml in ipairs(item[key] or {}) do
+					parseCritWeakLine(type(ml) == "table" and ml.line or ml, src)
+				end
+			end
+		end
+	end
+	local customText = build.configTab and build.configTab.input and build.configTab.input.customMods
+	if type(customText) == "string" and customText ~= "" then
+		for ln in string.gmatch(customText, "[^\r\n]+") do
+			parseCritWeakLine(ln, src)
+		end
+	end
+	-- Active Malice aura grants Critical Weakness inside Presence at its gem-level pulse interval & duration.
+	for _, sk in ipairs(mainEnv and mainEnv.player and mainEnv.player.activeSkillList or {}) do
+		local eff = sk and sk.activeEffect
+		local ge = eff and eff.grantedEffect
+		if ge and ge.id == "MalicePlayer" and not sk.disableReason and not (sk.skillFlags and sk.skillFlags.disable) then
+			local durMs, periodMs = 4000, 700
+			if eff.statSet and calcLib and calcLib.buildSkillInstanceStats then
+				local okM, vals = pcall(
+					calcLib.buildSkillInstanceStats,
+					eff,
+					ge,
+					eff.statSet.statSet or eff.statSet,
+					mainEnv.useAltGemQualityStats
+				)
+				if okM and type(vals) == "table" then
+					local dm = safeNum(vals.base_skill_effect_duration)
+					if dm > 0 then durMs = dm end
+					local pm = safeNum(vals.critical_chance_against_aura_apply_brittle_every_x_ms)
+					if pm > 0 then periodMs = pm end
+				end
+			end
+			local mStacks = math.min(10, math.max(1, math.floor(durMs / math.max(50, periodMs))))
+			src.presenceStacks = math.max(src.presenceStacks, mStacks)
+		end
+	end
+	-- Skill-local on-hit ApplyCriticalWeakness on the ACTIVE main skill ONLY (never Clear / Set-2 / utility skills).
+	if mainSkill and mainSkill.skillModList and mainSkill.skillModList.mods then
+		local cwMods = mainSkill.skillModList.mods.ApplyCriticalWeakness
+		if type(cwMods) == "table" then
+			for _, m in ipairs(cwMods) do
+				local mSrc = tostring(m and m.source or "")
+				if string.sub(mSrc, 1, 6) == "Skill:" and mSrc ~= "Skill:MalicePlayer"
+					and not string.find(string.lower(mSrc), "mark", 1, true)
+				then
+					src.onHit = true
+					break
+				end
+			end
+		end
+	end
+	return src
+end
+
+local function earthshatterExplosionDamage(ge, g1, gwSsIdx, gIdx, evalWitnessGroup, gOut)
+	if not (ge and ge.id == "EarthshatterPlayer") then
+		return 0
+	end
+	if gwSsIdx == 2 then
+		return safeNum(gOut and gOut.AverageDamage)
+	end
+	if not (ge.statSets and ge.statSets[2]) then
+		return 0
+	end
+	local savedSet, savedCalcs = g1.statSet, g1.statSetCalcs
+	local alt = { [ge.id] = 2 }
+	g1.statSet, g1.statSetCalcs = alt, alt
+	local ok, other = pcall(evalWitnessGroup, gIdx, true)
+	g1.statSet, g1.statSetCalcs = savedSet, savedCalcs
+	return (ok and other) and safeNum(other.AverageDamage) or 0
+end
+
 local function collectBuildMetrics(includeExports, exportMeta)
 	local out = build.calcsTab.mainOutput or {}
 	local mainSkill = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player and build.calcsTab.mainEnv.player.mainSkill
@@ -3531,40 +3769,13 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		or tonumber(itemSet and itemSet.weaponSet) or ((itemSet and itemSet.useSecondWeaponSet) and 2 or 1)
 
 	-- The simulator consumes linked gems as well as defensive reservations.
-	-- Groups restricted to another weapon set cannot grant either on this set.
-	local activeBuffs, blasphemyCurses = {}, {}
+	-- Groups restricted to another weapon set, disabled by PoB2, or over-reserved cannot grant buffs.
 	local curseByHand = false -- does the boss damage hold a curse at the share of the time it lasts?
 	local mainEnv = build.calcsTab.mainEnv
 	for _, skill in ipairs(mainEnv and mainEnv.player and mainEnv.player.activeSkillList or {}) do
 		curseByHand = curseByHand or isCastByHand(mainEnv, skill)
 	end
-	local seenBuffs = {}
-	if build.skillsTab and build.skillsTab.socketGroupList then
-		for _, grp in ipairs(build.skillsTab.socketGroupList) do
-			if grp.enabled ~= false and grp["set" .. activeWs] ~= false then
-				local first = grp.gemList and grp.gemList[1]
-				local aura = first and first.enabled ~= false and first.gemData and first.gemData.grantedEffectId == "BlasphemyPlayer"
-				local isBlockedMagus = (not allowDemonMagusSpells) and first and first.enabled ~= false
-					and first.gemData and first.gemData.grantedEffectId == "DemonMagusPlayer"
-				local payload = aura and blasphemyPayload(build.calcsTab.mainEnv, grp, out)
-				for _, g in ipairs(grp.gemList or {}) do
-					if g.enabled ~= false then
-						local gname = g.nameSpec or (g.gemData and g.gemData.name)
-						if payload and payload[gname] then
-							table.insert(blasphemyCurses, gname)
-						end
-						if isBlockedMagus and g ~= first and not (g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support) then
-							-- Do not leak auto-enabled Demon Magus curses/buffs into activeBuffs while unverified.
-						elseif gname and not seenBuffs[gname] and (not payload or (next(payload) and
-							(g == first or payload[gname] or (g.gemData and g.gemData.grantedEffect and g.gemData.grantedEffect.support)))) then
-							seenBuffs[gname] = true
-							table.insert(activeBuffs, gname)
-						end
-					end
-				end
-			end
-		end
-	end
+	local activeBuffs, blasphemyCurses = collectActiveBuffs(mainEnv, out, activeWs, allowDemonMagusSpells)
 
 	local lifeRegenVal = safeNum(out.LifeRegenRecovery)
 	if lifeRegenVal == 0 then lifeRegenVal = safeNum(out.LifeRegen) end
@@ -3661,7 +3872,12 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	if mainProjNotFired then
 		mainCanShotgun = false
 	end
-	local canApplyCritWeak = hasFlag("ApplyCriticalWeakness") or hasFlag("Condition:ApplyCriticalWeakness")
+	local activeItemList = (mainEnv and mainEnv.player and mainEnv.player.itemList) or {}
+	local critWeakSources = collectCriticalWeaknessSources(mainEnv, mainSkill, activeItemList, activeWs)
+	local canApplyCritWeak = critWeakSources.onHit
+		or (critWeakSources.markStacks > 0)
+		or (critWeakSources.presenceStacks > 0)
+		or (critWeakSources.spellCritStacks > 0)
 	local canCorrode = hasFlag("Condition:CanCorrode")
 	local canBlind = hasFlag("Condition:CanBlind")
 	local canMaim = hasFlag("Condition:CanMaim")
@@ -3702,7 +3918,6 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			if sk and sk.skillModList then
 				local cfgSk = sk.skillCfg
 				pcall(function()
-					if not canApplyCritWeak and sk.skillModList:Flag(cfgSk, "ApplyCriticalWeakness") then canApplyCritWeak = true end
 					if not canCorrode and sk.skillModList:Flag(cfgSk, "Condition:CanCorrode") then canCorrode = true end
 					if not canBlind and (sk.skillModList:Flag(cfgSk, "Condition:CanBlind") or (sk.skillModList:Sum("BASE", cfgSk, "BlindChance") or 0) > 0) then canBlind = true end
 					if not canMaim and (sk.skillModList:Flag(cfgSk, "Condition:CanMaim") or (sk.skillModList:Sum("BASE", cfgSk, "MaimChance") or 0) > 0) then canMaim = true end
@@ -3891,8 +4106,6 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	-- Witness PoB2-disabled item slots (e.g. The Bringer of Rain disabling Body Armour, illegal Weapon 2 offhand,
 	-- Ring 3 without AdditionalRingSlot, CanNotUseHelm, or duplicate Limited-to-1 tree jewels) + armed/HollowPalm state.
 	local disabledItemSlots = {}
-	local mainEnv = build.calcsTab and build.calcsTab.mainEnv
-	local activeItemList = (mainEnv and mainEnv.player and mainEnv.player.itemList) or {}
 	if build.itemsTab and build.itemsTab.slots then
 		local checkSlots = {
 			"Helmet", "Body Armour", "Gloves", "Boots", "Amulet", "Belt", "Ring 1", "Ring 2", "Ring 3",
@@ -3963,10 +4176,13 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local runningLeech = {}
 	for key, name in pairs({ life = "Life", mana = "Mana", es = "EnergyShield" }) do
 		local rate = safeNum(out[name .. "LeechRateTotal"]) - safeNum(out[name .. "LeechRateInstant"])
+		local seconds = safeNum(out[name .. "LeechDuration"])
 		if name == "EnergyShield" and safeNum(out.LifeLeechRateTotal) == 0 then
 			rate = rate - safeNum(out.LifeLeechRateInstant) -- Immortal Ambition moves Life Leech here
+			if seconds <= 0 then
+				seconds = safeNum(out.LifeLeechDuration) -- CalcOffence transfers rate without copying LifeLeechDuration
+			end
 		end
-		local seconds = safeNum(out[name .. "LeechDuration"])
 		if rate > 0 and seconds > 0 then runningLeech[key] = { rate, seconds } end
 	end
 	local evasionAfterHit, damageTakenAfterHit, deflectAfterHit = afterAHit(modDB, out)
@@ -4101,6 +4317,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			activeBuffs = activeBuffs,
 			blasphemyCurses = blasphemyCurses,
 			curseByHand = curseByHand,
+			ghostShroudInterval = (select(1, collectGhostDanceInfo(mainEnv, out))),
+			ghostShroudCap = (select(2, collectGhostDanceInfo(mainEnv, out))),
 			elementRolls = elementRolls,
 			trinityLevel = (select(1, activeTrinityInfo(mainEnv, out, activeWs))),
 			trinityGain = (select(2, activeTrinityInfo(mainEnv, out, activeWs))),
@@ -4135,7 +4353,8 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			bloodMagic = hasBloodMagic,
 			lifeCost = lifeCost,
 			lifePerSecondCost = lifePerSecondCost,
-			lifePercentCost = lifePercentCost + lostOnUse,
+			lifePercentCost = lifePercentCost,
+			lifeLostPctOnUse = lostOnUse,
 			esLostPctOnUse = lostOnUse,
 			lifePercentPerSecondCost = lifePercentPerSecondCost,
 			esCost = esCost,
@@ -4252,6 +4471,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			canApplyLightningExposure = hasFlag("Condition:CanApplyLightningExposure"),
 			hasNativeExposure = hasNativeExposureSource(mainEnv, modDB),
 			canApplyCriticalWeakness = canApplyCritWeak,
+			criticalWeaknessSources = critWeakSources,
 			canCorrode = canCorrode,
 			haveCompanion = hasFlag("Condition:HaveCompanion"),
 			canHaveTailwind = hasFlag("Condition:CanHaveTailwind"),
@@ -5219,6 +5439,7 @@ local function collectGroupWitnesses(targetIndices)
 				untimedDamage = untimedDamage,
 				untimedIgniteDps = untimedIgniteDps,
 				chainCount = gwChainCount,
+				explosionAverageDamage = earthshatterExplosionDamage(ge, g1, gwSsIdx, gIdx, evalWitnessGroup, gOut),
 				totemSpiritReserved = secondaryTotemSpiritReserved(build.calcsTab and build.calcsTab.mainEnv, grp, build.calcsTab and build.calcsTab.mainOutput),
 				frozenPartDamage = frozenPartDamage,
 				chargedPartDamage = chargedPartDamage,
@@ -6288,7 +6509,9 @@ local function probeCandidateOutput()
 		end
 	end
 	tab.mainEnv = tab.calcs.buildOutput(build, "MAIN")
-	if build.skillsTab:ReconcileSocketGroupWeaponSets(tab.mainEnv) then
+	local charmsChanged = build.itemsTab and build.itemsTab.ReconcileCharmSlots
+		and build.itemsTab:ReconcileCharmSlots(tab.mainEnv.player.output.CharmLimit) or false
+	if build.skillsTab:ReconcileSocketGroupWeaponSets(tab.mainEnv) or charmsChanged then
 		wipeGlobalCache()
 		tab.mainEnv = tab.calcs.buildOutput(build, "MAIN")
 		build.skillsTab:CacheSocketGroupWeaponSetValidity(tab.mainEnv)

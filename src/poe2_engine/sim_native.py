@@ -39,7 +39,7 @@ except Exception:  # pragma: no cover - Pyodide / restricted runtimes
     ctypes = None  # type: ignore[assignment]
     _HAS_CTYPES = False
 
-EXPECTED_ABI_VERSION = 2
+EXPECTED_ABI_VERSION = 3
 MT_N = 624
 MAX_SCRIPT_ACTIONS = 16
 MAX_ACTION_HITS = 10
@@ -329,6 +329,12 @@ if _HAS_CTYPES:
             ("_pad1", c_int32),
             ("clip_part_window", c_double * MAX_CLIP_PARTS),
             ("clip_part_percent", c_double * MAX_CLIP_PARTS),
+
+            ("ghost_shroud_interval", c_double),
+            ("ghost_shroud_cap", c_int32),
+            ("ghost_timer_runs_at_cap", c_int32),
+            ("reset_ghost_shrouds", c_int32),
+            ("_pad_gd", c_int32),
         ]
 
     class BossTrialResult(Structure):
@@ -587,6 +593,10 @@ if _HAS_CTYPES:
             ("no_life_flask_recovery", c_int32),
             ("has_ghost_dance", c_int32),
             ("has_time_of_need", c_int32),
+            ("ghost_shroud_cap", c_int32),
+            ("ghost_shroud_interval", c_double),
+            ("ghost_timer_runs_at_cap", c_int32),
+            ("_pad_gd", c_int32),
         ]
 
     class MapRunResult(Structure):
@@ -1409,6 +1419,10 @@ def boss_trial_loop_c(
     has_blink: bool,
     is_passive_dmg: bool,
     opening_shrouds: int,
+    ghost_shroud_interval: float | None = None,
+    ghost_shroud_cap: int | None = None,
+    ghost_timer_runs_at_cap: bool = False,
+    reset_ghost_shrouds: int | None = None,
     initial_state: dict[str, float] | None = None,
     uses: Any = None,
     clips: Any = None,
@@ -1610,6 +1624,16 @@ def boss_trial_loop_c(
     p.has_blink = 1 if has_blink else 0
     p.is_passive_dmg = 1 if is_passive_dmg else 0
     p.pays_es = 1 if pays_es else 0
+    p.ghost_shroud_interval = float(
+        ghost_shroud_interval if ghost_shroud_interval is not None
+        else (getattr(stats, "ghost_shroud_interval", 0.0) or 10.1)
+    )
+    p.ghost_shroud_cap = int(
+        ghost_shroud_cap if ghost_shroud_cap is not None
+        else (getattr(stats, "ghost_shroud_cap", 0) or 3)
+    )
+    p.ghost_timer_runs_at_cap = 1 if ghost_timer_runs_at_cap else 0
+    p.reset_ghost_shrouds = int(opening_shrouds if reset_ghost_shrouds is None else reset_ghost_shrouds)
 
     if uses is not None:
         p.has_uses = 1
@@ -1694,6 +1718,7 @@ class PreparedBossNative:
         "base_boss_interval_mult", "base_enfeeble_dmg_mult", "arena_dot_res_mult",
         "es_recharge_base", "life_recharge_base", "life_flask_base",
         "life_regen_pos", "es_regen_val", "es_leech_val", "life_gain_base", "life_leech_val",
+        "ghost_shroud_base_interval",
     )
 
     def __init__(
@@ -1721,6 +1746,7 @@ class PreparedBossNative:
         es_leech_val: float = 0.0,
         life_gain_base: float = 0.0,
         life_leech_val: float = 0.0,
+        ghost_shroud_base_interval: float = 10.1,
     ) -> None:
         self.params = params
         self.script_c = script_c
@@ -1745,6 +1771,7 @@ class PreparedBossNative:
         self.es_leech_val = es_leech_val
         self.life_gain_base = life_gain_base
         self.life_leech_val = life_leech_val
+        self.ghost_shroud_base_interval = ghost_shroud_base_interval
 
     def update_dynamic(
         self,
@@ -1753,6 +1780,8 @@ class PreparedBossNative:
         rec_m: float,
         dmg_m: float,
         mspd_m: float,
+        *,
+        cooldown_mult: float = 1.0,
     ) -> None:
         """Update per-encounter varying scalars in-place without rebuilding MitigationCurves."""
         p = self.params
@@ -1795,6 +1824,10 @@ class PreparedBossNative:
         leech_tick = self.life_leech_val * rec_m * dt
         p.leech_tick = leech_tick
         p.can_overleech = 1 if (p.life_leech_overflow and leech_tick > 0.0) else 0
+        cd_m = float(cooldown_mult) if cooldown_mult and cooldown_mult > 0.0 else 1.0
+        if cd_m < 0.25:
+            cd_m = 0.25
+        p.ghost_shroud_interval = self.ghost_shroud_base_interval / cd_m
 
 
 def prepare_boss_from_prepared(
@@ -1809,6 +1842,7 @@ def prepare_boss_from_prepared(
     boss_acc: float,
     gc: dict[str, Any],
     opening_shrouds_default: int,
+    cooldown_mult: float = 1.0,
     clips: Any = None,
     _checked: bool = False,
 ) -> PreparedBossNative | None:
@@ -2002,6 +2036,14 @@ def prepare_boss_from_prepared(
     p.has_blink = 1 if prep.has_blink else 0
     p.is_passive_dmg = 1 if prep.is_passive_dmg else 0
     p.pays_es = 1 if prep.pays_es else 0
+    cd_m = float(cooldown_mult) if cooldown_mult and cooldown_mult > 0.0 else 1.0
+    if cd_m < 0.25:
+        cd_m = 0.25
+    gd_base_int = float(getattr(prep, "ghost_shroud_base_interval", 10.1) or 10.1)
+    p.ghost_shroud_interval = gd_base_int / cd_m
+    p.ghost_shroud_cap = int(getattr(prep, "ghost_shroud_cap", 3) or 3)
+    p.ghost_timer_runs_at_cap = 1 if getattr(prep, "ghost_timer_runs_at_cap", False) else 0
+    p.reset_ghost_shrouds = int(opening_shrouds_default)
 
     uses = prep.uses
     if uses is not None:
@@ -2056,6 +2098,7 @@ def prepare_boss_from_prepared(
         es_leech_val=prep.es_leech_val,
         life_gain_base=prep.life_gain_base,
         life_leech_val=prep.life_leech_val,
+        ghost_shroud_base_interval=gd_base_int,
     )
 
 
@@ -2303,6 +2346,9 @@ def prepare_map_run_native(
     eternal_life: bool,
     has_ghost_dance: bool,
     has_time_of_need: bool,
+    ghost_shroud_interval: float = 10.1,
+    ghost_shroud_cap: int = 3,
+    ghost_timer_runs_at_cap: bool = False,
     _checked: bool = False,
 ) -> PreparedMapRunNative | None:
     """Pack invariant map run parameters once before iterating `for run_idx in range(runs):`."""
@@ -2552,6 +2598,9 @@ def prepare_map_run_native(
     p.no_life_flask_recovery = 1 if stats.no_life_flask_recovery else 0
     p.has_ghost_dance = 1 if has_ghost_dance else 0
     p.has_time_of_need = 1 if has_time_of_need else 0
+    p.ghost_shroud_cap = int(ghost_shroud_cap) if ghost_shroud_cap and ghost_shroud_cap > 0 else 3
+    p.ghost_shroud_interval = float(ghost_shroud_interval) if ghost_shroud_interval and ghost_shroud_interval > 0.0 else 10.1
+    p.ghost_timer_runs_at_cap = 1 if ghost_timer_runs_at_cap else 0
 
     plan_packs_arr = None
     n_plan_packs = 0
@@ -3168,6 +3217,9 @@ def pack_map_option_template(
     p.no_life_flask_recovery = 1 if mprep.stats_no_life_flask else 0
     p.has_ghost_dance = 1 if mprep.has_ghost_dance else 0
     p.has_time_of_need = 1 if mprep.has_time_of_need else 0
+    p.ghost_shroud_cap = int(getattr(mprep, "ghost_shroud_cap", 3) or 3)
+    p.ghost_shroud_interval = float(getattr(mprep, "ghost_shroud_base_interval", 10.1) or 10.1)
+    p.ghost_timer_runs_at_cap = 1 if getattr(mprep, "ghost_timer_runs_at_cap", False) else 0
 
     tpl.engage_dist_mult = float(mprep.engage_dist_mult)
     tpl.base_move_mps = float(mprep.base_move_mps)

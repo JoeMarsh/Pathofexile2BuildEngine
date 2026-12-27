@@ -154,8 +154,12 @@ class _RunningLeech:
         return self.rates[key] * total
 
     def share(self, life: float) -> float:
-        """Share of a full leech that a monster with so much life gives."""
-        if self.runs and self.hit > 0:
+        """Share of a full leech that a monster with so much life gives.
+
+        Always bounded by monster life while `leech_outlives_its_target/overkill` is unverified,
+        decoupled from `self.runs` (`after_kill`) so Official mode never leaks overkill leech.
+        """
+        if self.hit > 0:
             r = life / self.hit
             return r if r < 1.0 else 1.0
         return 1.0
@@ -2126,16 +2130,53 @@ def _blink_credit(component: str, amount: float) -> bool:
                                     source="sim")
 
 
-def _opening_shrouds(has_ghost_dance, carry=None):
+def _ghost_dance_params(
+    has_ghost_dance: bool,
+    stats: BuildStats,
+    cooldown_mult: float = 1.0,
+) -> tuple[float, int, bool]:
+    """Return `(interval_s, cap, timer_runs_at_cap)` for Ghost Dance.
+
+    Reads the gem-level + CDR interval (`ghost_shroud_interval`) and stack cap (`ghost_shroud_cap`)
+    witnessed by PoB2 (falling back to L20 `10.1 s` / `3` shrouds for synthetic `BuildStats`),
+    divides by Waystone `Less Cooldown Recovery Rate` (`cooldown_mult`), and pauses the shroud timer
+    at cap in Official mode unless `ghost_dance_shroud_recovery/loss_and_timer` is allowed.
+    """
+    base_interval = float(getattr(stats, "ghost_shroud_interval", 0.0) or 0.0)
+    if base_interval <= 0.0:
+        base_interval = 10.1
+    cd_m = float(cooldown_mult) if cooldown_mult and cooldown_mult > 0.0 else 1.0
+    if cd_m < 0.25:
+        cd_m = 0.25
+    interval = base_interval / cd_m
+    cap = int(getattr(stats, "ghost_shroud_cap", 0) or 0)
+    if cap <= 0:
+        cap = 3
+    if not has_ghost_dance:
+        return interval, cap, False
+    runs_at_cap = _official_credit.allowed(
+        "ghost_dance_shroud_recovery",
+        "loss_and_timer",
+        actor="Ghost Dance",
+        action="cap_timer",
+        source="sim",
+    )
+    return interval, cap, runs_at_cap
+
+
+def _opening_shrouds(has_ghost_dance, carry=None, cap: int = 3):
     """Shrouds held on entry. Carried state is used as given. Otherwise the stock is unknown, so
     official runs start at zero and earn shrouds at the client interval."""
     if carry is not None and "ghost_shrouds" in carry:
         return int(carry["ghost_shrouds"])
     if not has_ghost_dance:
         return 0
-    full = _official_credit.allowed("ghost_dance_shroud_recovery", "opening_stock", actor="Ghost Dance", action="encounter_start",
-                                    amount=3.0, unit="shrouds", source="sim")
-    return 3 if full else 0
+    shroud_cap = int(cap) if cap and cap > 0 else 3
+    full = _official_credit.allowed(
+        "ghost_dance_shroud_recovery", "opening_stock", actor="Ghost Dance", action="encounter_start",
+        amount=float(shroud_cap), unit="shrouds", source="sim",
+    )
+    return shroud_cap if full else 0
 
 
 @dataclass(frozen=True)
@@ -2175,7 +2216,8 @@ class _PreparedBossSetup:
         "block_p", "spell_block_p", "dmg_taken_on_block",
         "deflect_p", "deflect_eff", "deflect_mult",
         "armour_ele_pct", "default_min_ele_res", "chaos_res_frac", "chaos_immune",
-        "buffs_low", "has_ghost_dance", "conv", "remnant_rule",
+        "buffs_low", "has_ghost_dance", "ghost_shroud_base_interval", "ghost_shroud_cap", "ghost_timer_runs_at_cap",
+        "conv", "remnant_rule",
         "has_life_remnants", "has_time_of_need", "has_alchemist_boon",
         "meta_dps_mult", "base_boss_interval_mult", "base_enfeeble_dmg_mult",
         "es_delay_cfg", "es_recharge_base", "life_recharge_base", "es_cap",
@@ -2258,6 +2300,9 @@ class _PreparedBossSetup:
         buffs_low = delivery_buffs(stats)
         self.buffs_low = buffs_low
         self.has_ghost_dance = "ghost dance" in buffs_low
+        self.ghost_shroud_base_interval, self.ghost_shroud_cap, self.ghost_timer_runs_at_cap = _ghost_dance_params(
+            self.has_ghost_dance, stats, 1.0
+        )
         conv = conv_probe
         if conv is not None and not conv.available(stats):
             conv = None
@@ -2562,6 +2607,7 @@ def simulate_boss_encounter(
     recovery_mult: float = 1.0,
     damage_mult: float = 1.0,
     monster_speed_mult: float = 1.0,
+    cooldown_mult: float = 1.0,
     stop_on_death: bool = False,
     main_geometry: Any | None = None,
     partner_geometry: Any | None = None,
@@ -2622,6 +2668,12 @@ def simulate_boss_encounter(
     deflect_mult = prep.deflect_mult
     chaos_immune = prep.chaos_immune
     has_ghost_dance = prep.has_ghost_dance
+    cd_m = float(cooldown_mult) if cooldown_mult and cooldown_mult > 0.0 else 1.0
+    if cd_m < 0.25:
+        cd_m = 0.25
+    ghost_shroud_interval = prep.ghost_shroud_base_interval / cd_m
+    ghost_shroud_cap = prep.ghost_shroud_cap
+    ghost_timer_runs_at_cap = prep.ghost_timer_runs_at_cap
     conv = prep.conv
     remnant_rule = prep.remnant_rule
     has_time_of_need = prep.has_time_of_need
@@ -2756,12 +2808,13 @@ def simulate_boss_encounter(
     walk_span = walk_hi - walk_lo
     walk_chance = ash.WALK_CHANCE
 
+    if runs > 0 and prep.opening_shrouds_no_carry is None:
+        prep.opening_shrouds_no_carry = _opening_shrouds(has_ghost_dance, cap=ghost_shroud_cap)
+    reset_ghost_shrouds = prep.opening_shrouds_no_carry if prep.opening_shrouds_no_carry is not None else 0
     if initial_state is not None and "ghost_shrouds" in initial_state:
         init_shrouds = int(initial_state["ghost_shrouds"])
     elif runs > 0:
-        if prep.opening_shrouds_no_carry is None:
-            prep.opening_shrouds_no_carry = _opening_shrouds(has_ghost_dance)
-        init_shrouds = prep.opening_shrouds_no_carry
+        init_shrouds = reset_ghost_shrouds
     else:
         init_shrouds = 0
 
@@ -2836,13 +2889,14 @@ def simulate_boss_encounter(
                 prep, boss, script, damage_required,
                 rec_m=rec_m, dmg_m=dmg_m, mspd_m=mspd_m, boss_acc=boss_acc,
                 gc=_constants(),
-                opening_shrouds_default=prep.opening_shrouds_no_carry if prep.opening_shrouds_no_carry is not None else init_shrouds,
+                opening_shrouds_default=reset_ghost_shrouds,
+                cooldown_mult=cd_m,
                 clips=prep.clips,
                 _checked=True,
             )
             prep.native_cache[_nat_key] = _nat_prep if _nat_prep is not None else False
         elif _nat_prep:
-            _nat_prep.update_dynamic(boss, damage_required, rec_m, dmg_m, mspd_m)
+            _nat_prep.update_dynamic(boss, damage_required, rec_m, dmg_m, mspd_m, cooldown_mult=cd_m)
         if _nat_prep:
             _nat_out = sim_native.run_prepared_boss_c(
                 _nat_prep, runs=runs, seed=seed,
@@ -2965,7 +3019,7 @@ def simulate_boss_encounter(
             nonlocal burning, clips
             nonlocal portals_left, t, life, es, mana, infernal_flame, infernal_idle_timer
             nonlocal life_flask_charges, mana_flask_charges, life_flask_timer, mana_flask_timer
-            nonlocal es_recharge_delay, ghost_regen_timer, dodge_pause_timer, dead
+            nonlocal es_recharge_delay, ghost_shrouds, ghost_shroud_timer, ghost_regen_timer, dodge_pause_timer, dead
             nonlocal conv_cast, conv_uninterruptible, es_rest, corrupted
             nonlocal boss_hp, phase_breaks, phase_stall, pending_post_phase_scripted
             nonlocal boss_cc_timer, cc_buildup, cc_procs, cc_threshold, attempt_from, best_attempt, met_at
@@ -2999,6 +3053,8 @@ def simulate_boss_encounter(
                 life_flask_timer = 0.0
                 mana_flask_timer = 0.0
                 es_recharge_delay = 0.0
+                ghost_shrouds = reset_ghost_shrouds
+                ghost_shroud_timer = 0.0
                 ghost_regen_timer = 0.0
                 conv_cast = conv_uninterruptible = es_rest = 0.0
                 dodge_pause_timer = 0.0
@@ -3034,11 +3090,17 @@ def simulate_boss_encounter(
                         _start_barrage(script.chain)
 
             if has_ghost_dance:
-                ghost_shroud_timer += dt
-                if ghost_shroud_timer >= 10.1:
-                    ghost_shroud_timer -= 10.1
-                    if ghost_shrouds < 3:
+                if ghost_shrouds < ghost_shroud_cap:
+                    ghost_shroud_timer += dt
+                    if ghost_shroud_timer >= ghost_shroud_interval:
+                        ghost_shroud_timer -= ghost_shroud_interval
                         ghost_shrouds += 1
+                        if ghost_shrouds >= ghost_shroud_cap and not ghost_timer_runs_at_cap:
+                            ghost_shroud_timer = 0.0
+                elif ghost_timer_runs_at_cap:
+                    ghost_shroud_timer += dt
+                    if ghost_shroud_timer >= ghost_shroud_interval:
+                        ghost_shroud_timer -= ghost_shroud_interval
 
             if has_time_of_need and not no_life_flask_recovery:
                 ton_timer += dt
@@ -4366,7 +4428,8 @@ def _simulate_interleaved_waystone_route(
         life_flask_charges = 0.0 if stats.no_life_flask_recovery else lf.capacity
         mana_flask_charges = mf.capacity
         es_recharge_delay = 0.0
-        ghost_shrouds = _opening_shrouds(has_ghost_dance)
+        route_gd_interval, route_gd_cap, route_gd_runs_at_cap = _ghost_dance_params(has_ghost_dance, stats, 1.0)
+        ghost_shrouds = _opening_shrouds(has_ghost_dance, cap=route_gd_cap)
         ghost_shroud_timer = 0.0
 
         dead = False
@@ -4397,10 +4460,19 @@ def _simulate_interleaved_waystone_route(
             # 1. Simulated travel clock BEFORE node contact (no free full resets!)
             if walk_s > 0.0:
                 if has_ghost_dance:
-                    ghost_shroud_timer += walk_s
-                    while ghost_shroud_timer >= 10.1:
-                        ghost_shroud_timer -= 10.1
-                        ghost_shrouds = min(3, ghost_shrouds + 1)
+                    if ghost_shrouds < route_gd_cap:
+                        ghost_shroud_timer += walk_s
+                        while ghost_shroud_timer >= route_gd_interval:
+                            ghost_shroud_timer -= route_gd_interval
+                            if ghost_shrouds < route_gd_cap:
+                                ghost_shrouds += 1
+                                if ghost_shrouds >= route_gd_cap and not route_gd_runs_at_cap:
+                                    ghost_shroud_timer = 0.0
+                                    break
+                    elif route_gd_runs_at_cap:
+                        ghost_shroud_timer += walk_s
+                        while ghost_shroud_timer >= route_gd_interval:
+                            ghost_shroud_timer -= route_gd_interval
                 if not chaos_immune and not stats.no_life_flask_recovery:
                     life = min(max(max_life, life), life + max(0.0, stats.life_regen) * player_rec_mult * walk_s)
                 if max_es > 0.0 and stats.es_regen > 0.0:
@@ -5613,7 +5685,8 @@ class _PreparedMapOption:
 
     __slots__ = (
         "stats", "pack_gem", "pack_geometry", "selected_pack_mode", "selected_pack_skill",
-        "buffs_low", "has_ghost_dance", "conv", "has_blink", "has_time_of_need", "has_alchemist_boon",
+        "buffs_low", "has_ghost_dance", "ghost_shroud_base_interval", "ghost_shroud_cap", "ghost_timer_runs_at_cap",
+        "conv", "has_blink", "has_time_of_need", "has_alchemist_boon",
         "base_move_speed", "chaos_es_mult", "evade_cap", "map_acc",
         "coverage", "base_move_mps", "p_name_low", "engage_dist_mult",
         "max_life", "max_es", "mom_frac", "max_mana", "pool", "chaos_pool", "normal_chaos_es",
@@ -5676,6 +5749,9 @@ class _PreparedMapOption:
         buffs_low = delivery_buffs(stats)
         self.buffs_low = buffs_low
         self.has_ghost_dance = "ghost dance" in buffs_low
+        self.ghost_shroud_base_interval, self.ghost_shroud_cap, self.ghost_timer_runs_at_cap = _ghost_dance_params(
+            self.has_ghost_dance, stats, 1.0
+        )
         conv = conv_probe
         if conv is not None and not conv.available(stats):
             conv = None
@@ -6106,6 +6182,12 @@ def simulate_map_run(
 
     selected_pack_skill = mprep.selected_pack_skill
     has_ghost_dance = mprep.has_ghost_dance
+    map_cd_mult = float(device["cooldown"]) if (device and float(device.get("cooldown", 1.0) or 1.0) > 0.0) else 1.0
+    if map_cd_mult < 0.25:
+        map_cd_mult = 0.25
+    ghost_shroud_interval = mprep.ghost_shroud_base_interval / map_cd_mult
+    ghost_shroud_cap = mprep.ghost_shroud_cap
+    ghost_timer_runs_at_cap = mprep.ghost_timer_runs_at_cap
     conv = mprep.conv
     has_time_of_need = mprep.has_time_of_need
     coverage = mprep.coverage
@@ -6589,7 +6671,7 @@ def simulate_map_run(
         es = kept + energy
 
     if runs > 0 and mprep.opening_shrouds is None:
-        mprep.opening_shrouds = _opening_shrouds(has_ghost_dance)
+        mprep.opening_shrouds = _opening_shrouds(has_ghost_dance, cap=ghost_shroud_cap)
     init_shrouds = mprep.opening_shrouds or 0
 
     _map_nat = None
@@ -6731,6 +6813,9 @@ def simulate_map_run(
             eternal_life=eternal_life,
             has_ghost_dance=has_ghost_dance,
             has_time_of_need=has_time_of_need,
+            ghost_shroud_interval=ghost_shroud_interval,
+            ghost_shroud_cap=ghost_shroud_cap,
+            ghost_timer_runs_at_cap=ghost_timer_runs_at_cap,
             _checked=True,
         )
         if _map_nat is not None:
@@ -6778,6 +6863,7 @@ def simulate_map_run(
             """Return True if run continues via portal retry, False if run is dead."""
             nonlocal had_death, map_portals_left, portal_penalty_t, life, es, mana, owed, owed_ps
             nonlocal life_flask_charges, mana_flask_charges, es_recharge_delay, dead
+            nonlocal ghost_shrouds, ghost_shroud_timer, ghost_regen_timer
             if not had_death:
                 first_failures[cause] += 1
             had_death = True
@@ -6791,6 +6877,9 @@ def simulate_map_run(
                 life_flask_charges = 0.0 if stats_no_life_flask else lf_capacity
                 mana_flask_charges = mf_capacity
                 es_recharge_delay = 0.0
+                ghost_shrouds = init_shrouds
+                ghost_shroud_timer = 0.0
+                ghost_regen_timer = 0.0
                 return True
             dead = True
             return False
@@ -6889,11 +6978,9 @@ def simulate_map_run(
                 _u = math.ceil(((attack_s - pack_min_clear_s) * stats_speed + 1.0) / stats_hits_per_use - 1e-6)
                 uses = _u if _u > 1 else 1
                 est_clear += uses * use_setup_s
+            leeched = pack_leech.share(pack_hp / mobs)
             if pack_leech_runs:
-                leeched = pack_leech.share(pack_hp / mobs)
                 pauses = (step_travel + use_setup_s, *[use_setup_s] * int(uses - 1)) if use_setup_s else (step_travel,)
-            else:
-                leeched = 1.0
 
             # Mana sustain check BEFORE completing pack kills (mana-starved builds slow down & stay exposed!)
             t_clear = est_clear
@@ -7156,11 +7243,19 @@ def simulate_map_run(
                     if mana > max_mana:
                         mana = max_mana
             if has_ghost_dance:
-                ghost_shroud_timer += dt_step
-                while ghost_shroud_timer >= 10.1:
-                    ghost_shroud_timer -= 10.1
-                    if ghost_shrouds < 3:
-                        ghost_shrouds += 1
+                if ghost_shrouds < ghost_shroud_cap:
+                    ghost_shroud_timer += dt_step
+                    while ghost_shroud_timer >= ghost_shroud_interval:
+                        ghost_shroud_timer -= ghost_shroud_interval
+                        if ghost_shrouds < ghost_shroud_cap:
+                            ghost_shrouds += 1
+                            if ghost_shrouds >= ghost_shroud_cap and not ghost_timer_runs_at_cap:
+                                ghost_shroud_timer = 0.0
+                                break
+                elif ghost_timer_runs_at_cap:
+                    ghost_shroud_timer += dt_step
+                    while ghost_shroud_timer >= ghost_shroud_interval:
+                        ghost_shroud_timer -= ghost_shroud_interval
             if has_time_of_need and not stats_no_life_flask:
                 ton_timer_map += dt_step
                 while ton_timer_map >= 8.1:
@@ -7325,11 +7420,19 @@ def simulate_map_run(
                     if conv_active < 0.0:
                         conv_active = 0.0
                     if has_ghost_dance:
-                        ghost_shroud_timer += dt
-                        while ghost_shroud_timer >= 10.1:
-                            ghost_shroud_timer -= 10.1
-                            if ghost_shrouds < 3:
-                                ghost_shrouds += 1
+                        if ghost_shrouds < ghost_shroud_cap:
+                            ghost_shroud_timer += dt
+                            while ghost_shroud_timer >= ghost_shroud_interval:
+                                ghost_shroud_timer -= ghost_shroud_interval
+                                if ghost_shrouds < ghost_shroud_cap:
+                                    ghost_shrouds += 1
+                                    if ghost_shrouds >= ghost_shroud_cap and not ghost_timer_runs_at_cap:
+                                        ghost_shroud_timer = 0.0
+                                        break
+                        elif ghost_timer_runs_at_cap:
+                            ghost_shroud_timer += dt
+                            while ghost_shroud_timer >= ghost_shroud_interval:
+                                ghost_shroud_timer -= ghost_shroud_interval
                     if not chaos_immune:
                         life_gain = rare_life_income * attacking * attack_fraction
                         life_gain += life_recharge_map_ps * recharge_s
@@ -7451,11 +7554,19 @@ def simulate_map_run(
                 if conv_active < 0.0:
                     conv_active = 0.0
                 if has_ghost_dance:
-                    ghost_shroud_timer += step_travel
-                    while ghost_shroud_timer >= 10.1:
-                        ghost_shroud_timer -= 10.1
-                        if ghost_shrouds < 3:
-                            ghost_shrouds += 1
+                    if ghost_shrouds < ghost_shroud_cap:
+                        ghost_shroud_timer += step_travel
+                        while ghost_shroud_timer >= ghost_shroud_interval:
+                            ghost_shroud_timer -= ghost_shroud_interval
+                            if ghost_shrouds < ghost_shroud_cap:
+                                ghost_shrouds += 1
+                                if ghost_shrouds >= ghost_shroud_cap and not ghost_timer_runs_at_cap:
+                                    ghost_shroud_timer = 0.0
+                                    break
+                    elif ghost_timer_runs_at_cap:
+                        ghost_shroud_timer += step_travel
+                        while ghost_shroud_timer >= ghost_shroud_interval:
+                            ghost_shroud_timer -= ghost_shroud_interval
                 if not chaos_immune:
                     life_gain = life_recharge_map_ps * rech_win_r + (rare_leech.after("life", step_travel) if rare_leech_runs else 0.0)
                     if not stats_no_life_flask:
@@ -7546,6 +7657,7 @@ def simulate_map_run(
                     recovery_mult=sc_rec,
                     damage_mult=boss_damage,
                     monster_speed_mult=sc_mspd,
+                    cooldown_mult=map_cd_mult,
                     main_geometry=main_geometry,
                     partner_geometry=partner_geometry,
                     group_witnesses=group_witnesses,
@@ -7563,6 +7675,7 @@ def simulate_map_run(
                     recovery_mult=sc_rec,
                     damage_mult=boss_damage,
                     monster_speed_mult=sc_mspd,
+                    cooldown_mult=map_cd_mult,
                     main_geometry=main_geometry,
                     partner_geometry=partner_geometry,
                     group_witnesses=group_witnesses,
@@ -7922,7 +8035,7 @@ def _run_map_suite_native_batch(
                     )
                 next_contact_base.append(frac)
 
-        init_shrouds = _opening_shrouds(mprep.has_ghost_dance)
+        init_shrouds = _opening_shrouds(mprep.has_ghost_dance, cap=mprep.ghost_shroud_cap)
 
         boss_stats_eff = boss_stats or opt_stats
         bkey = (

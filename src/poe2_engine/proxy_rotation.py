@@ -35,6 +35,7 @@ from poe2_engine.rotation_optimizer import WEAPON_OR_SKILL_SWAP_SECONDS
 
 DEFAULT_BOSS_HITBOX_RADIUS_M = 0.50
 SUSTAINED_HORIZON_SECONDS = 60.0
+EARTHSHATTER_EXPLOSION_TO_SLAM_RATIO = 5.07 / 1.40  # L20 StatSet 2 EarthshatterSpikePlayer (507%) vs StatSet 1 Slam (140%)
 LIGHTNING_ARROW_ROD_BURST_DELAY_S = 0.10  # skill_lightning_rod_burst_delay_ms_override_on_damaging_lightning_rod = 100
 DEFAULT_ROD_BURST_DELAY_S = 0.50  # default Lightning Rod charge-up delay without Lightning Arrow's 100ms override
 LIGHTNING_ROD_BOSS_ROAM_RADIUS_M = 4.0  # conservative moving-boss arena radius (4m off-boss rods miss in Control 2)
@@ -46,6 +47,7 @@ class ProxyActor:
 
     name: str
     average_hit: float = 0.0
+    payoff_average_hit: float = 0.0  # Separate explosion/payoff statSet average hit (e.g. Earthshatter StatSet 2)
     own_dps: float = 0.0
     speed: float = 1.0  # uses/sec (attacks or casts per second)
     cast_time_s: float = 0.0
@@ -171,6 +173,7 @@ def proxy_actor_from_witness(
     return ProxyActor(
         name=str(getattr(witness, "gem_name", "") or ""),
         average_hit=avg_hit,
+        payoff_average_hit=float(getattr(witness, "explosion_average_damage", 0.0) or 0.0),
         own_dps=own_dps,
         speed=spd,
         cooldown_s=cd_s,
@@ -500,7 +503,10 @@ def price_proxy_rotation(
     )
     # A rule that declares its multi-object overlap as a separate part prices one object until that
     # part is supported. The rule's own overlap cap is a ceiling, never evidence that overlap occurs.
-    overlap_part = next((p for p in rule.parts if p.id.endswith("_overlap")), None)
+    overlap_part = next(
+        (p for p in rule.parts if p.id.endswith("_overlap") or p.id == "pillars_on_enemy"),
+        None,
+    )
     if overlap_part is not None and not overlap_part.supported and k_overlap > 1:
         decisions.append(decision(rule, overlap_part.id, obj.skill_name, consumer.name, allowed=False,
                                   reason=f"part_not_supported:{overlap_part.id}", denied_amount=k_overlap - 1,
@@ -509,14 +515,22 @@ def price_proxy_rotation(
 
     # 4. Object HP & hit-limit cap
     consumer_hit = max(0.0, float(consumer.average_hit or (solo_dps / consumer_rate)))
-    spawner_hit = max(
-        0.0,
-        float(
-            payoff_hit_override
-            if payoff_hit_override is not None
-            else (spawner.average_hit or (spawner.own_dps * spawner_action_s))
-        ),
+    is_earthshatter_spike = (
+        obj.skill_name.strip().lower() == "earthshatter"
+        or obj.granted_effect_id == "EarthshatterPlayer"
     )
+    spawner_slam_hit = max(0.0, float(spawner.average_hit or (spawner.own_dps * spawner_action_s)))
+    if payoff_hit_override is not None:
+        spawner_hit = max(0.0, float(payoff_hit_override))
+    elif is_earthshatter_spike:
+        # Earthshatter StatSet 2 (EarthshatterSpikePlayer Explosion, 507% @L20) is 3.62x StatSet 1 Slam (140%).
+        spawner_hit = (
+            float(spawner.payoff_average_hit)
+            if spawner.payoff_average_hit > 0.0
+            else (spawner_slam_hit * EARTHSHATTER_EXPLOSION_TO_SLAM_RATIO)
+        )
+    else:
+        spawner_hit = spawner_slam_hit
 
     destroy_instant = bool(c.shatter_all_at_once or c.destroy_on_single_hit or consumer.destroy_on_hit)
     if destroy_instant:
@@ -543,20 +557,49 @@ def price_proxy_rotation(
     note = ""
 
     if mode == "shatter_burst":
-        t_spawn = spawner_action_s + expand_delay_s
-        t_break = hits_to_break * consumer_action_s
-        busy_s = t_spawn + t_break + swap_s
-        cycle_s = max(0.20, spawner_cd_s, busy_s)
-        # The player goes on with the breaking skill until the next object can be placed.
-        uses = hits_to_break + max(0.0, cycle_s - busy_s) * consumer_rate
-        total_dmg = (k_overlap * spawner_hit) + (consumer_hit * uses * consumer.hit_prob)
-        raw_dps = total_dmg / cycle_s
-        cycle_mana = spawner_mana + uses * consumer.mana_cost
-        cycle_life = spawner_life + uses * consumer.life_cost
-        note = (
-            f"shatter_burst: k={k_overlap}/{n_spawned} overlap (R={eff_blast_r_m:.2f}m), "
-            f"{hits_to_break} hit(s) to break, cycle={cycle_s:.2f}s"
-        )
+        if is_earthshatter_spike:
+            # Earthshatter creates 1 Earthen pillar per slam (8.0s duration): pay `k` slams for `k` pillars
+            # and clamp `k` so all placed pillars remain alive when the Warcry shatters them.
+            max_pillars_in_dur = (
+                max(1, int(math.floor(max(0.0, duration_s - base_c_action_s) / max(0.05, spawner_action_s))))
+                if duration_s > 0.0
+                else k_overlap
+            )
+            slams_per_cycle = max(1, min(k_overlap, max_pillars_in_dur))
+            k_overlap = slams_per_cycle
+            t_spawn = slams_per_cycle * spawner_action_s + expand_delay_s
+            t_break = hits_to_break * base_c_action_s
+            busy_s = t_spawn + t_break + swap_s
+            cycle_s = max(0.20, spawner_cd_s, consumer_cd_s, busy_s)
+            uses = float(hits_to_break)
+            total_dmg = (
+                (k_overlap * spawner_hit)
+                + (slams_per_cycle * spawner_slam_hit * spawner.hit_prob)
+                + (consumer_hit * uses * consumer.hit_prob)
+            )
+            raw_dps = total_dmg / cycle_s
+            cycle_mana = (slams_per_cycle * spawner_mana) + (uses * consumer.mana_cost)
+            cycle_life = (slams_per_cycle * spawner_life) + (uses * consumer.life_cost)
+            note = (
+                f"shatter_burst (earthshatter): k={k_overlap}/{n_spawned} pillars "
+                f"({slams_per_cycle} slam(s) within {duration_s:.1f}s, R={eff_blast_r_m:.2f}m), "
+                f"cycle={cycle_s:.2f}s"
+            )
+        else:
+            t_spawn = spawner_action_s + expand_delay_s
+            t_break = hits_to_break * consumer_action_s
+            busy_s = t_spawn + t_break + swap_s
+            cycle_s = max(0.20, spawner_cd_s, busy_s)
+            # The player goes on with the breaking skill until the next object can be placed.
+            uses = hits_to_break + max(0.0, cycle_s - busy_s) * consumer_rate
+            total_dmg = (k_overlap * spawner_hit) + (consumer_hit * uses * consumer.hit_prob)
+            raw_dps = total_dmg / cycle_s
+            cycle_mana = spawner_mana + uses * consumer.mana_cost
+            cycle_life = spawner_life + uses * consumer.life_cost
+            note = (
+                f"shatter_burst: k={k_overlap}/{n_spawned} overlap (R={eff_blast_r_m:.2f}m), "
+                f"{hits_to_break} hit(s) to break, cycle={cycle_s:.2f}s"
+            )
 
     elif mode == "shockwave_on_hit":
         # Bell / Anvil / Hollow Focus shockwave loop

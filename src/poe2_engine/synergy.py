@@ -883,9 +883,12 @@ class ProducerConsumerGraph:
                 earned["conditionEnemyIgnited"] = True
             elif mech in ("wall_shatter", "warcry_shatter"):
                 p_tags_w = {t.lower() for t in (partner.tags or ())}
-                if main_gem.name.lower() == "shield wall" or "wall" in main_tags:
+                from poe2_engine.boss_states import shield_wall_shatter_allowed
+                if (main_gem.name.lower() == "shield wall" or "wall" in main_tags) and shield_wall_shatter_allowed(
+                    partner.name, p_tags_w, source="synergy"
+                ):
                     earned["conditionShieldWallSlammed"] = True
-                if "slam" in p_tags_w or partner.name.lower() == "shield charge":
+                if ("slam" in p_tags_w and "totem" not in p_tags_w) or partner.name.lower() == "shield charge":
                     from poe2_engine.rotation_optimizer import requires_wall_shatter
                     include_full = requires_wall_shatter(main_gem)  # only this pair has a cycle that shares the time
                     role = "co_dps_payoff"
@@ -899,7 +902,33 @@ class ProducerConsumerGraph:
                 rot_mult = 0.86
                 earned["conditionEnemyBleeding"] = True
             elif mech == "armour_break":
-                earned["conditionEnemyArmourBroken"] = True
+                from poe2_engine.boss_states import armour_stays_broken
+                from poe2_engine.pob_runtime import GroupWitness
+                main_consumes = (
+                    main_gem.name.strip().lower() == "leap slam"
+                    or self.game_data.gem_has_skill_type(main_gem, "ConsumesFullyBrokenArmour")
+                )
+                partner_consumes = (
+                    partner.name.strip().lower() == "leap slam"
+                    or self.game_data.gem_has_skill_type(partner, "ConsumesFullyBrokenArmour")
+                )
+                probe_witnesses = [
+                    GroupWitness(
+                        index=1, label="Main", gem_name=main_gem.name,
+                        speed=1.0, hit_chance=100.0,
+                        consumes_armour_break=main_consumes,
+                    ),
+                    GroupWitness(
+                        index=2, label="Partner", gem_name=partner.name,
+                        speed=1.0, hit_chance=100.0,
+                        armour_break_per_hit=0.0 if partner_consumes else 10000.0,
+                        armour_break_duration=15.0,
+                        enemy_base_armour=8063.0,
+                        consumes_armour_break=partner_consumes,
+                    ),
+                ]
+                if armour_stays_broken(probe_witnesses):
+                    earned["conditionEnemyArmourBroken"] = True
             elif mech == "frenzy_charge":
                 earned["useFrenzyCharges"] = True
             elif mech == "power_charge":

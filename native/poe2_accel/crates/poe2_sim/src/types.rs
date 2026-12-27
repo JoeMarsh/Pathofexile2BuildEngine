@@ -280,6 +280,12 @@ pub struct BossTrialParams {
     pub _pad1: i32,
     pub clip_part_window: [f64; MAX_CLIP_PARTS],
     pub clip_part_percent: [f64; MAX_CLIP_PARTS],
+
+    pub ghost_shroud_interval: f64,
+    pub ghost_shroud_cap: i32,
+    pub ghost_timer_runs_at_cap: i32,
+    pub reset_ghost_shrouds: i32,
+    pub _pad_gd: i32,
 }
 
 impl Default for BossTrialParams {
@@ -566,6 +572,10 @@ pub struct MapRunParams {
     pub no_life_flask_recovery: i32,
     pub has_ghost_dance: i32,
     pub has_time_of_need: i32,
+    pub ghost_shroud_cap: i32,
+    pub ghost_shroud_interval: f64,
+    pub ghost_timer_runs_at_cap: i32,
+    pub _pad_gd: i32,
 }
 
 impl Default for MapRunParams {
@@ -607,10 +617,10 @@ const _: () = assert!(core::mem::size_of::<ScriptMoveC>() == 40);
 const _: () = assert!(core::mem::size_of::<ScriptActionC>() == 424);
 const _: () = assert!(core::mem::size_of::<ScriptBarrageC>() == 56);
 const _: () = assert!(core::mem::size_of::<BossScriptC>() == 13744);
-const _: () = assert!(core::mem::size_of::<BossTrialParams>() == 1648);
+const _: () = assert!(core::mem::size_of::<BossTrialParams>() == 1672);
 const _: () = assert!(core::mem::size_of::<BossTrialResult>() == 72);
 const _: () = assert!(core::mem::size_of::<MapPlanPackC>() == 48);
-const _: () = assert!(core::mem::size_of::<MapRunParams>() == 2632);
+const _: () = assert!(core::mem::size_of::<MapRunParams>() == 2648);
 const _: () = assert!(core::mem::size_of::<MapRunResult>() == 136);
 
 // =========================================================================

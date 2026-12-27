@@ -255,8 +255,10 @@ def select_stage_skills(worker, gd, spec, stage, *, previous=None, target=None, 
     primary = gems[_name(groups[0])]
     old = (previous or {}).get("spec", {}).get("skills", [])
     cfg = _environment(spec, level)
+    from .boss_states import shield_wall_shatter_allowed
     if gd.gem_has_skill_type(primary, "Wall") and not one_button and any(
-        "slam" in gems[_name(g)].tags for g in groups[1:]
+        shield_wall_shatter_allowed(gems[_name(g)].name, gems[_name(g)].tags, source="progression_skills")
+        for g in groups[1:]
     ):
         cfg["conditionShieldWallSlammed"] = True
     if not one_button and any("curse" in gems[_name(g)].tags for g in groups[1:]):
