@@ -197,13 +197,11 @@ def _keywords_for_skill(
             ("area damage", 4.8),
         ])
         if g_name_low == "shield wall":
-            # Shield Wall multi-segment shatter scales strongly with AoE (barricade overlap), Armour, Life Regen & Warcries!
+            # Barricade overlap is capped at 1.0 (AoE gives 0% boss DPS), and attack-slam partners use no Warcries;
+            # prioritize true life/regen scaling instead of wasting points on AoE/Warcry/Empowered Attack nodes.
             kws.extend([
-                ("area of effect", 6.8),
                 ("life regeneration", 5.2),
                 ("maximum life", 5.5),
-                ("warcry", 4.5),
-                ("empowered attacks", 4.5),
             ])
         elif g_name_low in ("resonating shield", "shield charge") or offense_profile in ("bleed", "poison"):
             kws.extend([
@@ -287,7 +285,9 @@ def _keywords_for_skill(
     if "projectile" in tags:
         kws.extend([("projectile damage", 4.8), ("projectile speed", 2.2), ("additional projectile", 5.5)])
     if "melee" in tags:
-        kws.extend([("melee damage", 4.8), ("area of effect", 2.2)])
+        kws.append(("melee damage", 4.8))
+        if g_name_low != "shield wall":
+            kws.append(("area of effect", 2.2))
     if "slam" in tags:
         kws.extend([("slam", 4.5), ("aftershock", 4.0), ("area damage", 3.8)])
     if is_minion:

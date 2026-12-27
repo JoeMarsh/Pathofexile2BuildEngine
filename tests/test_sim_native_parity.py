@@ -186,7 +186,9 @@ def _run_boss_native_mirror(
     )
     lf = sim._recovery_flask(stats, "life")
     mf = sim._recovery_flask(stats, "mana")
-    life_flask_total = lf.amount * (0.5 if eternal_youth else 1.0) * rec_m
+    life_flask_base = lf.amount * (0.5 if eternal_youth else 1.0)
+    life_flask_total = life_flask_base * rec_m
+    life_flask_instant_amt = life_flask_base * lf.instant
     mana_flask_total = mf.amount
     es_cost_drain_ps = stats.effective_es_drain_per_sec(max(0.2, stats.speed))
     self_ignite_dps = (
@@ -256,6 +258,11 @@ def _run_boss_native_mirror(
     )
     eff_cast_spd = min(0.45, max(0.2, stats.speed)) if is_passive_tick and not stats.placement_share else max(0.2, stats.speed)
     es_sacrifice_ps = stats.es_sacrifice_per_sec(eff_cast_spd)
+    es_loss_ps = stats.es_loss_per_sec(eff_cast_spd) if hasattr(stats, "es_loss_per_sec") else 0.0
+    conv_early_end_resumes_cd = bool(
+        conv is not None
+        and allowed("convalescence_recharge_end", "cooldown_after_early_end", actor="Convalescence", source="sim")
+    )
     raw_skill_cost = stats.effective_mana_drain_per_sec(eff_cast_spd) * dt
     mana_needed = 0.0 if (blood_magic or has_infernal_flame) else raw_skill_cost
     base_up = 0.94 if is_passive_tick else (0.84 + max(0.0, stats.move_speed_mod - 1.0) * 0.25)
@@ -383,9 +390,12 @@ def _run_boss_native_mirror(
         life_remnant_gain=life_remnant_gain,
         life_spend_ps=life_spend_ps,
         es_sacrifice_ps=es_sacrifice_ps,
+        es_loss_ps=es_loss_ps,
         es_cost_drain_ps=es_cost_drain_ps,
         pays_es=pays_es,
         es_pause=es_pause,
+        life_flask_instant_amt=life_flask_instant_amt,
+        conv_early_end_resumes_cd=conv_early_end_resumes_cd,
         self_ignite_dps=self_ignite_dps,
         max_infernal_flame=max_infernal_flame,
         conv=conv,
@@ -688,11 +698,26 @@ def _run_map_native_mirror(
     rare_dodge, rare_pause = sim._build_telegraph_dodge_profile(rare_source, rare_gem)
     eff_num_packs = max(10, int(round(mp.num_packs * sc_density)))
     pack_upfront, pack_life_drain = sim._life_payment(stats, every_use=True)
-    pack_sacrifice = stats.es_sacrifice_per_sec(max(0.2, stats.speed))
-    pack_es_drain = stats.effective_es_drain_per_sec(max(0.2, stats.speed), every_use=True) + pack_sacrifice
+    _p_spd = max(0.2, stats.speed)
+    pack_sacrifice = stats.es_sacrifice_per_sec(_p_spd)
+    _p_es_loss = stats.es_loss_per_sec(_p_spd) if hasattr(stats, "es_loss_per_sec") else 0.0
+    pack_es_drain = stats.effective_es_drain_per_sec(_p_spd, every_use=True) + pack_sacrifice + _p_es_loss
     pack_pays_es = stats.es_cost > 0 or stats.es_per_second_cost > 0
     rare_upfront, rare_life_drain = sim._life_payment(rare_source)
-    rare_es_drain = rare_source.effective_es_drain_per_sec(max(0.2, rare_source.speed)) + rare_source.es_sacrifice_per_sec(max(0.2, rare_source.speed))
+    _r_spd = max(0.2, rare_source.speed)
+    rare_sacrifice = rare_source.es_sacrifice_per_sec(_r_spd)
+    rare_es_sac_thresh = max_es * float(getattr(rare_source, "es_sacrifice_pct_on_cast", 0.0) or 0.0) / 100.0
+    rare_es_sac_div = 1.0 + float(getattr(rare_source, "es_sacrifice_more", 0.0) or 0.0) / 100.0
+    _r_es_loss = rare_source.es_loss_per_sec(_r_spd) if hasattr(rare_source, "es_loss_per_sec") else 0.0
+    rare_es_drain = rare_source.effective_es_drain_per_sec(_r_spd) + rare_sacrifice + _r_es_loss
+    from poe2_engine.official_credit import allowed as _oc_allowed
+    conv_early_end_resumes_cd_map = bool(
+        conv is not None
+        and _oc_allowed("convalescence_recharge_end", "cooldown_after_early_end", actor="Convalescence", source="sim")
+    )
+    flask_carry_fractions_map = bool(
+        _oc_allowed("recovery_flask_charge_income", "fractions_and_reduced_gain", actor="Flask", action="kill_charges", source="sim")
+    )
 
     flask_mult = device["flask"] if device else 1.0
     flask_gain = flask_mult * (0.85 * sim.FLASK_CHARGES["normal"] + 0.15 * sim.FLASK_CHARGES["magic"])
@@ -871,7 +896,12 @@ def _run_map_native_mirror(
         rare_inc_dmg_mult=rare_inc_dmg_mult,
         rare_upfront=rare_upfront,
         rare_life_drain=rare_life_drain,
+        rare_sacrifice=rare_sacrifice,
+        rare_es_sac_thresh=rare_es_sac_thresh,
+        rare_es_sac_div=rare_es_sac_div,
         rare_es_drain=rare_es_drain,
+        conv_early_end_resumes_cd=conv_early_end_resumes_cd_map,
+        flask_carry_fractions=flask_carry_fractions_map,
         rare_use_s=rare_use_s,
         rare_crits=rare_crits,
         rare_fresh=rare_fresh,
@@ -902,6 +932,7 @@ def _run_map_native_mirror(
         b_prep, boss_profile, b_script, b_dmg_req,
         rec_m=max(0.10, float(sc_rec)), dmg_m=max(0.25, float(boss_damage)), mspd_m=max(0.50, float(sc_mspd)),
         boss_acc=b_acc, gc=gc, opening_shrouds_default=b_open_shrouds, clips=sim._ClipClock.of(b_stats_eff),
+        conv_early_end_resumes_cd=conv_early_end_resumes_cd_map,
     )
 
     completions = 0

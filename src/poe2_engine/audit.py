@@ -549,13 +549,30 @@ def audit_reference_pob(
         for g in grp.get("gems", [])
     }
     equipped_gems_low.add(skill_name.lower())
+    from .official_credit import allowed as _audit_allowed
     has_resonance = bool(stats.get("resonanceKeystone", False))
     gen_frenzy = "combat frenzy" in equipped_gems_low
-    if skill_name.lower() == "eviscerate":
-        gen_frenzy = "engage" in equipped_gems_low and stats.get("canParry", False)
+    if skill_name.lower() in ("eviscerate", "slicing winds", "wind serpent's fury", "viridi's wrath"):
+        gws_raw = raw.get("groupWitnesses") or ()
+        has_indep_frenzy = any(
+            int(gw.get("frenzyOnParriedConsumption", 0) or 0) > 0
+            and bool(gw.get("appliesParried", False) or any(gw2.get("appliesParried", False) for gw2 in gws_raw))
+            for gw in gws_raw
+        )
+        has_greentusk_pair = (
+            sum(1 for s in (insp.get("equippedSlots") or ()) if "greentusk" in str(s.get("name", "")).lower()) >= 2
+        )
+        gen_frenzy = (
+            has_indep_frenzy
+            or (has_greentusk_pair and "engage" in equipped_gems_low)
+            or (
+                "engage" in equipped_gems_low
+                and bool(stats.get("canParry", False))
+                and _audit_allowed("eviscerate_frenzy_supply", "", actor="Engage", action=skill_name, source="audit")
+            )
+        )
     from .combat_mechanics import illusion_charges
-    gen_power = illusion_charges(equipped_gems_low) or any(
-        k in equipped_gems_low for k in ("profane ritual", "siphoning strike"))
+    gen_power = illusion_charges(equipped_gems_low) or ("siphoning strike" in equipped_gems_low)
     backed_earned: set[str] = set()
     if (
         float(stats.get("freezeChance", 0.0) or 0.0) > 0.0

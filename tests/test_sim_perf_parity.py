@@ -605,25 +605,25 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
         }
     },
     "evasion_deflect_hyrri_pack_opts": {
-        "combined_sim_score": 72.04,
-        "bosser_sim_score": 78.4,
+        "combined_sim_score": 72.29,
+        "bosser_sim_score": 78.72,
         "mapper_sim_score": 82.28,
-        "tank_sim_score": 68.15,
+        "tank_sim_score": 67.97,
         "boss": {
             "runs": 200,
             "kill_rate": 1.0,
-            "survival_rate": 0.99,
-            "avg_ttk_seconds": 32.7,
-            "kill_ttk_seconds": 32.7,
-            "realized_dps": 415363.5,
+            "survival_rate": 0.985,
+            "avg_ttk_seconds": 31.04,
+            "kill_ttk_seconds": 31.04,
+            "realized_dps": 422021.8,
             "mana_uptime": 1.0,
-            "first_attempt_rate": 0.99,
-            "deathless_rate": 0.99,
-            "kills_per_hour": 143.3,
-            "one_shot_deaths": 3,
+            "first_attempt_rate": 0.985,
+            "deathless_rate": 0.985,
+            "kills_per_hour": 144.5,
+            "one_shot_deaths": 4,
             "attrition_deaths": 0,
-            "boss_score": 78.4,
-            "kill_efficiency": 0.4642
+            "boss_score": 78.72,
+            "kill_efficiency": 0.4733
         },
         "map": {
             "runs": 140,
@@ -778,25 +778,25 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
         }
     },
     "poison_bleed_blood_mage_es_cost": {
-        "combined_sim_score": 61.61,
-        "bosser_sim_score": 75.38,
+        "combined_sim_score": 61.89,
+        "bosser_sim_score": 75.97,
         "mapper_sim_score": 69.98,
-        "tank_sim_score": 72.53,
+        "tank_sim_score": 73.57,
         "boss": {
             "runs": 200,
             "kill_rate": 1.0,
-            "survival_rate": 0.965,
-            "avg_ttk_seconds": 38.68,
-            "kill_ttk_seconds": 38.68,
-            "realized_dps": 337678.6,
+            "survival_rate": 0.995,
+            "avg_ttk_seconds": 37.83,
+            "kill_ttk_seconds": 37.83,
+            "realized_dps": 338019.8,
             "mana_uptime": 1.0,
-            "first_attempt_rate": 0.965,
-            "deathless_rate": 0.965,
-            "kills_per_hour": 125.9,
-            "one_shot_deaths": 7,
+            "first_attempt_rate": 0.995,
+            "deathless_rate": 0.995,
+            "kills_per_hour": 126.3,
+            "one_shot_deaths": 1,
             "attrition_deaths": 0,
-            "boss_score": 75.38,
-            "kill_efficiency": 0.3997
+            "boss_score": 75.97,
+            "kill_efficiency": 0.4036
         },
         "map": {
             "runs": 140,
@@ -895,25 +895,25 @@ GOLDEN_200: dict[str, dict[str, Any]] = {
 
 GOLDEN_1200: dict[str, dict[str, Any]] = {
     "evasion_deflect_hyrri_pack_opts": {
-        "combined_sim_score": 71.97,
-        "bosser_sim_score": 78.57,
+        "combined_sim_score": 72.06,
+        "bosser_sim_score": 78.68,
         "mapper_sim_score": 81.88,
         "tank_sim_score": 68.25,
         "boss": {
             "runs": 1200,
             "kill_rate": 1.0,
             "survival_rate": 0.993,
-            "avg_ttk_seconds": 32.24,
-            "kill_ttk_seconds": 32.24,
-            "realized_dps": 416573.9,
+            "avg_ttk_seconds": 31.71,
+            "kill_ttk_seconds": 31.71,
+            "realized_dps": 418644.9,
             "mana_uptime": 1.0,
             "first_attempt_rate": 0.993,
             "deathless_rate": 0.993,
-            "kills_per_hour": 144.0,
-            "one_shot_deaths": 9,
+            "kills_per_hour": 144.4,
+            "one_shot_deaths": 10,
             "attrition_deaths": 0,
-            "boss_score": 78.57,
-            "kill_efficiency": 0.4674
+            "boss_score": 78.68,
+            "kill_efficiency": 0.4703
         },
         "map": {
             "runs": 840,
@@ -1211,6 +1211,7 @@ GOLDEN_TRACE: dict[str, list[tuple[str, str, bool, str]]] = {
     "armour_block_stagger_overleech_sunder": [
         ("sunder_cascade_contact", "shockwave_kills", False, "rule_unverified:applied_in_experiment_only"),
         ("leech_outlives_its_target", "after_kill", False, "rule_unverified"),
+        ("recovery_flask_charge_income", "fractions_and_reduced_gain", False, "rule_unverified"),
     ],
     "evasion_deflect_hyrri_pack_opts": [
         ("ghost_dance_shroud_recovery", "loss_and_timer", False, "rule_unverified:applied_in_experiment_only"),
@@ -1219,8 +1220,11 @@ GOLDEN_TRACE: dict[str, list[tuple[str, str, bool, str]]] = {
         ("ghost_dance_shroud_recovery", "opening_stock", False, "rule_unverified:applied_in_experiment_only"),
         ("blink_roll_availability", "map_move_speed", False, "rule_unverified:applied_in_experiment_only"),
         ("temporal_chains_slow", "share_packs", False, "rule_unverified"),
+        ("recovery_flask_charge_income", "fractions_and_reduced_gain", False, "rule_unverified"),
     ],
-    "ignite_charged_ailment_mom_stagger_dot": [],
+    "ignite_charged_ailment_mom_stagger_dot": [
+        ("recovery_flask_charge_income", "fractions_and_reduced_gain", False, "rule_unverified"),
+    ],
 }
 
 GOLDEN_DIRECT: dict[str, dict[str, Any]] = {

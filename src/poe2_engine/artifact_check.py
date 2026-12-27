@@ -158,7 +158,7 @@ def reopen(worker: Any, xml: str | bytes) -> dict[str, Any]:
     balances = {"str": st.str_val - st.req_str, "dex": st.dex_val - st.req_dex, "int": st.int_val - st.req_int}
     spirit = st.spirit_unreserved
     problems = []
-    if ins.get("droppedNodes"):
+    if ins.get("droppedNodes") or ins.get("weaponSetDriftNodes"):
         problems.append("nodes")
     if ins.get("droppedSlots"):
         problems.append("slots")
@@ -168,9 +168,19 @@ def reopen(worker: Any, xml: str | bytes) -> dict[str, Any]:
         problems.append("attributes")
     if spirit is not None and float(spirit) < -BALANCE_TOLERANCE:
         problems.append("spirit")
+    parsed_tree = (structure(text).get("tree") or {})
+    node_digest = _digest([
+        sorted(int(n) for n in (parsed_tree.get("nodes") or ())),
+        {str(k): sorted(int(n) for n in v) for k, v in sorted((parsed_tree.get("weaponSets") or {}).items())},
+        sorted(int(n) for n in (ins.get("droppedNodes") or ())),
+        sorted(int(n) for n in (ins.get("weaponSetDriftNodes") or ())),
+    ])
     return {
         "ok": True, "problems": problems,
-        "droppedNodes": list(ins.get("droppedNodes") or ()), "droppedSlots": list(ins.get("droppedSlots") or ()),
+        "droppedNodes": list(ins.get("droppedNodes") or ()),
+        "weaponSetDriftNodes": list(ins.get("weaponSetDriftNodes") or ()),
+        "passiveNodeDigest": node_digest,
+        "droppedSlots": list(ins.get("droppedSlots") or ()),
         "disabledItemSlots": list(ins.get("disabledItemSlots") or ()),
         "attributeBalance": balances, "spiritUnreserved": spirit,
         "mainSkill": raw.get("mainSkillName", ""), "supports": list(raw.get("appliedSupports") or ()),

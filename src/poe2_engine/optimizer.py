@@ -1330,11 +1330,13 @@ def _pick_utility_skill_groups(
                     added_gem_names.add(payload.name.lower())
                     break
     if mlow == "oil barrage" and "profane ritual" not in added_gem_names:
-        if not illusion_charges({sg.name.lower() for sg in (spirit_gems or ())} | added_gem_names):
-            pr_gems = _attach_supports("Profane Ritual", ("Prolonged Duration II", "Magnified Area II"), max_sups=2)
-            if pr_gems:
-                groups.append({"label": "Combo (Profane Ritual [power_charge])", "enabled": True, "includeInFullDPS": False, "gems": pr_gems})
-                added_gem_names.add("profane ritual")
+        from .official_credit import allowed as _ob_allowed
+        if _ob_allowed("oil_barrage_empowered_supply", "", actor="Profane Ritual", action="Oil Barrage", source="optimizer"):
+            if not illusion_charges({sg.name.lower() for sg in (spirit_gems or ())} | added_gem_names):
+                pr_gems = _attach_supports("Profane Ritual", ("Prolonged Duration II", "Magnified Area II"), max_sups=2)
+                if pr_gems:
+                    groups.append({"label": "Combo (Profane Ritual [power_charge])", "enabled": True, "includeInFullDPS": False, "gems": pr_gems})
+                    added_gem_names.add("profane ritual")
     if is_spell and not is_minion:
         from poe2_engine.data_extractor import requires_mana_fuel_spending
 
@@ -1921,10 +1923,13 @@ def _has_charge_source(
             if gn in _CHARGE_GEN_GEMS:
                 return True
             equipped_low.add(gn)
+    from .official_credit import allowed as _chg_allowed
     if "profane ritual" in equipped_low and "sacrifice" in equipped_low:
-        return True
+        if _chg_allowed("corpse_skills_need_corpses", "", actor="Sacrifice", action="Profane Ritual", source="optimizer"):
+            return True
     if "engage" in equipped_low and bool(eval_stats and getattr(eval_stats, "can_parry", False)):
-        return True
+        if _chg_allowed("eviscerate_frenzy_supply", "", actor="Engage", action="Parry", source="optimizer"):
+            return True
     if main_gem is not None:
         md = (main_gem.description or "").lower()
         if ("gain" in md or "grant" in md or "generate" in md) and any(
@@ -2031,7 +2036,10 @@ def _spirit_buff_compatible(
         # Stormblast Bolts auto-sockets Explosive Shot inside Mirage Archer / Projected Mirage as its Detonator!
         return mlow == "stormblast bolts"
     if b == "lingering illusion":
-        return mlow in ("whirling assault", "tempest flurry", "flicker strike", "falling thunder", "oil barrage") or (
+        if mlow == "oil barrage":
+            from .official_credit import allowed as _li_allowed
+            return _li_allowed("oil_barrage_empowered_supply", "", actor="Lingering Illusion", action="Oil Barrage", source="optimizer")
+        return mlow in ("whirling assault", "tempest flurry", "flicker strike", "falling thunder") or (
             "totem" in tags and "conditional" in tags and "power" in desc_low
         )
     if b == "combat frenzy":
@@ -2155,6 +2163,28 @@ def _spirit_gem_zero_official_credit(
             "wind_dancer_stage_loss",
             "average_stages",
             actor="Wind Dancer",
+            source="optimizer",
+        )
+    if b == "convalescence":
+        return not allowed(
+            "convalescence_recharge_end",
+            "cooldown_after_early_end",
+            actor="Convalescence",
+            source="optimizer",
+        )
+    if b == "alchemist's boon":
+        return not allowed(
+            "alchemists_boon_passive_charge_income",
+            "",
+            actor="Alchemist's Boon",
+            source="optimizer",
+        )
+    if b == "lingering illusion" and main_gem.name.strip().lower() == "oil barrage":
+        return not allowed(
+            "oil_barrage_empowered_supply",
+            "",
+            actor="Lingering Illusion",
+            action="Oil Barrage",
             source="optimizer",
         )
     if b == "blink":
@@ -2328,10 +2358,15 @@ def _pick_spirit_gems(
         or "freeze" in desc_low
         or "electrocute" in desc_low
     )
-    if mlow in ("whirling assault", "tempest flurry", "oil barrage"):
+    if mlow in ("whirling assault", "tempest flurry"):
         if can_proc_cf:
             _try_add("Combat Frenzy")
         _try_add("Lingering Illusion")
+    elif mlow == "oil barrage":
+        if can_proc_cf:
+            _try_add("Combat Frenzy")
+        if experimental_search:
+            _try_add("Lingering Illusion")
     elif mlow in ("falling thunder", "flicker strike"):
         if can_proc_cf:
             _try_add("Combat Frenzy")
@@ -3121,10 +3156,10 @@ def infer_earned_config(
     if not one_button and (mname in ("whirling assault", "tempest flurry", "tempest bell") or has_culmination):
         cfg["multiplierCombo"] = 6
     has_burgeon = any("burgeon" in n for n in (support_names | equipped_names))
-    if "channelling" in tags and (
+    if "channelling" in tags and mname != "oil barrage" and (
         has_burgeon
         or main_gem.max_stages > 1
-        or mname in ("plasma blast", "oil barrage", "supercharged slam")
+        or mname in ("plasma blast", "supercharged slam")
     ):
         cfg["multiplierChannelling"] = 3
     if "minion" in tags and main_count > 1:
@@ -3410,14 +3445,26 @@ def infer_earned_config(
     # count the consumed debuff as a permanent damage multiplier.
     gen_frenzy = can_proc_combat_frenzy
     if mname == "eviscerate":
-        # Eviscerate needs a charge to start and cannot generate one during use.
-        gen_frenzy = not one_button and "engage" in equipped_names and getattr(eval_stats, "can_parry", False)
-    # Profane Ritual requires corpses (unavailable in single-target Pinnacle boss arenas unless Sacrifice is equipped)
+        # Eviscerate needs a charge to start and cannot generate one during use; Buckler Parry supply is unverified.
+        from .charge_cycle import independent_source
+        has_indep = bool(group_witnesses and independent_source(group_witnesses))
+        has_buckler_parry = (
+            not one_button
+            and "engage" in equipped_names
+            and getattr(eval_stats, "can_parry", False)
+            and _credit_allowed("eviscerate_frenzy_supply", "", actor="Engage", action="Eviscerate", source="optimizer")
+        )
+        gen_frenzy = (not one_button and has_indep) or has_buckler_parry
+    # Profane Ritual requires corpses (Sacrifice + Undead Minions is unverified and earns 0 official Power Charge credit).
     from .combat_mechanics import illusion_charges
     gen_power = (
         illusion_charges(equipped_names)
         or "siphoning strike" in equipped_names
-        or ("profane ritual" in equipped_names and "sacrifice" in equipped_names)
+        or (
+            "profane ritual" in equipped_names
+            and "sacrifice" in equipped_names
+            and _credit_allowed("corpse_skills_need_corpses", "", actor="Sacrifice", action="Profane Ritual", source="optimizer")
+        )
     )
     # Per-swing / per-volley charge-draining attacks (Falling Thunder, Flicker Strike, Bonestorm, Glacial Lance)
     # consume all charges on EVERY attack (1.5-2.5/s = 6-12 charges/s) — low-rate procs like Lingering Illusion
@@ -3554,12 +3601,26 @@ def infer_earned_config(
             cfg["conditionInfusionConsumedRecently"] = True
         from .boss_states import shield_wall_shatter_allowed
         if not one_button and mname == "shield wall":
-            shatter_candidates = [n for n in equipped_names if n != mname]
-            if combo_pair is not None and combo_pair.mechanic in ("wall_shatter", "warcry_shatter"):
-                cp_name = str(getattr(combo_pair, "partner_skill", "") or "")
-                if cp_name:
-                    shatter_candidates.append(cp_name)
-            if any(shield_wall_shatter_allowed(cn, (), source="optimizer") for cn in shatter_candidates):
+            active_wits = [
+                gw for gw in (group_witnesses or ())
+                if getattr(gw, "index", 0) != 1
+                and getattr(gw, "enabled", True) is not False
+                and float(getattr(gw, "speed", 0.0) or 0.0) > 0.0
+                and not getattr(gw, "disable_reason", "")
+            ]
+            if group_witnesses:
+                shatter_ok = any(
+                    shield_wall_shatter_allowed(gw.gem_name, getattr(gw, "gems", ()), source="optimizer")
+                    for gw in active_wits
+                )
+            else:
+                shatter_candidates = [n for n in equipped_names if n != mname and n != "forge hammer"]
+                if combo_pair is not None and combo_pair.mechanic in ("wall_shatter", "warcry_shatter"):
+                    cp_name = str(getattr(combo_pair, "partner_skill", "") or "")
+                    if cp_name:
+                        shatter_candidates.append(cp_name)
+                shatter_ok = any(shield_wall_shatter_allowed(cn, (), source="optimizer") for cn in shatter_candidates)
+            if shatter_ok:
                 cfg["conditionShieldWallSlammed"] = True
         if mname == "incendiary shot":
             from poe2_engine.rotation_optimizer import shotgun_overlap_factor as _is_frag_ov
@@ -4330,7 +4391,7 @@ def _build_spec_dict(
                     spec_cfg.pop("conditionEnemyFrozen", None)
 
     # Earned channelling & culmination config during live support screening (e.g. Burgeon II / Flameblast / Culmination II)
-    if "channelling" in set(main_gem.tags) and (
+    if "channelling" in set(main_gem.tags) and main_gem.name.lower() != "oil barrage" and (
         any("burgeon" in s.name.lower() for s in supports) or main_gem.max_stages > 1
     ):
         spec_cfg.setdefault("multiplierChannelling", 3)
@@ -4917,13 +4978,15 @@ def optimize_support_gems(
                 ):
                     _seed_support(phys_sp)
 
-        # Channelling support seeding (Plasma Blast, Oil Barrage, Supercharged Slam)
+        # Channelling support seeding (Plasma Blast, Supercharged Slam — exclude Oil Barrage Burgeon trap)
         if is_channelling_skill:
-            for ch_sup in ("Burgeon II", "Burgeon I", "Rageforged II", "Ambrosia II"):
+            ch_sups = ("Rageforged II", "Ambrosia II") if mlow == "oil barrage" else ("Burgeon II", "Burgeon I", "Rageforged II", "Ambrosia II")
+            for ch_sup in ch_sups:
                 _seed_support(ch_sup)
-            if is_slam_skill or mlow == "shield wall":
-                for sl_sup in ("Fist of War II", "Fist of War III", "Heavy Swing", "Heft", "Magnified Area II"):
-                    _seed_support(sl_sup)
+        # Slam support seeding (only true Slam skills — Shield Wall is NOT a Slam and cannot use Fist of War!)
+        if is_slam_skill:
+            for sl_sup in ("Fist of War II", "Fist of War III", "Heavy Swing", "Heft", "Magnified Area II"):
+                _seed_support(sl_sup)
 
         # Trap & Hazard support seeding (Calculated Traps, Delayed Reaction, Rearm II, Cooldown Recovery II)
         if "trap" in main_tags or "hazard" in main_tags:
@@ -4984,8 +5047,6 @@ def optimize_support_gems(
                 "Vorana's Siege",
                 "Pure Brutality",
                 "Brutality III",
-                "Fist of War II",
-                "Fist of War III",
                 "Fire Attunement",
                 "Stoicism II",
             ):

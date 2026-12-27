@@ -1319,7 +1319,7 @@ def _wall_wave_weights(witnesses, partner_name, resolver):
     if wall is None or wave is None:
         return {}
     geo = resolver(wave)
-    if getattr(geo, "granted_effect_id", "") != "SunderPlayer":
+    if geo is None:
         return {}
     def hit(w):
         return w.average_damage or (w.own_dps / w.speed if w.speed > 0 else 0)
@@ -1377,21 +1377,25 @@ def _build_pack_clear_options(
                 label=f"Clear ({active_clear_gem.name})",
             ))
         else:
+            main_first_corpse = first_corpse_seconds(map_eval.stats) if requires_corpse(main_gem) else 0.0
             options.append(PackClearOption(
                 mode="main",
                 gem=main_gem,
                 stats=map_eval.stats,
                 combo_rotation_mult=1.0,
                 geometry=_geo_for(main_gem, map_eval.stats),
+                action_delay_s=main_first_corpse,
                 label=f"Main ({main_gem.name})",
             ))
     elif boss_eval is not None and getattr(boss_eval, "ok", False) and (one_button or combo_pair is None):
+        main_first_corpse = first_corpse_seconds(boss_eval.stats) if requires_corpse(main_gem) else 0.0
         options.append(PackClearOption(
             mode="main",
             gem=main_gem,
             stats=boss_eval.stats,
             combo_rotation_mult=1.0,
             geometry=_geo_for(main_gem, boss_eval.stats),
+            action_delay_s=main_first_corpse,
             label=f"Main ({main_gem.name})",
         ))
 

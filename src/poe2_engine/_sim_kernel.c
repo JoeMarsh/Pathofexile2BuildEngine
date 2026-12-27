@@ -1158,6 +1158,12 @@ typedef struct {
     double clip_consume_factor;
     int32_t clip_head_start;
     int32_t _pad_clip;
+
+    /* ABI v5 extensions (Wave H/I parity) */
+    double es_loss_ps;
+    double life_flask_instant_amt;
+    int32_t conv_early_end_resumes_cd;
+    int32_t _pad_v5;
 } BossTrialParams;
 
 typedef struct {
@@ -1553,6 +1559,7 @@ SIM_EXPORT int32_t boss_trial_loop_c(
         double ghost_shroud_timer = p->init_ghost_shroud_timer;
         double ghost_regen_timer = p->init_ghost_regen_timer;
         double conv_uninterruptible = p->init_conv_uninterruptible;
+        double conv_cd_pause = p->init_conv_uninterruptible;
         double conv_cast = 0.0;
         double ton_timer = p->init_ton_timer;
         double dodge_pause_timer = 0.0;
@@ -1639,6 +1646,7 @@ SIM_EXPORT int32_t boss_trial_loop_c(
                 ghost_regen_timer = 0.0; \
                 conv_cast = 0.0; \
                 conv_uninterruptible = 0.0; \
+                conv_cd_pause = 0.0; \
                 es_rest = 0.0; \
                 dodge_pause_timer = 0.0; \
                 corrupted = 0.0; \
@@ -1654,6 +1662,10 @@ SIM_EXPORT int32_t boss_trial_loop_c(
             if (conv_uninterruptible > 0.0) {
                 conv_uninterruptible -= dt;
                 if (conv_uninterruptible < 0.0) conv_uninterruptible = 0.0;
+            }
+            if (conv_cd_pause > 0.0) {
+                conv_cd_pause -= dt;
+                if (conv_cd_pause < 0.0) conv_cd_pause = 0.0;
             } else if (conv_cd > 0.0) {
                 conv_cd -= dt;
                 if (conv_cd < 0.0) conv_cd = 0.0;
@@ -1854,7 +1866,8 @@ SIM_EXPORT int32_t boss_trial_loop_c(
 
                 double ramp = fresh_boss(t - met_at);
                 double working_share = 0.0;
-                if (p->es_sacrifice_ps > 0.0 && es < max_es * p->es_sacrifice_pct_on_cast / 100.0) {
+                int es_sac_paid = (p->es_sacrifice_ps > 0.0 && es >= max_es * p->es_sacrifice_pct_on_cast / 100.0) ? 1 : 0;
+                if (p->es_sacrifice_ps > 0.0 && !es_sac_paid) {
                     ramp /= 1.0 + p->es_sacrifice_more / 100.0;
                 }
 
@@ -1891,8 +1904,12 @@ SIM_EXPORT int32_t boss_trial_loop_c(
                             life -= p->life_spend_ps * dt * uptime;
                         }
                     }
-                    if (p->es_sacrifice_ps > 0.0) {
+                    if (es_sac_paid) {
                         es -= p->es_sacrifice_ps * dt * uptime;
+                        if (es < 0.0) es = 0.0;
+                    }
+                    if (p->es_loss_ps > 0.0) {
+                        es -= p->es_loss_ps * dt * uptime;
                         if (es < 0.0) es = 0.0;
                     }
                     if (p->es_cost_drain_ps > 0.0 && es > 0.0) {
@@ -2036,11 +2053,15 @@ SIM_EXPORT int32_t boss_trial_loop_c(
                     if (conv_cast <= 0.0 && p->has_conv) {
                         conv_cd = p->conv_cooldown;
                         conv_uninterruptible = p->conv_duration;
+                        conv_cd_pause = p->conv_duration;
                         es_recharge_delay = 0.0;
                     }
                 }
                 if (es >= max_es) {
                     conv_uninterruptible = 0.0;
+                    if (p->conv_early_end_resumes_cd) {
+                        conv_cd_pause = 0.0;
+                    }
                 }
             } else if (es_recharge_delay > 0.0) {
                 es_recharge_delay -= dt;
@@ -2100,7 +2121,7 @@ SIM_EXPORT int32_t boss_trial_loop_c(
                 life_flask_charges -= p->lf_cost;
                 life_flask_timer = p->lf_duration;
                 double cap_l = (max_life > life) ? max_life : life;
-                double nl = life + p->lf_instant * p->life_flask_total;
+                double nl = life + p->life_flask_instant_amt;
                 life = (cap_l < nl) ? cap_l : nl;
             }
 
@@ -2668,6 +2689,13 @@ typedef struct {
     double stats_clip_cycle_s;
     double rare_clip_window;
     double rare_clip_cycle_s;
+
+    /* ABI v5 extensions (Wave H/I parity) */
+    double rare_sacrifice;
+    double rare_es_sac_thresh;
+    double rare_es_sac_div;
+    int32_t conv_early_end_resumes_cd;
+    int32_t flask_carry_fractions;
 } MapRunParams;
 
 typedef struct {
@@ -2732,6 +2760,7 @@ typedef struct {
     double ghost_regen_timer;
     double conv_cd_map;
     double conv_active;
+    double conv_cd_pause_map;
     double es_recharge_delay;
     double ton_timer_map;
     double life_flask_charges;
@@ -2889,6 +2918,8 @@ static inline int map_handle_death(const MapRunParams *p, MapLiveState *st, int 
         st->ghost_shrouds = p->init_ghost_shrouds;
         st->ghost_shroud_timer = 0.0;
         st->ghost_regen_timer = 0.0;
+        st->conv_active = 0.0;
+        st->conv_cd_pause_map = 0.0;
         return 1;
     }
     st->dead = 1;
@@ -2946,10 +2977,13 @@ static void map_advance_rare(
     st->es_recharge_delay -= dt;
     if (st->es_recharge_delay < 0.0) st->es_recharge_delay = 0.0;
 
-    double cd_step = dt - st->conv_active;
-    if (cd_step < 0.0) cd_step = 0.0;
-    st->conv_cd_map -= cd_step;
-    if (st->conv_cd_map < 0.0) st->conv_cd_map = 0.0;
+    double cd_step = dt - st->conv_cd_pause_map;
+    if (cd_step > 0.0) {
+        st->conv_cd_map -= cd_step;
+        if (st->conv_cd_map < 0.0) st->conv_cd_map = 0.0;
+    }
+    st->conv_cd_pause_map -= dt;
+    if (st->conv_cd_pause_map < 0.0) st->conv_cd_pause_map = 0.0;
     st->conv_active -= dt;
     if (st->conv_active < 0.0) st->conv_active = 0.0;
 
@@ -2979,6 +3013,7 @@ static void map_advance_rare(
     if (!p->chaos_immune) {
         double life_gain = p->rare_life_income * attacking * attack_fraction;
         life_gain += p->life_recharge_map_ps * recharge_s;
+        double inst_gain = 0.0;
         if (!p->no_life_flask_recovery) {
             life_gain += p->passive_life_regen * dt;
             if (p->has_time_of_need) {
@@ -2991,7 +3026,7 @@ static void map_advance_rare(
             if (st->life < p->max_life * 0.65 && st->life_flask_charges >= p->lf_cost && *flask_left <= 0.0) {
                 st->life_flask_charges -= p->lf_cost;
                 *flask_left = p->lf_duration;
-                life_gain += p->life_flask_total * p->lf_instant;
+                inst_gain += p->life_flask_total * p->lf_instant;
             }
             double fstep = (dt < *flask_left) ? dt : *flask_left;
             life_gain += p->life_flask_total * (1.0 - p->lf_instant) * fstep / p->lf_duration;
@@ -3000,7 +3035,7 @@ static void map_advance_rare(
         }
         double nl = recover_life(
             st->life, p->max_life,
-            life_gain * p->sc_rec - extra_life_ps * attacking,
+            inst_gain + life_gain * p->sc_rec - extra_life_ps * attacking,
             p->rare_life_leech_rate * attacking * attack_fraction * p->sc_rec,
             p->rare_ll_overflow, p->rare_has_paid_ov, p->rare_paid_ov, p->rare_ll_full_factor
         );
@@ -3020,6 +3055,9 @@ static void map_advance_rare(
         st->es = (p->es_cap < ne) ? p->es_cap : ne;
         if (st->es >= p->es_cap) {
             st->conv_active = 0.0;
+            if (p->conv_early_end_resumes_cd) {
+                st->conv_cd_pause_map = 0.0;
+            }
         }
     }
 
@@ -3061,6 +3099,7 @@ static int32_t map_run_packs_and_rares_impl(
     st.ghost_regen_timer = 0.0;
     st.conv_cd_map = 0.0;
     st.conv_active = 0.0;
+    st.conv_cd_pause_map = 0.0;
     st.es_recharge_delay = 0.0;
     st.ton_timer_map = 0.0;
     st.life_flask_charges = p->no_life_flask_recovery ? 0.0 : p->lf_capacity;
@@ -3324,7 +3363,9 @@ static int32_t map_run_packs_and_rares_impl(
         double dt_step = t_clear + step_travel;
         if (p->uses_mana) {
             if (st.mana_flask_charges < p->mf_capacity || p->mana_charge_loss) {
-                double nmc = st.mana_flask_charges + p->mf_gain * (double)mobs * flask_gain + p->mf_regen * dt_step;
+                double m_inc = p->mf_gain * (double)mobs * flask_gain;
+                if (!p->flask_carry_fractions) m_inc = floor(m_inc);
+                double nmc = st.mana_flask_charges + m_inc + p->mf_regen * dt_step;
                 st.mana_flask_charges = (p->mf_capacity < nmc) ? p->mf_capacity : nmc;
             }
             if (st.mana < p->max_mana) {
@@ -3368,9 +3409,18 @@ static int32_t map_run_packs_and_rares_impl(
                 st.life = (cap_l < nl) ? cap_l : nl;
             }
         }
-        if (st.conv_cd_map > 0.0) {
-            st.conv_cd_map -= dt_step;
+        double cd_w = dt_step - st.conv_cd_pause_map;
+        if (cd_w > 0.0 && st.conv_cd_map > 0.0) {
+            st.conv_cd_map -= cd_w;
             if (st.conv_cd_map < 0.0) st.conv_cd_map = 0.0;
+        }
+        if (st.conv_cd_pause_map > 0.0) {
+            st.conv_cd_pause_map -= dt_step;
+            if (st.conv_cd_pause_map < 0.0) st.conv_cd_pause_map = 0.0;
+        }
+        if (st.conv_active > 0.0) {
+            st.conv_active -= dt_step;
+            if (st.conv_active < 0.0) st.conv_active = 0.0;
         }
 
         double rech_win_step = quiet + step_travel - st.es_recharge_delay;
@@ -3402,13 +3452,17 @@ static int32_t map_run_packs_and_rares_impl(
             }
             if (!p->no_life_flask_recovery) {
                 if (st.life_flask_charges < p->lf_capacity || p->life_charge_loss) {
-                    double nlc = st.life_flask_charges + p->lf_gain * (double)mobs * flask_gain + p->lf_regen * dt_step;
+                    double l_inc = p->lf_gain * (double)mobs * flask_gain;
+                    if (!p->flask_carry_fractions) l_inc = floor(l_inc);
+                    double nlc = st.life_flask_charges + l_inc + p->lf_regen * dt_step;
                     st.life_flask_charges = (p->lf_capacity < nlc) ? p->lf_capacity : nlc;
                 }
                 if (st.life < p->max_life * 0.65 && st.life_flask_charges >= p->lf_cost) {
                     st.life_flask_charges -= p->lf_cost;
                     double cap_l = (p->max_life > st.life) ? p->max_life : st.life;
-                    double fheal = st.life + p->life_flask_total * p->sc_rec * flask_fraction(p->lf_instant, p->lf_duration, dt_step);
+                    double grad_f = (dt_step < p->lf_duration) ? (dt_step / p->lf_duration) : 1.0;
+                    double lf_heal = p->life_flask_total * p->lf_instant + p->life_flask_total * (1.0 - p->lf_instant) * grad_f * p->sc_rec;
+                    double fheal = st.life + lf_heal;
                     st.life = (cap_l < fheal) ? cap_l : fheal;
                 }
             }
@@ -3463,17 +3517,32 @@ static int32_t map_run_packs_and_rares_impl(
         int denom_packs = (p->eff_num_packs > 1) ? p->eff_num_packs : 1;
         for (int r_idx = 0; r_idx < p->num_rares; r_idx++) {
             double r_hp = p->rare_hp * p->sc_rare_hp * mt_uniform_impl(rng, 0.85, 1.25);
-            double est_rare = cold_clip(r_hp / p->rare_dps, travel_t / (double)denom_packs, p->rare_clip_bonus,
+            double eff_rare_dps = p->rare_dps;
+            if (p->rare_sacrifice > 0.0 && p->rare_es_sac_div > 1.0 && st.es < p->rare_es_sac_thresh) {
+                eff_rare_dps = eff_rare_dps / p->rare_es_sac_div;
+                if (eff_rare_dps < 1.0) eff_rare_dps = 1.0;
+            }
+            double est_rare = cold_clip(r_hp / eff_rare_dps, travel_t / (double)denom_packs, p->rare_clip_bonus,
                                         p->rare_clip_window, p->rare_clip_cycle_s);
             if (p->has_rare_burn) {
                 est_rare = burn_fresh_target(est_rare, p->rare_burn_mean, p->rare_burn_channel);
             }
             if (p->has_rare_fresh) {
                 double hb_best, hb_atk;
+                double r_scale = (p->rare_dps > 0.0) ? (eff_rare_dps / p->rare_dps) : 1.0;
+                double rf_hit = (p->rare_dps * p->rare_use_s * p->rare_fresh_hit_share) * r_scale;
+                double scaled_burns[MAX_FRESH_BURNS];
+                const double *burns_ptr = p->rare_fresh_burns;
+                if (r_scale != 1.0) {
+                    for (int bi = 0; bi < p->n_rare_fresh_burns; bi++) {
+                        scaled_burns[bi] = p->rare_fresh_burns[bi] * r_scale;
+                    }
+                    burns_ptr = scaled_burns;
+                }
                 if (hit_and_burn_impl(
                         0.35, p->rare_use_s, r_hp,
-                        p->rare_dps * p->rare_use_s * p->rare_fresh_hit_share,
-                        p->rare_fresh_burns, p->n_rare_fresh_burns,
+                        rf_hit,
+                        burns_ptr, p->n_rare_fresh_burns,
                         p->rare_ailment_seconds, 1.0, 0.0,
                         p->rare_crit_chance, p->rare_crit_bonus, p->rare_crit_rolls,
                         &hb_best, &hb_atk
@@ -3563,9 +3632,16 @@ static int32_t map_run_packs_and_rares_impl(
                     pause_until = atk_t + cast_seconds;
                     t_rare += cast_seconds;
                     map_advance_rare(p, &st, pause_until, &elapsed, pause_until, attack_fraction, extra_life_ps, net_mana, &flask_left);
-                    st.conv_cd_map = p->conv_cooldown;
-                    st.conv_active = (st.es < p->max_es) ? p->conv_duration : 0.0;
-                    st.es_recharge_delay = 0.0;
+                    if (st.life <= 0.0) {
+                        if (!map_handle_death(p, &st, 3)) {
+                            break;
+                        }
+                    } else {
+                        st.conv_cd_map = p->conv_cooldown;
+                        st.conv_active = (st.es < p->max_es) ? p->conv_duration : 0.0;
+                        st.conv_cd_pause_map = (st.es < p->max_es || !p->conv_early_end_resumes_cd) ? p->conv_duration : 0.0;
+                        st.es_recharge_delay = 0.0;
+                    }
                 }
                 atk_t += mt_uniform_impl(rng, 1.15, 1.75) / p->sc_mspd;
                 swing_idx += 1;
@@ -3586,10 +3662,13 @@ static int32_t map_run_packs_and_rares_impl(
             st.es_recharge_delay -= step_travel;
             if (st.es_recharge_delay < 0.0) st.es_recharge_delay = 0.0;
 
-            double cd_step = step_travel - st.conv_active;
-            if (cd_step < 0.0) cd_step = 0.0;
-            st.conv_cd_map -= cd_step;
-            if (st.conv_cd_map < 0.0) st.conv_cd_map = 0.0;
+            double cd_step = step_travel - st.conv_cd_pause_map;
+            if (cd_step > 0.0) {
+                st.conv_cd_map -= cd_step;
+                if (st.conv_cd_map < 0.0) st.conv_cd_map = 0.0;
+            }
+            st.conv_cd_pause_map -= step_travel;
+            if (st.conv_cd_pause_map < 0.0) st.conv_cd_pause_map = 0.0;
             st.conv_active -= step_travel;
             if (st.conv_active < 0.0) st.conv_active = 0.0;
 
@@ -3618,20 +3697,23 @@ static int32_t map_run_packs_and_rares_impl(
             if (!p->chaos_immune) {
                 double life_gain = p->life_recharge_map_ps * rech_win_r
                     + running_leech_after_one(p->rare_leech_runs, p->rare_leech_rate_life, p->rare_leech_left_life, step_travel);
+                double inst_r = 0.0;
                 if (!p->no_life_flask_recovery) {
                     life_gain += p->passive_life_regen * step_travel + p->rare_life_on_kill;
-                    double nlc = st.life_flask_charges + p->lf_gain * FLASK_RARE * p->flask_mult;
+                    double rl_inc = p->lf_gain * FLASK_RARE * p->flask_mult;
+                    if (!p->flask_carry_fractions) rl_inc = floor(rl_inc);
+                    double nlc = st.life_flask_charges + rl_inc;
                     st.life_flask_charges = (p->lf_capacity < nlc) ? p->lf_capacity : nlc;
                     if (st.life < p->max_life * 0.65 && st.life_flask_charges >= p->lf_cost && flask_left <= 0.0) {
                         st.life_flask_charges -= p->lf_cost;
                         flask_left = p->lf_duration;
-                        life_gain += p->life_flask_total * p->lf_instant;
+                        inst_r += p->life_flask_total * p->lf_instant;
                     }
                     double fstep = (step_travel < flask_left) ? step_travel : flask_left;
                     life_gain += p->life_flask_total * (1.0 - p->lf_instant) * fstep / p->lf_duration;
                 }
                 double cap_l = (p->max_life > st.life) ? p->max_life : st.life;
-                double nl = st.life + life_gain * p->sc_rec;
+                double nl = st.life + inst_r + life_gain * p->sc_rec;
                 st.life = (cap_l < nl) ? cap_l : nl;
             }
             if (p->max_es > 0.0) {
@@ -3645,6 +3727,9 @@ static int32_t map_run_packs_and_rares_impl(
                 st.es = (p->es_cap < ne) ? p->es_cap : ne;
                 if (st.es >= p->es_cap) {
                     st.conv_active = 0.0;
+                    if (p->conv_early_end_resumes_cd) {
+                        st.conv_cd_pause_map = 0.0;
+                    }
                 }
                 if (map_needs_rest(p, &st)) {
                     double stall_rare_es = ((st.es_recharge_delay > 0.0) ? st.es_recharge_delay : 0.0) + 2.2;
@@ -3661,7 +3746,9 @@ static int32_t map_run_packs_and_rares_impl(
                 }
             }
             if (p->uses_mana) {
-                double nmc = st.mana_flask_charges + p->mf_gain * FLASK_RARE * p->flask_mult;
+                double rm_inc = p->mf_gain * FLASK_RARE * p->flask_mult;
+                if (!p->flask_carry_fractions) rm_inc = floor(rm_inc);
+                double nmc = st.mana_flask_charges + rm_inc;
                 st.mana_flask_charges = (p->mf_capacity < nmc) ? p->mf_capacity : nmc;
                 double mana_gain = p->mana_regen * step_travel + p->rare_mana_on_kill
                     + running_leech_after_one(p->rare_leech_runs, p->rare_leech_rate_mana, p->rare_leech_left_mana, step_travel);
@@ -3836,6 +3923,9 @@ typedef struct {
     double rare_leech_left_mana;
     double rare_paid_ov;
     double rare_ll_full_factor;
+    double rare_sacrifice;
+    double rare_es_sac_thresh;
+    double rare_es_sac_div;
 } RareBundleTemplateC;
 
 typedef struct {
@@ -4006,6 +4096,9 @@ static inline void apply_rare_bundle_c(
     p->rare_has_paid_ov = rb->rare_has_paid_ov;
     p->rare_paid_ov = rb->rare_paid_ov;
     p->rare_ll_full_factor = rb->rare_ll_full_factor;
+    p->rare_sacrifice = rb->rare_sacrifice;
+    p->rare_es_sac_thresh = rb->rare_es_sac_thresh;
+    p->rare_es_sac_div = rb->rare_es_sac_div;
 }
 
 SIM_EXPORT int32_t run_map_suite_c(
@@ -4307,6 +4400,7 @@ SIM_EXPORT int32_t run_map_suite_c(
                     bp_p.es_recharge_ps = btpl->es_recharge_base * rec_m;
                     bp_p.life_recharge_ps = btpl->life_recharge_base * rec_m;
                     bp_p.life_flask_total = btpl->life_flask_base * rec_m;
+                    bp_p.life_flask_instant_amt = btpl->life_flask_base * bp_p.lf_instant;
                     bp_p.life_flask_rate = bp_p.life_flask_total * (1.0 - bp_p.lf_instant) / bp_p.lf_duration;
                     bp_p.life_regen_tick = bp_p.no_life_flask_recovery ? 0.0 : (btpl->life_regen_pos * rec_m * bp_p.dt);
                     bp_p.es_regen_tick = btpl->es_regen_val * rec_m * bp_p.dt;
@@ -4420,7 +4514,7 @@ SIM_EXPORT int32_t run_map_suite_c(
 }
 
 SIM_EXPORT int32_t sim_kernel_abi_version(void) {
-    return 4;
+    return 5;
 }
 
 SIM_EXPORT void sim_kernel_struct_sizes(int32_t out[7]) {

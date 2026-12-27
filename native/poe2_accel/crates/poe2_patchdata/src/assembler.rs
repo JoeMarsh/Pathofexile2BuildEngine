@@ -21,7 +21,7 @@ use crate::format::{
     GEM_FLAG_SHIELD_ATTACK, GEM_FLAG_SPELL, GEM_FLAG_TOTEM, GEM_FLAG_TRAP, GEM_FLAG_TRIGGERED,
     GEM_FLAG_WARCRY, GLVL_FLAG_CAST_TIME_OVERRIDES_ATK, GLVL_FLAG_CHANNEL_RELEASE,
     GLVL_FLAG_COMBINES_HITS_DW, GLVL_FLAG_DOUBLE_HITS_DW, GLVL_FLAG_FIXED_ATK_SPEED,
-    GLVL_FLAG_SHOW_AVERAGE, GMNI_FLAG_FAKE_HIT, GMNI_FLAG_SPECTRE_OR_BEAST, ITEM_FLAG_BOW,
+    GLVL_FLAG_SHOW_AVERAGE, GMNI_FLAG_FAKE_HIT, GMNI_FLAG_GAS_CLOUD, GMNI_FLAG_SPECTRE_OR_BEAST, ITEM_FLAG_BOW,
     ITEM_FLAG_CROSSBOW, ITEM_FLAG_SHIELD, ITEM_KIND_ARMOUR, ITEM_KIND_WEAPON, MINION_FLAG_AREA,
     MINION_FLAG_MELEE, MINION_FLAG_PROJECTILE, RAW_TAG_SLOT_NAME,
 };
@@ -1984,7 +1984,7 @@ impl PatchData {
                 has_triggers_or_minions: is_minion || is_triggered,
                 unscalable_damage: false,
                 fake_hit: gmni.is_some_and(|g| (g.extra_gem_flags & GMNI_FLAG_FAKE_HIT) != 0),
-                gas_cloud_poison: false,
+                gas_cloud_poison: gmni.is_some_and(|g| (g.extra_gem_flags & GMNI_FLAG_GAS_CLOUD) != 0),
                 crossbow: is_crossbow,
                 shield_attack: is_shield_attack,
                 weapon1_attack: is_attack && (weapon1.present || !is_shield_attack),

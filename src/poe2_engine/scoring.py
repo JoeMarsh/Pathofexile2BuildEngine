@@ -110,9 +110,11 @@ def realized_cycle_dps_multiplier(main_gem: GemInfo | None, pob_speed: float, la
     if mlow == "lightning warp" or "ball lightning" in desc_low:
         return min(1.0, base_ct / (1.0 + base_ct))
 
-    # 3. Detonate Dead: requires 1 Unearth (0.95s base) per Detonate Dead (0.80s base) on bosses
-    if mlow == "detonate dead" or ("corpse" in desc_low and "detonator" in tags):
-        return min(1.0, base_ct / (0.95 + base_ct))
+    # 3. Corpse-only skills (Detonate Dead, Volatile Dead, Bitter Dead, Decompose, etc.):
+    #    Unearth consumes corpses in PoE2 (it does NOT create them), so corpse-only skills have 0 lone-boss cycle!
+    from .rotation_optimizer import requires_corpse as _req_corpse
+    if _req_corpse(main_gem):
+        return 0.0
 
     # Oil Barrage: three shots per use. PoB counts one shot per attack.
     if mlow == "oil barrage":
@@ -734,7 +736,8 @@ def score_evaluation(
         else (s.life_loss_per_sec(eff_cast_rate) if hasattr(s, "life_loss_per_sec") else 0.0)
     )
     life_burn_total = life_cost_total + life_loss_total
-    es_burn_total = s.effective_es_drain_per_sec(eff_cast_rate) + s.es_sacrifice_per_sec(eff_cast_rate)
+    es_loss_total = s.es_loss_per_sec(eff_cast_rate) if hasattr(s, "es_loss_per_sec") else 0.0
+    es_burn_total = s.effective_es_drain_per_sec(eff_cast_rate) + s.es_sacrifice_per_sec(eff_cast_rate) + es_loss_total
     if not campaign_mode and ps == "hardcore":
         is_ci_hc = bool(getattr(s, "chaos_immune", False) or s.life <= 10.0)
         hc_cont_rec = (

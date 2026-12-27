@@ -1727,3 +1727,514 @@ def test_elemental_conflux_zero_spirit_swap_blocked_and_spectre_spirit_gated(gd,
         assert _drone_cost() == pytest.approx(19.0, abs=0.5)
         monkeypatch.setattr(official_credit, "allowed", real_allowed)
         assert _drone_cost() == pytest.approx(29.0, abs=0.5)
+
+
+# ---------------------------------------------------------------------------
+# 30. Burst around player contact: 8 new player-centered skills, Bone Cage gate, SLAM_CONTACT_M next-pack
+# ---------------------------------------------------------------------------
+
+
+def test_burst_around_player_eight_new_skills_bone_cage_gate_and_slam_next_pack(monkeypatch):
+    from poe2_engine import skill_geometry as sg
+
+    expected_new = (
+        "BladeConduitPlayer",
+        "EnervatingNovaPlayer",
+        "FrostflameNovaPlayer",
+        "MomentOfVulnerabilityPlayer",
+        "ElementalSunderingPlayer",
+        "GrimPillarsPlayer",
+        "ResonatingShieldPlayer",
+        "RadiancePlayer",
+    )
+    nova_tpl = sg.resolve_skill_geometry("Ice Nova", aoe_mod=1.0)
+    for ge_id in expected_new:
+        assert ge_id in sg.AROUND_PLAYER, f"{ge_id} missing from AROUND_PLAYER"
+        geo = replace(nova_tpl, granted_effect_id=ge_id, skill_name=ge_id, radius_m=3.0)
+        cov = sim._skill_coverage_factor(None, 1.0, None, geo)
+        assert cov == pytest.approx(sim._around_reach(3.0)), ge_id
+        assert cov < sim._burst_reach(3.0)
+
+    # Bone Cage walk-in expansion is gated officially behind burst_around_player_contact/bone_cage_walk_in.
+    bc_geo = sg.resolve_skill_geometry("Bone Cage", aoe_mod=1.0)
+    slow_off = sim._skill_coverage_factor(None, 1.0, _stats(speed=1.0), bc_geo)
+    fast_off = sim._skill_coverage_factor(None, 1.0, _stats(speed=4.0), bc_geo)
+    assert slow_off == pytest.approx(sim._around_reach((bc_geo.radius_m or 0.0) + (bc_geo.secondary_radius_m or 0.0)))
+    assert fast_off == pytest.approx(slow_off)
+
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, c="", *a, **k: (r == "burst_around_player_contact" and c == "bone_cage_walk_in") or orig_allowed(r, c, *a, **k),
+    )
+    slow_exp = sim._skill_coverage_factor(None, 1.0, _stats(speed=1.0), bc_geo)
+    fast_exp = sim._skill_coverage_factor(None, 1.0, _stats(speed=4.0), bc_geo)
+    assert slow_exp > fast_exp >= slow_off
+    monkeypatch.setattr(official_credit, "allowed", orig_allowed)
+
+    # _next_pack_fraction honors SLAM_CONTACT_M forward offset vs player-centered nova and aimed Comet!
+    eq_geo = replace(sg.resolve_skill_geometry("Earthquake", aoe_mod=1.0), radius_m=3.5, range_m=4.5)
+    nova_geo = replace(sg.resolve_skill_geometry("Ice Nova", aoe_mod=1.0), radius_m=3.5, range_m=4.5)
+    comet_geo = replace(sg.resolve_skill_geometry("Comet", aoe_mod=1.0), radius_m=3.5, range_m=4.5)
+    f_nova = sim._next_pack_fraction(nova_geo, gap=3.0, lateral=0.0)
+    f_eq = sim._next_pack_fraction(eq_geo, gap=3.0, lateral=0.0)
+    f_comet = sim._next_pack_fraction(comet_geo, gap=3.0, lateral=0.0)
+    assert f_nova == 0.0 and f_nova < f_eq < f_comet
+
+
+# ---------------------------------------------------------------------------
+# 31. Pack reach per use: Ball Lightning, Minion Chain, 3 gated parts, Primal Strikes
+# ---------------------------------------------------------------------------
+
+
+def test_pack_reach_per_use_ball_lightning_minion_chain_gates_and_primal_strikes(monkeypatch):
+    from poe2_engine import skill_geometry as sg
+
+    # (a) Ball Lightning uses base 1.6m arc radius (3.25), NOT unpaid 2.6m Fire-Infused explosion (4.25).
+    bl_geo = sg.resolve_skill_geometry("Ball Lightning", aoe_mod=1.0)
+    assert sim._skill_coverage_factor(None, 1.0, None, bl_geo) == pytest.approx(3.25, abs=0.01)
+
+    # (b) Minion Chain reach multiplies by minion_chained_damage (parsed from bridge field minionChainedDamage).
+    st_full = BuildStats.from_dict({
+        "effectiveDPS": 100_000.0, "averageDamage": 0.0,
+        "minionHitDPS": 100_000.0, "minionSpeed": 2.0, "minionChains": 2, "minionChainedDamage": 1.0,
+    })
+    st_half = BuildStats.from_dict({
+        "effectiveDPS": 100_000.0, "averageDamage": 0.0,
+        "minionHitDPS": 100_000.0, "minionSpeed": 2.0, "minionChains": 2, "minionChainedDamage": 0.5,
+    })
+    assert st_half.minion_chained_damage == pytest.approx(0.5)
+    skel_geo = replace(
+        sg.resolve_skill_geometry("Skeletal Sniper", aoe_mod=1.0),
+        granted_effect_id="MinionMeleeBowPlayer",
+        radius_m=None,
+        secondary_radius_m=None,
+    )
+    cov_full = sim._skill_coverage_factor(None, 1.0, st_full, skel_geo)
+    cov_half = sim._skill_coverage_factor(None, 1.0, st_half, skel_geo)
+    assert 1.0 < cov_half < cov_full
+
+    # (c) Primal Strikes (r=None, secondary_radius_m=1.8) gets 1.8m burst reach (> 1.0).
+    ps_geo = replace(
+        sg.resolve_skill_geometry("Ice Nova", aoe_mod=1.0),
+        granted_effect_id="PrimalStrikesPlayer",
+        skill_name="Primal Strikes",
+        archetype="melee_strike",
+        radius_m=None,
+        secondary_radius_m=1.8,
+    )
+    assert sim._skill_coverage_factor(None, 1.0, None, ps_geo) > 1.0
+
+    # (d) 3 unresolved parts (charged_lance_explosion, rolling_magma_bounces, oil_barrage_weak_shots) stay gated officially!
+    lance_geo = sg.resolve_skill_geometry("Glacial Lance", aoe_mod=1.0)
+    rm_geo = sg.resolve_skill_geometry("Rolling Magma", aoe_mod=1.0)
+    ob_geo = sg.resolve_skill_geometry("Oil Barrage", aoe_mod=1.0)
+    assert sim._skill_coverage_factor(None, 1.0, _stats(use_setup_seconds=0.4, pierce_count=100.0), lance_geo) == sim.PIERCED_IN_A_PACK
+    assert sim._skill_coverage_factor(None, 1.0, None, rm_geo) == pytest.approx(sim._burst_reach(rm_geo.radius_m))
+    ob_weak_st = _stats(average_damage=2_500.0, effective_dps=5_000.0, speed=2.0)
+    ob_off = sim._skill_coverage_factor(None, 1.0, ob_weak_st, ob_geo)
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, c="", *a, **k: r == "pack_reach_per_use" or orig_allowed(r, c, *a, **k),
+    )
+    assert sim._skill_coverage_factor(None, 1.0, _stats(use_setup_seconds=0.4, pierce_count=100.0), lance_geo) > sim.PIERCED_IN_A_PACK
+    assert sim._skill_coverage_factor(None, 1.0, None, rm_geo) > sim._burst_reach(rm_geo.radius_m)
+    assert sim._skill_coverage_factor(None, 1.0, ob_weak_st, ob_geo) > ob_off
+
+
+# ---------------------------------------------------------------------------
+# 32. Shield Wall blast shape: Ahn's Citadel/Fortress geometry, wave weights, Kitava hygiene
+# ---------------------------------------------------------------------------
+
+
+def test_shield_wall_blast_shape_geometry_wave_weights_and_kitava_hygiene(gd):
+    from poe2_engine import skill_geometry as sg, trainer, tree_optimizer
+
+    base_geo = sg.resolve_skill_geometry("Shield Wall", aoe_mod=1.0)
+    pat_base = sg.spatial_pattern(base_geo)
+    pat_ahn = sg.spatial_pattern(replace(base_geo, wall_length_m=9.6))
+    pat_fort = sg.spatial_pattern(replace(base_geo, wall_length_m=15.0))
+    assert pat_base is not None and pat_ahn is not None and pat_fort is not None
+    # Ahn's Citadel forms a longitudinal fissure (narrow lateral spread vs base arc); Fortress forms a closed circle.
+    max_lat_base = max(abs(y) for _, y, _ in pat_base["segments"])
+    max_lat_ahn = max(abs(y) for _, y, _ in pat_ahn["segments"])
+    assert max_lat_ahn < 0.1 < max_lat_base
+    # Fortress circle spans both +x and -x around the pack centre.
+    xs_fort = [x for x, _, _ in pat_fort["segments"]]
+    assert max(xs_fort) - min(xs_fort) > 3.5
+
+    # Fallback wall_len must NOT scale linearly by sqrt(aoe_mod) when wall_length_m is omitted:
+    # only blast radius scales by sqrt(2) -> 5.21 (< 5.8), NOT wall_len * sqrt(2) * blast * sqrt(2) (~6.36)!
+    no_len = replace(base_geo, radius_m=2.0, wall_length_m=None)
+    cov_1x = sim._skill_coverage_factor(None, 1.0, None, no_len)
+    cov_2x = sim._skill_coverage_factor(None, 2.0, None, no_len)
+    assert cov_1x < cov_2x < 5.6
+
+    # _wall_wave_weights generalizes partner_hit_share blending beyond SunderPlayer (e.g. Earthquake)!
+    sw_gem = gd.find_gem("Shield Wall")
+    w_wall = GroupWitness(1, "Main", "Shield Wall", average_damage=1000.0, speed=1.5)
+    w_eq = GroupWitness(2, "Partner", "Earthquake", average_damage=500.0, speed=1.0)
+    w_blend = trainer._wall_wave_weights(
+        [w_wall, w_eq], "Earthquake", lambda w: sg.resolve_skill_geometry(w.gem_name, aoe_mod=1.0)
+    )
+    assert w_blend["partner_hit_share"] == pytest.approx(1.0 / 3.0)
+    assert w_blend["partner_geometry"].granted_effect_id == "EarthquakePlayer"
+
+    # Kitava Shield Wall tree keywords drop stale AoE/warcry/empowered attacks waste.
+    sw_kws = {k for k, _ in tree_optimizer._keywords_for_skill(sw_gem, "One Hand Mace", "life_armour")}
+    assert not (sw_kws & {"area of effect", "warcry", "empowered attacks"})
+
+    # Shield Wall is NOT a Slam (must not be seeded with Fist of War II/III!).
+    assert "slam" not in {t.lower() for t in sw_gem.tags}
+
+    # conditionShieldWallSlammed requires an active legal slam partner witness (Forge Hammer / disabled slam excluded).
+    w_main = GroupWitness(1, "Main", "Shield Wall", speed=1.5, weapon_set=1)
+    w_fh = GroupWitness(2, "Partner", "Forge Hammer", speed=1.0, weapon_set=1)
+    w_sunder_dis = GroupWitness(2, "Partner", "Sunder", speed=0.0, weapon_set=1)
+    w_sunder_ok = GroupWitness(2, "Partner", "Sunder", speed=1.0, weapon_set=1)
+    cfg_fh = optimizer.infer_earned_config(
+        {}, sw_gem, [], [{"label": "Partner", "enabled": True, "gems": [{"name": "Forge Hammer", "level": 20}]}],
+        eval_stats=_stats(), group_witnesses=[w_main, w_fh],
+    )
+    assert not cfg_fh.get("conditionShieldWallSlammed")
+    sun_grps = [{"label": "Partner", "enabled": True, "gems": [{"name": "Sunder", "level": 20}]}]
+    cfg_dis = optimizer.infer_earned_config({}, sw_gem, [], sun_grps, eval_stats=_stats(), group_witnesses=[w_main, w_sunder_dis])
+    assert not cfg_dis.get("conditionShieldWallSlammed")
+    cfg_ok = optimizer.infer_earned_config({}, sw_gem, [], sun_grps, eval_stats=_stats(), group_witnesses=[w_main, w_sunder_ok])
+    assert cfg_ok.get("conditionShieldWallSlammed") is True
+
+
+# ---------------------------------------------------------------------------
+# 33. Passive allocation integrity: dropped_nodes & weapon_set_drift_nodes + passiveNodeDigest
+# ---------------------------------------------------------------------------
+
+
+def test_passive_allocation_integrity_detects_dropped_and_weapon_set_drift_nodes(gd):
+    from poe2_engine import finalist_qualification
+
+    assert "passiveNodeDigest" in finalist_qualification.STRUCTURE_FIELDS
+
+    # (a) verify_build_spec flags dropped_nodes & weapon_set_drift_nodes even with inspect_roundtrip_xml=False!
+    class _FakeWorker:
+        def evaluate_spec(self, spec):
+            return EvaluationResult(
+                ok=True, character_level=90, class_name="Witch", ascendancy_name="",
+                main_skill_name="Arc", used_passives=2, used_ascendancy=0,
+                stats=_stats(effective_dps=100_000.0, total_dps=100_000.0),
+                dropped_nodes=[12345],
+                weapon_set_drift_nodes=[67890],
+            )
+
+    arc = gd.find_gem("Arc")
+    rep = verifier.verify_build_spec(
+        _FakeWorker(), gd,
+        {"skills": [{"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True}], "nodes": [12345, 67890]},
+        arc, run_partner_ablation=False, inspect_roundtrip_xml=False,
+    )
+    assert not rep.valid
+    assert any("spec_dropped_nodes" in v for v in rep.hard_violations)
+    assert any("spec_weapon_set_drift_nodes" in v for v in rep.hard_violations)
+
+    # (b) Live PoBWorker: evaluate_spec populates dropped_nodes when an unlinked node is requested.
+    with closing(PoBWorker()) as w:
+        ev = w.evaluate_spec(dict(
+            classId=1, ascendancyId=0, level=90, nodes=[10048], items=[],
+            skills=[{"gems": [{"name": "Arc", "level": 20}], "includeInFullDPS": True}],
+            config={}, mainSocketGroup=1, activeWeaponSet=1,
+        ))
+        assert ev.ok
+        assert 10048 in ev.dropped_nodes
+
+
+# ---------------------------------------------------------------------------
+# 34. Convalescence recharge end: zero official Spirit waste + cooldown pause parity (Py == C)
+# ---------------------------------------------------------------------------
+
+
+def test_convalescence_zero_official_spirit_waste_and_cooldown_pause_parity(gd, monkeypatch):
+    from poe2_engine import sim_native, site_exporter
+
+    arc = gd.find_gem("Arc")
+    assert optimizer._spirit_gem_zero_official_credit("Convalescence", arc, experimental_search=False) is True
+    assert optimizer._spirit_gem_zero_official_credit("Convalescence", arc, experimental_search=True) is False
+    chosen = optimizer._pick_spirit_gems(gd, arc, max_spirit=60, defense_profile="ci_es")
+    assert all(g.name != "Convalescence" for g in chosen)
+    lvl = site_exporter._resolve_early_stage_spirit_fallback(gd, arc, "Wand", 30, 30, "lightning")
+    assert lvl is None or lvl.name != "Convalescence"
+
+    # Active ConvalescenceProbe: bit-exact Python == C parity in BOTH official (pause stays full duration)
+    # and experimental (early full-ES resumes cooldown) modes across boss & map sims!
+    st_conv = _stats(
+        effective_dps=320_000.0, total_dps=320_000.0,
+        life=1.0, energy_shield=6_500.0, chaos_immune=True,
+        es_recharge_rate=2_200.0, es_recharge_delay=2.0,
+        phys_max_hit=7_000.0, min_ele_max_hit=22_000.0, fire_max_hit=22_000.0,
+        cold_max_hit=22_000.0, lightning_max_hit=22_000.0, chaos_max_hit=1e9,
+        active_buffs=["Convalescence"],
+    )
+    conv = sim.ConvalescenceProbe(
+        mana_cost=40.0, cast_rate=2.0, duration=4.0, cooldown=16.0,
+        legal_reservation=True, enabled_action=True,
+    )
+    orig_avail = sim_native.is_available
+    orig_allowed = official_credit.allowed
+
+    for exp_early in (False, True):
+        monkeypatch.setattr(
+            official_credit, "allowed",
+            (lambda r, c="", *a, **k: (r == "convalescence_recharge_end" and c == "cooldown_after_early_end") or orig_allowed(r, c, *a, **k))
+            if exp_early else orig_allowed,
+        )
+        monkeypatch.setattr(sim_native, "is_available", lambda: False)
+        py_b = sim.simulate_boss_encounter(st_conv, "map_boss_t15", runs=20, seed=7701, main_gem=arc, _convalescence_probe=conv)
+        py_m = sim.simulate_map_run(st_conv, main_gem=arc, profile="waystone_t15", runs=10, seed=7702, _convalescence_probe=conv)
+        monkeypatch.setattr(sim_native, "is_available", orig_avail)
+        assert sim_native.is_available()
+        c_b = sim.simulate_boss_encounter(st_conv, "map_boss_t15", runs=20, seed=7701, main_gem=arc, _convalescence_probe=conv)
+        c_m = sim.simulate_map_run(st_conv, main_gem=arc, profile="waystone_t15", runs=10, seed=7702, _convalescence_probe=conv)
+        assert py_b == c_b
+        assert py_m == c_m
+
+
+# ---------------------------------------------------------------------------
+# 35. Eviscerate Frenzy supply: no official Buckler-Parry screening/audit credit + Viridi's Wrath 3-charge floor
+# ---------------------------------------------------------------------------
+
+
+def test_eviscerate_frenzy_supply_no_official_parry_credit_and_viridis_wrath_3_charge_floor(gd, monkeypatch, tmp_path):
+    from poe2_engine import audit, charge_cycle
+
+    ev_gem = gd.find_gem("Eviscerate")
+    vw_gem = SimpleNamespace(name="Viridi's Wrath", granted_effect_id="ViridisWrathPlayer", description="Requires 3 Frenzy Charges")
+    assert charge_cycle.required_frenzy_charges(gd, ev_gem) == 1
+    assert charge_cycle.required_frenzy_charges(gd, vw_gem) == 3
+
+    # Viridi's Wrath (3-charge floor): removable_frenzy=2 cannot pay use_cost(min_charges=3), while 3 succeeds!
+    src = GroupWitness(2, "Refill", "Engage", speed=2.0, hit_chance=100.0, frenzy_on_parried_consumption=3)
+    st_2 = _stats(frenzy_capacity=2, removable_frenzy=2, speed=2.0, mana_cost=20.0)
+    st_3 = _stats(frenzy_capacity=3, removable_frenzy=3, speed=2.0, mana_cost=20.0)
+    assert charge_cycle.use_cost(st_2, src, 0.0, min_charges=3)[0] == 0
+    assert charge_cycle.use_cost(st_3, src, 0.0, min_charges=3)[0] == 1
+
+    # Optimizer must NOT inject useFrenzyCharges=True for Buckler-Parry-only Eviscerate officially!
+    cfg = optimizer.infer_earned_config(
+        {}, ev_gem, [],
+        [{"label": "Combo", "enabled": True, "gems": [{"name": "Engage", "level": 20}]}],
+        eval_stats=_stats(can_parry=True, frenzy_capacity=3),
+    )
+    assert not cfg.get("useFrenzyCharges")
+
+    # Audit flags useFrenzyCharges across all 4 mandatory Frenzy spenders when only Buckler Parry (Engage) is present!
+    for skill_name in ("Eviscerate", "Slicing Winds", "Wind Serpent's Fury", "Viridi's Wrath"):
+        class _MockW:
+            def inspect_xml(self, _xml, _sn=skill_name):
+                return {
+                    "ok": True, "mainSkillName": _sn, "stats": {"canParry": True},
+                    "inspection": {
+                        "configInputs": {"useFrenzyCharges": True},
+                        "socketGroups": [{"gems": [{"name": _sn}]}, {"gems": [{"name": "Engage"}]}],
+                    },
+                }
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(audit, "PoBWorker", _MockW)
+        res = audit.audit_reference_pob("<PathOfBuilding2></PathOfBuilding2>", cache_dir=tmp_path)
+        assert "useFrenzyCharges" in res.potential_padding_flags, skill_name
+
+
+# ---------------------------------------------------------------------------
+# 36. Poison top rolls: fake-hit poison parity covered in Rust poe2_calcs & status kept unverified
+# ---------------------------------------------------------------------------
+
+
+def test_poison_top_rolls_registry_status_and_accel_loaded():
+    from poe2_engine import mechanic_primitives, native_accel
+
+    reg = mechanic_primitives.load_verified_interactions()
+    assert reg.get("poison_top_rolls").status == "unverified_hypothesis"
+    assert native_accel.is_available()
+
+
+# ---------------------------------------------------------------------------
+# 37. Corpse skills need corpses: 6 new skills, Profane Ritual + Sacrifice guard, Decompose, Unearth
+# ---------------------------------------------------------------------------
+
+
+def test_corpse_skills_need_corpses_six_new_skills_sacrifice_guard_and_no_unearth(gd):
+    # (a) All 6 missing 1.0.1 corpse skills + zero-charge Raise Zombie return requires_corpse == True!
+    for ge_id in (
+        "BitterDeadPlayer",
+        "CorpsewadeCorpseCloudPlayer",
+        "TriggeredXibaquasRendingPlayer",
+        "TriggeredFieryDeathPlayer",
+        "InfernalCryCorpseExplosionPlayer",
+        "TriggeredInfernalEmpowermentExplosionPlayer",
+        "RaiseZombiePlayer",
+    ):
+        fake = SimpleNamespace(name=ge_id, granted_effect_id=ge_id)
+        assert rotation_optimizer.requires_corpse(fake) is True, ge_id
+    assert rotation_optimizer.requires_corpse(SimpleNamespace(name="Raise Zombie", granted_effect_id="RaiseZombiePlayer"), has_power_charge_supply=True) is False
+
+    # (b) verifier must NOT grant usePowerCharges=True for Profane Ritual + Sacrifice (without minions) or Power Siphon + Sacrifice!
+    arc = gd.find_gem("Arc")
+    for pair in (["Profane Ritual", "Sacrifice"], ["Power Siphon", "Sacrifice"]):
+        util = [{"enabled": True, "gems": [{"name": n, "level": 20} for n in pair]}]
+        cfg, _ = verifier.witness_earned_config({}, arc, [], util, _stats(), game_data=gd)
+        assert not cfg.get("usePowerCharges"), pair
+
+    # (c) Decompose is NOT a lone-boss Chaos DoT opener for Dark Effigy!
+    de_gem = gd.find_gem("Dark Effigy")
+    cfg_de, _ = verifier.witness_earned_config(
+        {}, de_gem, [],
+        [{"enabled": True, "gems": [{"name": "Decompose", "level": 20}]}],
+        _stats(poison_chance=100.0, speed=3.0), game_data=gd,
+    )
+    assert not cfg_de.get("conditionEnemyPoisoned")
+
+    # (d) scoring.py no longer grants stale PoE1 Unearth-for-Detonate-Dead boss credit (returns 0.0).
+    dd_gem = gd.find_gem("Detonate Dead")
+    assert scoring.realized_cycle_dps_multiplier(dd_gem, 2.0) == 0.0
+
+
+# ---------------------------------------------------------------------------
+# 38. Eldritch Empowerment sacrifice: triggered-spell gate, Event Horizon split, Rare empty-ES Py == C parity
+# ---------------------------------------------------------------------------
+
+
+def test_eldritch_empowerment_triggered_gate_event_horizon_split_and_rare_parity(gd, monkeypatch):
+    from poe2_engine import boss_states, sim_native
+
+    # (a) boss_states grants eldritchEmpowermentSacrifice ONLY to self-cast player Spells!
+    st_ee = _stats(allocated_asc_notables=["Eldritch Empowerment"], energy_shield=3000.0)
+    w_spell = GroupWitness(1, "Main", "Arc", speed=2.0)
+    w_meta = GroupWitness(1, "Main", "Cast on Critical", speed=2.0, is_meta=True)
+    cfg_spell: dict[str, Any] = {}
+    boss_states.boss_states(cfg_spell, gd.find_gem("Arc"), st_ee, [w_spell], 2.0)
+    assert cfg_spell.get("eldritchEmpowermentSacrifice") is True
+
+    cfg_atk: dict[str, Any] = {}
+    boss_states.boss_states(cfg_atk, gd.find_gem("Ice Shot"), st_ee, [GroupWitness(1, "Main", "Ice Shot", speed=2.0)], 2.0)
+    assert not cfg_atk.get("eldritchEmpowermentSacrifice")
+
+    cfg_tot: dict[str, Any] = {}
+    boss_states.boss_states(cfg_tot, gd.find_gem("Spell Totem"), st_ee, [GroupWitness(1, "Main", "Spell Totem", speed=2.0)], 2.0)
+    assert not cfg_tot.get("eldritchEmpowermentSacrifice")
+
+    cfg_trig: dict[str, Any] = {}
+    boss_states.boss_states(cfg_trig, gd.find_gem("Arc"), st_ee, [w_meta], 2.0)
+    assert not cfg_trig.get("eldritchEmpowermentSacrifice")
+
+    cfg_trig_flag: dict[str, Any] = {}
+    boss_states.boss_states(cfg_trig_flag, gd.find_gem("Arc"), replace(st_ee, skill_flags={"spell": True, "triggered": True}), [w_spell], 2.0)
+    assert not cfg_trig_flag.get("eldritchEmpowermentSacrifice")
+
+    # (b) Event Horizon (es_lost_pct_on_use) stays in es_loss_per_sec, NOT es_sacrifice_per_sec!
+    st_eh = _stats(energy_shield=2000.0, es_lost_pct_on_use=3.0, es_sacrifice_pct_on_cast=0.0, skill_flags={"spell": True})
+    assert st_eh.es_sacrifice_per_sec(2.0) == 0.0
+    assert st_eh.es_loss_per_sec(2.0) == pytest.approx(120.0)
+
+    # (c) Map Rare empty-ES discount + Boss es_loss_ps: bit-exact Python == C parity!
+    st_lich = _stats(
+        effective_dps=380_000.0, total_dps=380_000.0,
+        life=3_200.0, energy_shield=2_000.0, es_recharge_rate=500.0, es_recharge_delay=4.0,
+        es_sacrifice_pct_on_cast=5.0, es_sacrifice_more=30.0, es_lost_pct_on_use=3.0,
+        skill_flags={"spell": True},
+        phys_max_hit=7_500.0, min_ele_max_hit=22_000.0, fire_max_hit=22_000.0,
+        cold_max_hit=22_000.0, lightning_max_hit=22_000.0, chaos_max_hit=7_500.0,
+    )
+    arc = gd.find_gem("Arc")
+    orig_avail = sim_native.is_available
+    monkeypatch.setattr(sim_native, "is_available", lambda: False)
+    py_b = sim.simulate_boss_encounter(st_lich, "map_boss_t15", runs=20, seed=8801, main_gem=arc)
+    py_m = sim.simulate_map_run(st_lich, main_gem=arc, profile="waystone_t15", runs=10, seed=8802)
+    py_s = sim.simulate_map_suite(st_lich, main_gem=arc, profile="waystone_t15_juiced", runs=14, seed=8803)
+    monkeypatch.setattr(sim_native, "is_available", orig_avail)
+    assert sim_native.is_available()
+    assert py_b == sim.simulate_boss_encounter(st_lich, "map_boss_t15", runs=20, seed=8801, main_gem=arc)
+    assert py_m == sim.simulate_map_run(st_lich, main_gem=arc, profile="waystone_t15", runs=10, seed=8802)
+    assert py_s == sim.simulate_map_suite(st_lich, main_gem=arc, profile="waystone_t15_juiced", runs=14, seed=8803)
+
+
+# ---------------------------------------------------------------------------
+# 39. Recovery flask charge income: Alchemist's Boon zero waste, fractional floor & unscaled instant Py == C
+# ---------------------------------------------------------------------------
+
+
+def test_recovery_flask_charge_income_boon_gate_fractional_floor_and_unscaled_instant_parity(gd, monkeypatch):
+    from poe2_engine import sim_native
+
+    arc = gd.find_gem("Arc")
+    assert optimizer._spirit_gem_zero_official_credit("Alchemist's Boon", arc, experimental_search=False) is True
+    assert optimizer._spirit_gem_zero_official_credit("Alchemist's Boon", arc, experimental_search=True) is False
+
+    # Instant Life Flask recovery is NOT scaled by recovery_mult (0.50), and fractional charges floor officially!
+    st_fl = _stats(
+        effective_dps=320_000.0, total_dps=320_000.0,
+        life=3_000.0, energy_shield=0.0,
+        phys_max_hit=5_200.0, min_ele_max_hit=15_000.0, fire_max_hit=15_000.0,
+        cold_max_hit=15_000.0, lightning_max_hit=15_000.0, chaos_max_hit=5_200.0,
+        recovery_flasks={
+            "life": {"capacity": 60.0, "cost": 15.0, "duration": 3.0, "amount": 1600.0, "gain": 0.4, "instant": 0.5, "regen": 0.0, "lasts": False},
+            "mana": {"capacity": 60.0, "cost": 15.0, "duration": 3.0, "amount": 600.0, "gain": 0.4, "instant": 0.25, "regen": 0.0, "lasts": False},
+        },
+    )
+    orig_avail = sim_native.is_available
+    orig_allowed = official_credit.allowed
+    for carry_frac in (False, True):
+        monkeypatch.setattr(
+            official_credit, "allowed",
+            (lambda r, c="", *a, **k: (r == "recovery_flask_charge_income" and c == "fractions_and_reduced_gain") or orig_allowed(r, c, *a, **k))
+            if carry_frac else orig_allowed,
+        )
+        monkeypatch.setattr(sim_native, "is_available", lambda: False)
+        py_b = sim.simulate_boss_encounter(st_fl, "map_boss_t15", runs=20, seed=9901, main_gem=arc, recovery_mult=0.50)
+        py_m = sim.simulate_map_run(st_fl, main_gem=arc, profile="waystone_t15", runs=10, seed=9902)
+        monkeypatch.setattr(sim_native, "is_available", orig_avail)
+        assert sim_native.is_available()
+        assert py_b == sim.simulate_boss_encounter(st_fl, "map_boss_t15", runs=20, seed=9901, main_gem=arc, recovery_mult=0.50)
+        assert py_m == sim.simulate_map_run(st_fl, main_gem=arc, profile="waystone_t15", runs=10, seed=9902)
+
+
+# ---------------------------------------------------------------------------
+# 40. Oil Barrage empowered supply: no multiplierChannelling=3, no Lingering Illusion / Profane Ritual waste
+# ---------------------------------------------------------------------------
+
+
+def test_oil_barrage_no_channelling_mult_no_lingering_illusion_or_profane_ritual_waste(gd):
+    ob_gem = gd.find_gem("Oil Barrage")
+    assert optimizer._spirit_gem_zero_official_credit("Lingering Illusion", ob_gem, experimental_search=False) is True
+    assert optimizer._spirit_gem_zero_official_credit("Lingering Illusion", ob_gem, experimental_search=True) is False
+    chosen = optimizer._pick_spirit_gems(gd, ob_gem, max_spirit=60, defense_profile="life_evasion")
+    assert all(g.name != "Lingering Illusion" for g in chosen)
+
+    # Screening config must NOT inject multiplierChannelling=3 on base Oil Barrage!
+    cfg = optimizer.infer_earned_config({}, ob_gem, [], [], eval_stats=_stats())
+    assert "multiplierChannelling" not in cfg
+
+    # Utility group picker must NOT auto-attach Profane Ritual onto Oil Barrage officially!
+    utils = optimizer._pick_utility_skill_groups(gd, ob_gem, one_button=False, spirit_gems=[])
+    assert all(
+        g.get("name", "").lower() != "profane ritual"
+        for grp in utils
+        for g in grp.get("gems", [])
+    )
+
+
+# ---------------------------------------------------------------------------
+# 41. Arbiter repeat contact timing: BEAM.fire de-mitigated (3838 -> 15352)
+# ---------------------------------------------------------------------------
+
+
+def test_arbiter_beam_fire_demitigated_raw_damage():
+    from poe2_engine import pinnacle
+
+    assert pinnacle.BEAM.fire == 15352
+    prof = pinnacle.arbiter_profile()
+    beam_hits = [
+        h for a in prof["attacks"] if a.get("opens") for h in a["hits"]
+    ]
+    assert any(h["fire"] == 15352 for h in beam_hits)
+

@@ -837,3 +837,70 @@ fn test_multi_group_full_dps_merges_hits_and_non_overlapping_ailments() {
     assert!(out_exotic.needs_oracle);
     assert_eq!(out_exotic.oracle_reasons, ORACLE_MULTI_FULL_DPS);
 }
+
+#[test]
+fn test_fake_hit_poison_skills_produce_nonzero_noncrit_poison_dps() {
+    let names = make_names();
+    let crit_mods = vec![
+        Mod::new(sid(&names, "CritChance"), ModType::Inc, 500.0, 0, 0, 0),
+        Mod::new(sid(&names, "CritMultiplier"), ModType::Base, 300.0, 0, 0, 0),
+    ];
+
+    // 1. Gas-cloud fake_hit (e.g. Gas Arrow / Gas Grenade / Poison Trap)
+    let mut gas_sk = ActiveSkillConfig::default();
+    gas_sk.base_min[0] = 100.0;
+    gas_sk.base_max[0] = 100.0;
+    gas_sk.base_time = 1.0;
+    gas_sk.base_crit = 10.0;
+    gas_sk.flags.attack = true;
+    gas_sk.flags.fake_hit = true;
+    gas_sk.flags.gas_cloud_poison = true;
+    gas_sk.flags.poison = true;
+
+    let mut env_gas = CalcEnv::new(
+        &names,
+        ModDB::from_mods(names.len(), crit_mods.clone(), vec![], vec![], vec![]),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        gas_sk.clone(),
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_gas = run_full_calc(&mut env_gas);
+    assert!(out_gas.poison_dps > 10.0, "gas cloud fake_hit must have nonzero poison DPS, got {}", out_gas.poison_dps);
+    assert_eq!(out_gas.crit_chance, 0.0, "fake_hit skill must never report crit chance");
+
+    // 2. Non-gas fake_hit poison burst (PoisonBurstArrowCloudPlayer: fake_hit=true, poison=true, gas_cloud_poison=false)
+    let mut burst_sk = gas_sk;
+    burst_sk.flags.gas_cloud_poison = false;
+    let mut env_burst_crit = CalcEnv::new(
+        &names,
+        ModDB::from_mods(names.len(), crit_mods, vec![], vec![], vec![]),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        burst_sk.clone(),
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let mut env_burst_nocrit = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        burst_sk,
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_burst_crit = run_full_calc(&mut env_burst_crit);
+    let out_burst_nocrit = run_full_calc(&mut env_burst_nocrit);
+    assert!(out_burst_crit.poison_dps > 10.0, "non-gas fake_hit poison must have nonzero poison DPS, got {}", out_burst_crit.poison_dps);
+    assert!(
+        (out_burst_crit.poison_dps - out_burst_nocrit.poison_dps).abs() < 1e-6,
+        "display_skill_poisons_without_hit must earn zero crit inflation: crit={} vs nocrit={}",
+        out_burst_crit.poison_dps,
+        out_burst_nocrit.poison_dps
+    );
+}

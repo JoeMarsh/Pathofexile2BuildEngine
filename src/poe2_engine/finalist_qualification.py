@@ -48,7 +48,7 @@ def build_fingerprint(evaluation: Any) -> dict[str, Any]:
     }
 
 
-STRUCTURE_FIELDS = ("supports", "socketGroups", "equipped", "usedPassives", "usedAscendancy", "weaponSetsUsed")
+STRUCTURE_FIELDS = ("supports", "socketGroups", "equipped", "usedPassives", "usedAscendancy", "weaponSetsUsed", "passiveNodeDigest")
 
 
 def xml_fingerprint(worker: Any, xml: str | bytes) -> dict[str, Any]:

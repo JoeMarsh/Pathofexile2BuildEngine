@@ -36,6 +36,7 @@ from poe2_engine.optimizer import (
     _pick_spirit_gems,
     _pick_utility_skill_groups,
     _solve_exact_minion_count,
+    _spirit_gem_zero_official_credit,
     infer_earned_config,
     is_lineage_allowed_for_tier,
     leaves_spirit_to_an_army,
@@ -3338,6 +3339,10 @@ def optimize_pob_xml(
                 for sp_nm in extra_spirit_names:
                     sp_o = gd.gems_by_name.get(sp_nm)
                     if sp_o is None or sp_o.is_support or sp_o.name.lower() in seen_sp or sp_o.name.lower() == main_gem.name.lower():
+                        continue
+                    if _spirit_gem_zero_official_credit(
+                        sp_nm, main_gem, eval_stats=cur_ev.stats if cur_ev.ok else None, offense_profile=off_prof_k
+                    ):
                         continue
                     if sp_nm.lower() == "ghost dance" and cur_evasion_k < 400.0:
                         continue

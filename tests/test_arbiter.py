@@ -29,7 +29,7 @@ def test_arbiter_shared_contract():
         assert all(move["chaos"] == move["cold"] == move["lightning"] == 0 for move in attack["hits"])
     slam = pinnacle.SWORD[0]
     assert slam.heavy and slam.phys == 1448 and slam.fire == 2483  # with the client's 35% cut for unique monsters
-    assert pinnacle.BEAM.fire == 3838, "measured on a player, so the cut is already in it"
+    assert pinnacle.BEAM.fire == 15352, "de-mitigated raw Fire hit from 3838 post-75%-res player damage"
     assert any(m["safeZone"] for a in profile["attacks"] for m in a["hits"])
     # Every attack that covers the arena deals the damage of the client's effectiveness 200 records.
     assert profile["corridor"]["fire"] == profile["seedChain"]["fire"] == pinnacle.OPENING[2].fire == 18736

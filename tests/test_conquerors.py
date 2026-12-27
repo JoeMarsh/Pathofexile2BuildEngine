@@ -157,18 +157,62 @@ def test_gas_arrow_recomputes_explosion_when_detonator_is_removed(data, profile,
         del field[key]
 
 
-def test_eviscerate_cannot_generate_its_initial_charge_from_its_own_hits(data):
+def test_eviscerate_cannot_generate_its_initial_charge_from_its_own_hits(data, monkeypatch):
+    from poe2_engine import official_credit
+    from poe2_engine.pob_runtime import GroupWitness
+
     class Worker:
         def evaluate_spec(self, spec):
+            enabled_names = {
+                g["name"]
+                for grp in spec.get("skills", [])
+                if grp.get("enabled", True)
+                for g in grp.get("gems", [])
+                if g.get("enabled", True)
+            }
+            witnesses = []
+            if "Greentusk Pair" in enabled_names:
+                witnesses.append(
+                    GroupWitness(
+                        index=3, label="Refill", gem_name="Engage",
+                        speed=2.0, hit_chance=100.0,
+                        frenzy_on_parried_consumption=3,
+                        applies_parried_on_hit=True,
+                        counts_as_consuming_parried=True,
+                    )
+                )
             return EvaluationResult.from_raw({
-                "ok": True, "stats": {"canParry": True, "critChance": 90, "speed": 10},
-            })
+                "ok": True,
+                "stats": {
+                    "canParry": True, "critChance": 90, "speed": 10,
+                    "frenzyCapacity": 3, "removableFrenzy": 3,
+                },
+            }) if not witnesses else EvaluationResult(
+                ok=True, character_level=90, class_name="", ascendancy_name="",
+                main_skill_name="Eviscerate", used_passives=0, used_ascendancy=0,
+                stats=EvaluationResult.from_raw({
+                    "ok": True,
+                    "stats": {
+                        "canParry": True, "critChance": 90, "speed": 10,
+                        "frenzyCapacity": 3, "removableFrenzy": 3,
+                    },
+                }).stats,
+                group_witnesses=witnesses,
+            )
 
     spec = {"skills": [{"gems": [{"name": "Eviscerate"}]}, {"gems": [{"name": "Sniper's Mark"}]}]}
     gem = data.find_gem("Eviscerate")
     report = verify_build_spec(Worker(), data, spec, gem)
     assert "eviscerate_without_frenzy_source" in report.hard_violations
+    # Buckler-Parry (Engage) alone is unverified officially (eviscerate_frenzy_supply),
+    # and passes when explicitly allowed or with a witnessed independent Greentusk-pair refill.
     spec["skills"].append({"gems": [{"name": "Engage"}]})
+    assert "eviscerate_without_frenzy_source" in verify_build_spec(Worker(), data, spec, gem).hard_violations
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda r, *a, **kw: True if r == "eviscerate_frenzy_supply" else orig_allowed(r, *a, **kw))
+    assert verify_build_spec(Worker(), data, spec, gem).valid
+    monkeypatch.setattr(official_credit, "allowed", orig_allowed)
+    spec["skills"].append({"gems": [{"name": "Greentusk Pair"}]})
     assert verify_build_spec(Worker(), data, spec, gem).valid
     spec["skills"][-1]["gems"][0]["enabled"] = False
     assert not verify_build_spec(Worker(), data, spec, gem).valid
@@ -192,6 +236,7 @@ def test_reference_audit_flags_consumed_parry_and_ignores_inert_companion(monkey
 
     monkeypatch.setattr(audit, "PoBWorker", Worker)
     xml = "<PathOfBuilding2></PathOfBuilding2>"
-    assert audit.audit_reference_pob(xml, cache_dir=tmp_path).potential_padding_flags == ["parryActive"]
+    # Officially, Buckler Parry (Engage) is NOT an earned Frenzy source for Eviscerate -> both parryActive & useFrenzyCharges flag!
+    assert set(audit.audit_reference_pob(xml, cache_dir=tmp_path).potential_padding_flags) == {"parryActive", "useFrenzyCharges"}
     config["parryActive"] = False
-    assert not audit.audit_reference_pob(xml, cache_dir=tmp_path).potential_padding_flags
+    assert audit.audit_reference_pob(xml, cache_dir=tmp_path).potential_padding_flags == ["useFrenzyCharges"]

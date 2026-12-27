@@ -110,10 +110,11 @@ DOWNTIME = 10.
 ATTACK = 353.67 * 4.5 * RARITY_DAMAGE
 SPELL = spell_unit(LEVEL) * RARITY_DAMAGE
 NUKE = round(SPELL * 200)
-# The opening beam has no identified client record. This is the life one player lost to a one second touch
-# at level 74, scaled to level 82. It is a lower bound because that player's resistance is unknown.
-# It was measured, so the rarity cut is already in it.
-BEAM = Move("Fire beam", "", 1, .85, 3.5, 2.5, fire=round(3035 * 353.67 / 279.68), heavy=True)
+# The opening beam has no identified client record. One Lv74 player lost 3,035 life to a 1 s touch
+# (`docs/research/arbiter.md`); scaling to Lv82 gives 3,838 post-mitigation life loss. Passing that
+# post-mitigation number as raw Fire damage cut beam damage ~4x on 75% Fire Res builds (~959 taken).
+# De-mitigating at capped 75% Fire Res (`* 4`) gives 15,352 raw Fire so 75% Fire Res takes 3,838.
+BEAM = Move("Fire beam", "", 1, .85, 3.5, 2.5, fire=round(3035 * 353.67 / 279.68) * 4, heavy=True)
 OPENING = (
     Move("Fireball impact", "GSDemonClawBossFireballImpact", 1, .9, 2.1, 1.8, fire=round(SPELL * 4.5)),
     Move("Wing bombs", "MPSDemonClawBossWingBombsMini", 1, 1.1, 2.7, 2.1, fire=round(SPELL * 4.5)),

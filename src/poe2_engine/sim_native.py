@@ -39,7 +39,7 @@ except Exception:  # pragma: no cover - Pyodide / restricted runtimes
     ctypes = None  # type: ignore[assignment]
     _HAS_CTYPES = False
 
-EXPECTED_ABI_VERSION = 4
+EXPECTED_ABI_VERSION = 5
 MT_N = 624
 MAX_SCRIPT_ACTIONS = 16
 MAX_ACTION_HITS = 10
@@ -339,6 +339,11 @@ if _HAS_CTYPES:
             ("clip_consume_factor", c_double),
             ("clip_head_start", c_int32),
             ("_pad_clip", c_int32),
+
+            ("es_loss_ps", c_double),
+            ("life_flask_instant_amt", c_double),
+            ("conv_early_end_resumes_cd", c_int32),
+            ("_pad_v5", c_int32),
         ]
 
     class BossTrialResult(Structure):
@@ -606,6 +611,12 @@ if _HAS_CTYPES:
             ("stats_clip_cycle_s", c_double),
             ("rare_clip_window", c_double),
             ("rare_clip_cycle_s", c_double),
+
+            ("rare_sacrifice", c_double),
+            ("rare_es_sac_thresh", c_double),
+            ("rare_es_sac_div", c_double),
+            ("conv_early_end_resumes_cd", c_int32),
+            ("flask_carry_fractions", c_int32),
         ]
 
     class MapRunResult(Structure):
@@ -776,6 +787,9 @@ if _HAS_CTYPES:
             ("rare_leech_left_mana", c_double),
             ("rare_paid_ov", c_double),
             ("rare_ll_full_factor", c_double),
+            ("rare_sacrifice", c_double),
+            ("rare_es_sac_thresh", c_double),
+            ("rare_es_sac_div", c_double),
         ]
 
     class MapOptionTemplateC(Structure):
@@ -1409,9 +1423,12 @@ def boss_trial_loop_c(
     life_remnant_gain: float,
     life_spend_ps: float,
     es_sacrifice_ps: float,
+    es_loss_ps: float = 0.0,
     es_cost_drain_ps: float,
     pays_es: bool,
     es_pause: float = 0.0,
+    life_flask_instant_amt: float | None = None,
+    conv_early_end_resumes_cd: bool = False,
     self_ignite_dps: float,
     max_infernal_flame: float,
     conv: Any,
@@ -1597,10 +1614,17 @@ def boss_trial_loop_c(
     p.life_remnant_gain = float(life_remnant_gain)
     p.life_spend_ps = float(life_spend_ps)
     p.es_sacrifice_ps = float(es_sacrifice_ps)
+    p.es_loss_ps = float(es_loss_ps)
     p.es_sacrifice_pct_on_cast = float(stats.es_sacrifice_pct_on_cast)
     p.es_sacrifice_more = float(stats.es_sacrifice_more)
     p.es_cost_drain_ps = float(es_cost_drain_ps)
     p.es_pause = float(es_pause)
+    p.life_flask_instant_amt = float(
+        life_flask_instant_amt
+        if life_flask_instant_amt is not None
+        else (float(lf.instant) * float(life_flask_total) / max(0.10, float(rec_m)))
+    )
+    p.conv_early_end_resumes_cd = 1 if conv_early_end_resumes_cd else 0
     p.self_ignite_dps = float(self_ignite_dps)
     p.max_infernal_flame = float(max_infernal_flame)
     p.infernal_nuke = (max_life + max_es) * max(0.10, 1.0 - min(90.0, float(stats.fire_res)) / 100.0)
@@ -1862,6 +1886,7 @@ def prepare_boss_from_prepared(
     opening_shrouds_default: int,
     cooldown_mult: float = 1.0,
     clips: Any = None,
+    conv_early_end_resumes_cd: bool = False,
     _checked: bool = False,
 ) -> PreparedBossNative | None:
     """Build a reusable `PreparedBossNative` directly from `sim._PreparedBossSetup`."""
@@ -2010,10 +2035,13 @@ def prepare_boss_from_prepared(
     p.life_remnant_gain = prep.life_remnant_gain
     p.life_spend_ps = prep.life_spend_ps
     p.es_sacrifice_ps = prep.es_sacrifice_ps
+    p.es_loss_ps = float(getattr(prep, "es_loss_ps", 0.0) or 0.0)
     p.es_sacrifice_pct_on_cast = float(stats.es_sacrifice_pct_on_cast)
     p.es_sacrifice_more = float(stats.es_sacrifice_more)
     p.es_cost_drain_ps = prep.es_cost_drain_ps
     p.es_pause = prep.es_pause
+    p.life_flask_instant_amt = float(prep.life_flask_base * float(lf.instant))
+    p.conv_early_end_resumes_cd = 1 if conv_early_end_resumes_cd else 0
     p.self_ignite_dps = prep.self_ignite_dps
     p.max_infernal_flame = prep.max_infernal_flame
     p.infernal_nuke = (prep.max_life + prep.max_es) * prep.fire_nuke_mult
@@ -2351,7 +2379,12 @@ def prepare_map_run_native(
     rare_inc_dmg_mult: float,
     rare_upfront: float,
     rare_life_drain: float,
+    rare_sacrifice: float = 0.0,
+    rare_es_sac_thresh: float = 0.0,
+    rare_es_sac_div: float = 1.0,
     rare_es_drain: float,
+    conv_early_end_resumes_cd: bool = False,
+    flask_carry_fractions: bool = False,
     rare_use_s: float,
     rare_crits: tuple[float, float, int],
     rare_fresh: tuple[float, list[float]] | None,
@@ -2564,7 +2597,12 @@ def prepare_map_run_native(
     p.rare_inc_dmg_mult = float(rare_inc_dmg_mult)
     p.rare_upfront = float(rare_upfront)
     p.rare_life_drain = float(rare_life_drain)
+    p.rare_sacrifice = float(rare_sacrifice)
+    p.rare_es_sac_thresh = float(rare_es_sac_thresh)
+    p.rare_es_sac_div = float(rare_es_sac_div)
     p.rare_es_drain = float(rare_es_drain)
+    p.conv_early_end_resumes_cd = 1 if conv_early_end_resumes_cd else 0
+    p.flask_carry_fractions = 1 if flask_carry_fractions else 0
     p.rare_pays_es = 1 if (rare_source.es_cost > 0 or rare_source.es_per_second_cost > 0) else 0
     p.rare_clip_bonus = float(rare_source.clip_bonus)
     _rc_win, _rc_cyc = _clip_cold_params(rare_source)
@@ -3076,6 +3114,9 @@ def _pack_rare_bundle_template(rb: Any) -> RareBundleTemplateC | None:
     out.rare_has_paid_ov = 1 if rs.paid_overflow_fraction is not None else 0
     out.rare_paid_ov = float(rs.paid_overflow_fraction or 0.0)
     out.rare_ll_full_factor = float(rs.life_leech_full_factor)
+    out.rare_sacrifice = float(getattr(rb, "rare_sacrifice", 0.0) or 0.0)
+    out.rare_es_sac_thresh = float(getattr(rb, "rare_es_sac_thresh", 0.0) or 0.0)
+    out.rare_es_sac_div = float(getattr(rb, "rare_es_sac_div", 1.0) or 1.0)
     return out
 
 
@@ -3089,6 +3130,8 @@ def pack_map_option_template(
     init_shrouds: int,
     gc: dict[str, Any],
     boss_tpl_idx: int,
+    conv_early_end_resumes_cd: bool = False,
+    flask_carry_fractions: bool = False,
 ) -> MapOptionTemplateC | None:
     """Pack a suite-invariant `sim._PreparedMapOption` into a C `MapOptionTemplateC`."""
     pf_len = len(mprep.pack_fresh[1]) if mprep.pack_fresh else 0
@@ -3257,6 +3300,8 @@ def pack_map_option_template(
     p.ghost_shroud_cap = int(getattr(mprep, "ghost_shroud_cap", 3) or 3)
     p.ghost_shroud_interval = float(getattr(mprep, "ghost_shroud_base_interval", 10.1) or 10.1)
     p.ghost_timer_runs_at_cap = 1 if getattr(mprep, "ghost_timer_runs_at_cap", False) else 0
+    p.conv_early_end_resumes_cd = 1 if conv_early_end_resumes_cd else 0
+    p.flask_carry_fractions = 1 if flask_carry_fractions else 0
 
     tpl.engage_dist_mult = float(mprep.engage_dist_mult)
     tpl.base_move_mps = float(mprep.base_move_mps)
@@ -3316,6 +3361,7 @@ def pack_boss_suite_template(
     gc: dict[str, Any],
     opening_shrouds_default: int,
     clips: Any = None,
+    conv_early_end_resumes_cd: bool = False,
 ) -> BossSuiteTemplateC | None:
     """Pack a suite-invariant map boss `_PreparedBossSetup` into a C `BossSuiteTemplateC`."""
     if bp_base.script:
@@ -3332,6 +3378,7 @@ def pack_boss_suite_template(
         gc=gc,
         opening_shrouds_default=opening_shrouds_default,
         clips=clips,
+        conv_early_end_resumes_cd=conv_early_end_resumes_cd,
         _checked=True,
     )
     if nat is None:

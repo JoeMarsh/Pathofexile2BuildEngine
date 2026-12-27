@@ -770,7 +770,8 @@ def test_conditional_backflip_is_not_a_defensive_witness(skill):
         assert _compute_exposure_profile(stats, None, 1, geometry=candidate) == _compute_exposure_profile(stats, None, 1, geometry=neutral)
 
 
-def test_a_burst_around_the_player_reaches_the_near_side_of_the_pack():
+def test_a_burst_around_the_player_reaches_the_near_side_of_the_pack(monkeypatch):
+    from poe2_engine import official_credit
     from poe2_engine.sim import _burst_reach, _pack_range, _skill_coverage_factor
     from poe2_engine.skill_geometry import PACK_FROM_PLAYER_M, resolve_skill_geometry
 
@@ -790,6 +791,11 @@ def test_a_burst_around_the_player_reaches_the_near_side_of_the_pack():
     blast = resolve_skill_geometry("Flameblast", aoe_mod=1.0)
     assert (blast.radius_m, blast.range_m, _pack_range(blast)) == (6.0, 6.0, PACK_FROM_PLAYER_M)
     assert reached("Ice Nova") < reached("Flameblast") and reached("Ice Nova") < reached("Ice Nova", 2.0)
+    # Bone Cage walk-in expansion (bone_cage_walk_in) is gated officially to direct ring reach (_burst_around_player(2.8))
+    # and grants walk-in expansion only when official_credit.allowed permits burst_around_player_contact/bone_cage_walk_in.
+    assert reached("Bone Cage", speed=1.0) == pytest.approx(reached("Bone Cage", speed=4.0))
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda r, c, **kw: True if (r == "burst_around_player_contact" and c == "bone_cage_walk_in") else orig_allowed(r, c, **kw))
     assert reached("Bone Cage", speed=1.0) == pytest.approx(2.95, abs=0.15), "a ring of 2.8 m that monsters walk into"
     assert reached("Bone Cage", speed=4.0) < reached("Bone Cage", speed=1.0), "a new ring replaces the last one"
 
@@ -798,7 +804,8 @@ def test_a_burst_around_the_player_reaches_the_near_side_of_the_pack():
         assert reached(name) == pytest.approx(before, abs=0.01), name
 
 
-def test_a_burst_at_the_first_monster_reaches_less_than_one_put_on_a_place():
+def test_a_burst_at_the_first_monster_reaches_less_than_one_put_on_a_place(monkeypatch):
+    from poe2_engine import official_credit
     from poe2_engine.sim import PIERCED_IN_A_PACK, _burst_reach, _first_met_reach, _skill_coverage_factor
     from poe2_engine.skill_geometry import FIRST_MONSTER_BURSTS, resolve_skill_geometry
 
@@ -822,10 +829,14 @@ def test_a_burst_at_the_first_monster_reaches_less_than_one_put_on_a_place():
     # The fragments already pay most of their volley on each monster, so neither their number nor their Pierce adds reach.
     volley = _base_stats(projectile_count=12.0, pierce_count=4.0, can_shotgun=True)
     assert _skill_coverage_factor(None, 1.0, volley, resolve_skill_geometry("Fragmentation Rounds", aoe_mod=1.0)) == PIERCED_IN_A_PACK
-    # With a paid refill every lance has its Frenzy Charge, and the fragments explode over 2.6 m.
+    # With a paid refill every lance has its Frenzy Charge: officially charged_lance_explosion is gated (stays at PIERCED_IN_A_PACK);
+    # when allowed() enables charged_lance_explosion, the fragments explode over 2.6 m.
     lance = resolve_skill_geometry("Glacial Lance", aoe_mod=1.0)
     plain = _base_stats(pierce_count=100.0)
     assert _skill_coverage_factor(None, 1.0, plain, lance) == PIERCED_IN_A_PACK
+    assert _skill_coverage_factor(None, 1.0, replace(plain, use_setup_seconds=0.4), lance) == PIERCED_IN_A_PACK
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda r, c, **kw: True if (r == "pack_reach_per_use" and c == "charged_lance_explosion") else orig_allowed(r, c, **kw))
     assert _skill_coverage_factor(None, 1.0, replace(plain, use_setup_seconds=0.4), lance) == pytest.approx(_burst_reach(2.6) + 0.5)
     # Where the calculator prices the part with the area, it reports the radius of that part, and the reach stays.
     for name, radius in (("Ice Shards", 2.5), ("Explosive Spear", 2.8), ("Stormcaller Arrow", 2.5), ("Frost Darts", 1.8),
@@ -872,7 +883,8 @@ def test_a_slam_reaches_what_stands_in_front_of_the_player():
         assert reached(name)[0] == pytest.approx(before, abs=0.01), name
 
 
-def test_a_second_skill_for_packs_reaches_what_one_use_hits():
+def test_a_second_skill_for_packs_reaches_what_one_use_hits(monkeypatch):
+    from poe2_engine import official_credit
     from poe2_engine.sim import _burst_reach, _skill_coverage_factor
     from poe2_engine.skill_geometry import AIMED_BURSTS, resolve_skill_geometry
 
@@ -882,14 +894,21 @@ def test_a_second_skill_for_packs_reaches_what_one_use_hits():
             change["radius_m" if geo.radius_m else "secondary_radius_m"] = radius
         return _skill_coverage_factor(None, 1.0, stats, replace(geo, **change))
 
-    # Eight over the uses until the monsters of 58 filmed 1.0 fights are dead, for hits that kill. The lowest and the
-    # highest count over the ways to aim, the time between uses and, for the oil, where the shots stop.
+    # Eight over the uses until the monsters of 58 filmed 1.0 fights are dead, for hits that kill.
+    # Rolling Magma's multi-bounce (rolling_magma_bounces) is gated officially to single-impact _burst_reach
+    # and earns multi-bounce reach when allowed() permits pack_reach_per_use/rolling_magma_bounces.
     for name, radius, low, high in (
             ("Comet", 1.8, 3.2, 3.4), ("Comet", 2.8, 4.2, 4.6), ("Fireball", 1.2, 1.8, 2.15), ("Fireball", 1.7, 2.25, 2.65),
             ("Fireball", 2.3, 2.9, 3.2), ("Oil Barrage", 1.4, 2.4, 3.3), ("Oil Barrage", 2.1, 3.1, 4.1),
-            ("Rolling Magma", 1.1, 3.2, 3.35), ("Rolling Magma", 1.4, 3.6, 3.8), ("Rolling Magma", 1.8, 4.2, 4.35),
             ("Molten Blast", 1.2, 2.2, 3.15), ("Molten Blast", 1.6, 2.65, 3.55)):
         assert low <= reached(name, radius) <= high, (name, radius)
+    assert reached("Rolling Magma", 1.4) == pytest.approx(_burst_reach(1.4))
+    orig_allowed = official_credit.allowed
+    monkeypatch.setattr(official_credit, "allowed", lambda r, c, **kw: True if (r == "pack_reach_per_use" and c == "rolling_magma_bounces") else orig_allowed(r, c, **kw))
+    for name, radius, low, high in (
+            ("Rolling Magma", 1.1, 3.2, 3.35), ("Rolling Magma", 1.4, 3.6, 3.8), ("Rolling Magma", 1.8, 4.2, 4.35)):
+        assert low <= reached(name, radius) <= high, (name, radius)
+    monkeypatch.setattr(official_credit, "allowed", orig_allowed)
 
     # Less area reaches less, also below the 1.3 m that Rolling Magma got for free. Half of the builds use Concentrated Area.
     for name in ("Comet", "Fireball", "Oil Barrage", "Rolling Magma", "Molten Blast"):
@@ -902,7 +921,7 @@ def test_a_second_skill_for_packs_reaches_what_one_use_hits():
     assert shots == [pytest.approx(_burst_reach(2.1))] * 3, "every shot hits the same monsters and is in the damage"
     assert reached("Oil Barrage", stats=_base_stats(projectile_count=3.0, chain_count=1.0)) > shots[0], "a chain moves on"
 
-    # Not counted, or right as they were: these reach what they did before.
-    for name, before in (("Ball Lightning", 4.25), ("Explosive Shot", 4.75), ("Firestorm", 6.72), ("Explosive Grenade", 5.33),
+    # Ball Lightning no longer earns unpaid 2.6 m Fire-Infused explosion radius (uses base 1.6 m arc radius -> 3.25).
+    for name, before in (("Ball Lightning", 3.25), ("Explosive Shot", 4.75), ("Firestorm", 6.72), ("Explosive Grenade", 5.33),
                          ("Rain of Arrows", 7.48), ("Volcano", 2.5)):
         assert reached(name) == pytest.approx(before, abs=0.01), name

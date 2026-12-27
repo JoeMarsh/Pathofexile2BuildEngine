@@ -1,11 +1,11 @@
 //! Kernel C: Bit-exact port of `_sim_kernel.c::map_run_packs_and_rares_c`.
 
 use crate::kernel_a::{hit_and_burn, whole_uses, PyFloatSum};
-use crate::math::{ceil_f64, sqrt_f64};
+use crate::math::{ceil_f64, floor_f64, sqrt_f64};
 use crate::mt19937::MTState;
 use crate::types::{
     apply_hit_damage, burn_fresh_target, cold_clip, flask_fraction, mitigate_hit, recover_life,
-    MapPlanPackC, MapRunParams, MapRunResult,
+    MapPlanPackC, MapRunParams, MapRunResult, MAX_FRESH_BURNS,
 };
 
 #[inline]
@@ -59,6 +59,7 @@ struct MapLiveState {
     ghost_regen_timer: f64,
     conv_cd_map: f64,
     conv_active: f64,
+    conv_cd_pause_map: f64,
     es_recharge_delay: f64,
     ton_timer_map: f64,
     life_flask_charges: f64,
@@ -271,6 +272,8 @@ fn map_handle_death(p: &MapRunParams, st: &mut MapLiveState, cause_code: i32) ->
         st.ghost_shrouds = p.init_ghost_shrouds;
         st.ghost_shroud_timer = 0.0;
         st.ghost_regen_timer = 0.0;
+        st.conv_active = 0.0;
+        st.conv_cd_pause_map = 0.0;
         return true;
     }
     st.dead = true;
@@ -351,13 +354,16 @@ fn map_advance_rare(
         st.es_recharge_delay = 0.0;
     }
 
-    let mut cd_step = dt - st.conv_active;
-    if cd_step < 0.0 {
-        cd_step = 0.0;
+    let cd_step = dt - st.conv_cd_pause_map;
+    if cd_step > 0.0 {
+        st.conv_cd_map -= cd_step;
+        if st.conv_cd_map < 0.0 {
+            st.conv_cd_map = 0.0;
+        }
     }
-    st.conv_cd_map -= cd_step;
-    if st.conv_cd_map < 0.0 {
-        st.conv_cd_map = 0.0;
+    st.conv_cd_pause_map -= dt;
+    if st.conv_cd_pause_map < 0.0 {
+        st.conv_cd_pause_map = 0.0;
     }
     st.conv_active -= dt;
     if st.conv_active < 0.0 {
@@ -398,6 +404,7 @@ fn map_advance_rare(
     if p.chaos_immune == 0 {
         let mut life_gain = p.rare_life_income * attacking * attack_fraction;
         life_gain += p.life_recharge_map_ps * recharge_s;
+        let mut inst_gain = 0.0;
         if p.no_life_flask_recovery == 0 {
             life_gain += p.passive_life_regen * dt;
             if p.has_time_of_need != 0 {
@@ -413,7 +420,7 @@ fn map_advance_rare(
             {
                 st.life_flask_charges -= p.lf_cost;
                 *flask_left = p.lf_duration;
-                life_gain += p.life_flask_total * p.lf_instant;
+                inst_gain += p.life_flask_total * p.lf_instant;
             }
             let fstep = if dt < *flask_left { dt } else { *flask_left };
             life_gain += p.life_flask_total * (1.0 - p.lf_instant) * fstep / p.lf_duration;
@@ -425,7 +432,7 @@ fn map_advance_rare(
         let nl = recover_life(
             st.life,
             p.max_life,
-            life_gain * p.sc_rec - extra_life_ps * attacking,
+            inst_gain + life_gain * p.sc_rec - extra_life_ps * attacking,
             p.rare_life_leech_rate * attacking * attack_fraction * p.sc_rec,
             p.rare_ll_overflow != 0,
             p.rare_has_paid_ov != 0,
@@ -454,6 +461,9 @@ fn map_advance_rare(
         st.es = if p.es_cap < ne { p.es_cap } else { ne };
         if st.es >= p.es_cap {
             st.conv_active = 0.0;
+            if p.conv_early_end_resumes_cd != 0 {
+                st.conv_cd_pause_map = 0.0;
+            }
         }
     }
 
@@ -495,6 +505,7 @@ pub fn map_run_packs_and_rares(
         ghost_regen_timer: 0.0,
         conv_cd_map: 0.0,
         conv_active: 0.0,
+        conv_cd_pause_map: 0.0,
         es_recharge_delay: 0.0,
         ton_timer_map: 0.0,
         life_flask_charges: if p.no_life_flask_recovery != 0 {
@@ -861,8 +872,11 @@ pub fn map_run_packs_and_rares(
         let dt_step = t_clear + step_travel;
         if p.uses_mana != 0 {
             if st.mana_flask_charges < p.mf_capacity || p.mana_charge_loss != 0 {
-                let nmc =
-                    st.mana_flask_charges + p.mf_gain * (mobs as f64) * flask_gain + p.mf_regen * dt_step;
+                let mut m_inc = p.mf_gain * (mobs as f64) * flask_gain;
+                if p.flask_carry_fractions == 0 {
+                    m_inc = floor_f64(m_inc);
+                }
+                let nmc = st.mana_flask_charges + m_inc + p.mf_regen * dt_step;
                 st.mana_flask_charges = if p.mf_capacity < nmc {
                     p.mf_capacity
                 } else {
@@ -928,10 +942,23 @@ pub fn map_run_packs_and_rares(
                 st.life = if cap_l < nl { cap_l } else { nl };
             }
         }
-        if st.conv_cd_map > 0.0 {
-            st.conv_cd_map -= dt_step;
+        let cd_w = dt_step - st.conv_cd_pause_map;
+        if cd_w > 0.0 && st.conv_cd_map > 0.0 {
+            st.conv_cd_map -= cd_w;
             if st.conv_cd_map < 0.0 {
                 st.conv_cd_map = 0.0;
+            }
+        }
+        if st.conv_cd_pause_map > 0.0 {
+            st.conv_cd_pause_map -= dt_step;
+            if st.conv_cd_pause_map < 0.0 {
+                st.conv_cd_pause_map = 0.0;
+            }
+        }
+        if st.conv_active > 0.0 {
+            st.conv_active -= dt_step;
+            if st.conv_active < 0.0 {
+                st.conv_active = 0.0;
             }
         }
 
@@ -984,9 +1011,11 @@ pub fn map_run_packs_and_rares(
             }
             if p.no_life_flask_recovery == 0 {
                 if st.life_flask_charges < p.lf_capacity || p.life_charge_loss != 0 {
-                    let nlc = st.life_flask_charges
-                        + p.lf_gain * (mobs as f64) * flask_gain
-                        + p.lf_regen * dt_step;
+                    let mut l_inc = p.lf_gain * (mobs as f64) * flask_gain;
+                    if p.flask_carry_fractions == 0 {
+                        l_inc = floor_f64(l_inc);
+                    }
+                    let nlc = st.life_flask_charges + l_inc + p.lf_regen * dt_step;
                     st.life_flask_charges = if p.lf_capacity < nlc {
                         p.lf_capacity
                     } else {
@@ -1000,10 +1029,14 @@ pub fn map_run_packs_and_rares(
                     } else {
                         st.life
                     };
-                    let fheal = st.life
-                        + p.life_flask_total
-                            * p.sc_rec
-                            * flask_fraction(p.lf_instant, p.lf_duration, dt_step);
+                    let grad_f = if dt_step < p.lf_duration {
+                        dt_step / p.lf_duration
+                    } else {
+                        1.0
+                    };
+                    let lf_heal = p.life_flask_total * p.lf_instant
+                        + p.life_flask_total * (1.0 - p.lf_instant) * grad_f * p.sc_rec;
+                    let fheal = st.life + lf_heal;
                     st.life = if cap_l < fheal { cap_l } else { fheal };
                 }
             }
@@ -1082,8 +1115,15 @@ pub fn map_run_packs_and_rares(
         };
         for _r_idx in 0..p.num_rares {
             let r_hp = p.rare_hp * p.sc_rare_hp * rng.uniform(0.85, 1.25);
+            let mut eff_rare_dps = p.rare_dps;
+            if p.rare_sacrifice > 0.0 && p.rare_es_sac_div > 1.0 && st.es < p.rare_es_sac_thresh {
+                eff_rare_dps /= p.rare_es_sac_div;
+                if eff_rare_dps < 1.0 {
+                    eff_rare_dps = 1.0;
+                }
+            }
             let mut est_rare = cold_clip(
-                r_hp / p.rare_dps,
+                r_hp / eff_rare_dps,
                 travel_t / (denom_packs as f64),
                 p.rare_clip_bonus,
                 p.rare_clip_window,
@@ -1094,12 +1134,27 @@ pub fn map_run_packs_and_rares(
             }
             if p.has_rare_fresh != 0 {
                 let n_burns = p.n_rare_fresh_burns.max(0) as usize;
+                let r_scale = if p.rare_dps > 0.0 {
+                    eff_rare_dps / p.rare_dps
+                } else {
+                    1.0
+                };
+                let rf_hit = (p.rare_dps * p.rare_use_s * p.rare_fresh_hit_share) * r_scale;
+                let mut scaled_burns = [0.0f64; MAX_FRESH_BURNS];
+                let burns_slice: &[f64] = if r_scale != 1.0 {
+                    for bi in 0..n_burns {
+                        scaled_burns[bi] = p.rare_fresh_burns[bi] * r_scale;
+                    }
+                    &scaled_burns[..n_burns]
+                } else {
+                    &p.rare_fresh_burns[..n_burns]
+                };
                 let (hb_best, _hb_atk) = match hit_and_burn(
                     0.35,
                     p.rare_use_s,
                     r_hp,
-                    p.rare_dps * p.rare_use_s * p.rare_fresh_hit_share,
-                    &p.rare_fresh_burns[..n_burns],
+                    rf_hit,
+                    burns_slice,
                     p.rare_ailment_seconds,
                     1.0,
                     0.0,
@@ -1251,13 +1306,25 @@ pub fn map_run_packs_and_rares(
                         net_mana,
                         &mut flask_left,
                     );
-                    st.conv_cd_map = p.conv_cooldown;
-                    st.conv_active = if st.es < p.max_es {
-                        p.conv_duration
+                    if st.life <= 0.0 {
+                        if !map_handle_death(p, &mut st, 3) {
+                            break;
+                        }
                     } else {
-                        0.0
-                    };
-                    st.es_recharge_delay = 0.0;
+                        st.conv_cd_map = p.conv_cooldown;
+                        st.conv_active = if st.es < p.max_es {
+                            p.conv_duration
+                        } else {
+                            0.0
+                        };
+                        st.conv_cd_pause_map =
+                            if st.es < p.max_es || p.conv_early_end_resumes_cd == 0 {
+                                p.conv_duration
+                            } else {
+                                0.0
+                            };
+                        st.es_recharge_delay = 0.0;
+                    }
                 }
                 atk_t += rng.uniform(1.15, 1.75) / p.sc_mspd;
                 swing_idx += 1;
@@ -1292,13 +1359,16 @@ pub fn map_run_packs_and_rares(
                 st.es_recharge_delay = 0.0;
             }
 
-            let mut cd_step = step_travel - st.conv_active;
-            if cd_step < 0.0 {
-                cd_step = 0.0;
+            let cd_step = step_travel - st.conv_cd_pause_map;
+            if cd_step > 0.0 {
+                st.conv_cd_map -= cd_step;
+                if st.conv_cd_map < 0.0 {
+                    st.conv_cd_map = 0.0;
+                }
             }
-            st.conv_cd_map -= cd_step;
-            if st.conv_cd_map < 0.0 {
-                st.conv_cd_map = 0.0;
+            st.conv_cd_pause_map -= step_travel;
+            if st.conv_cd_pause_map < 0.0 {
+                st.conv_cd_pause_map = 0.0;
             }
             st.conv_active -= step_travel;
             if st.conv_active < 0.0 {
@@ -1343,9 +1413,14 @@ pub fn map_run_packs_and_rares(
                         p.rare_leech_left_life,
                         step_travel,
                     );
+                let mut inst_r = 0.0;
                 if p.no_life_flask_recovery == 0 {
                     life_gain += p.passive_life_regen * step_travel + p.rare_life_on_kill;
-                    let nlc = st.life_flask_charges + p.lf_gain * FLASK_RARE * p.flask_mult;
+                    let mut rl_inc = p.lf_gain * FLASK_RARE * p.flask_mult;
+                    if p.flask_carry_fractions == 0 {
+                        rl_inc = floor_f64(rl_inc);
+                    }
+                    let nlc = st.life_flask_charges + rl_inc;
                     st.life_flask_charges = if p.lf_capacity < nlc {
                         p.lf_capacity
                     } else {
@@ -1357,7 +1432,7 @@ pub fn map_run_packs_and_rares(
                     {
                         st.life_flask_charges -= p.lf_cost;
                         flask_left = p.lf_duration;
-                        life_gain += p.life_flask_total * p.lf_instant;
+                        inst_r += p.life_flask_total * p.lf_instant;
                     }
                     let fstep = if step_travel < flask_left {
                         step_travel
@@ -1371,7 +1446,7 @@ pub fn map_run_packs_and_rares(
                 } else {
                     st.life
                 };
-                let nl = st.life + life_gain * p.sc_rec;
+                let nl = st.life + inst_r + life_gain * p.sc_rec;
                 st.life = if cap_l < nl { cap_l } else { nl };
             }
             if p.max_es > 0.0 {
@@ -1397,6 +1472,9 @@ pub fn map_run_packs_and_rares(
                 st.es = if p.es_cap < ne { p.es_cap } else { ne };
                 if st.es >= p.es_cap {
                     st.conv_active = 0.0;
+                    if p.conv_early_end_resumes_cd != 0 {
+                        st.conv_cd_pause_map = 0.0;
+                    }
                 }
                 if map_needs_rest(p, &st) {
                     let stall_rare_es = (if st.es_recharge_delay > 0.0 {
@@ -1417,7 +1495,11 @@ pub fn map_run_packs_and_rares(
                 }
             }
             if p.uses_mana != 0 {
-                let nmc = st.mana_flask_charges + p.mf_gain * FLASK_RARE * p.flask_mult;
+                let mut rm_inc = p.mf_gain * FLASK_RARE * p.flask_mult;
+                if p.flask_carry_fractions == 0 {
+                    rm_inc = floor_f64(rm_inc);
+                }
+                let nmc = st.mana_flask_charges + rm_inc;
                 st.mana_flask_charges = if p.mf_capacity < nmc {
                     p.mf_capacity
                 } else {

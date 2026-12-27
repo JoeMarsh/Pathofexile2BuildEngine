@@ -139,10 +139,29 @@ def requires_crystal_break(gem) -> bool:
     return getattr(gem, "granted_effect_id", "") == "FrozenLocusPlayer" or getattr(gem, "name", "") == "Frozen Locus"
 
 
-def requires_corpse(gem) -> bool:
+_CORPSE_ONLY_EFFECT_IDS = frozenset({
+    "DetonateDeadPlayer",
+    "CorpseCloudPlayer",
+    "CorpsewadeCorpseCloudPlayer",
+    "VolatileDeadPlayer",
+    "CorpseBeetlesPlayer",
+    "ProfaneRitualPlayer",
+    "BitterDeadPlayer",
+    "TriggeredXibaquasRendingPlayer",
+    "TriggeredFieryDeathPlayer",
+    "InfernalCryCorpseExplosionPlayer",
+    "TriggeredInfernalEmpowermentExplosionPlayer",
+})
+
+
+def requires_corpse(gem, *, has_power_charge_supply: bool = False) -> bool:
     """Skills that deal no damage without a Corpse. A lone boss leaves none, and slain Allies generally do not either."""
-    return getattr(gem, "granted_effect_id", "") in {
-        "DetonateDeadPlayer", "CorpseCloudPlayer", "VolatileDeadPlayer", "CorpseBeetlesPlayer", "ProfaneRitualPlayer"}
+    ge_id = getattr(gem, "granted_effect_id", "") or ""
+    if ge_id in _CORPSE_ONLY_EFFECT_IDS:
+        return True
+    if ge_id == "RaiseZombiePlayer":
+        return not has_power_charge_supply
+    return False
 
 
 def _is_barricade(gem, stats, gd):

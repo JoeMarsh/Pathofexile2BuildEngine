@@ -1579,7 +1579,10 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
         } else {
             let ch_b = sv.sum_multi(ModType::Base, &[chance_stat, ex.ailment_chance]);
             let ch_m = calc_mod(&sv, &[chance_stat, ex.ailment_chance]);
-            let c = f64_clamp(ch_b * ch_m, 0.0, 100.0);
+            let mut c = f64_clamp(ch_b * ch_m, 0.0, 100.0);
+            if c <= 0.0 && sk.flags.fake_hit && sk.flags.poison && chance_stat == ex.poison_chance {
+                c = 100.0;
+            }
             (c, c, c)
         };
         if chance_pct <= 0.0 {
@@ -1734,7 +1737,8 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
     } else {
         1.0
     };
-    let (po_ch, po_dur, po_dps) = if cannot_poison || (sk.flags.fake_hit && !sk.flags.gas_cloud_poison) {
+    let fake_hit_can_poison = sk.flags.gas_cloud_poison || sk.flags.poison;
+    let (po_ch, po_dur, po_dps) = if cannot_poison || (sk.flags.fake_hit && !fake_hit_can_poison) {
         (0.0, POISON_DURATION_BASE, 0.0)
     } else {
         let phys_i = DamageType::Physical as usize;

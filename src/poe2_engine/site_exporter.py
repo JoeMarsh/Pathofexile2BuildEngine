@@ -1556,6 +1556,10 @@ def _resolve_early_stage_spirit_fallback(
             "wind_dancer_stage_loss", "average_stages", actor="Wind Dancer", source="site_exporter"
         ):
             continue
+        if nm.lower() == "convalescence" and not _credit_allowed(
+            "convalescence_recharge_end", "cooldown_after_early_end", actor="Convalescence", source="site_exporter"
+        ):
+            continue
         if nm.lower() == "mana remnants" and (off == "chaos_dot" or not bool(set(tags) & {"fire", "cold", "lightning"})):
             continue
         return g

@@ -3480,8 +3480,9 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Life, refill, phase change, arena-wide attacks, boss absence and full-life retries follow 1.0 footage. Cooldowns and animation lengths are client records. The odds of each attack, contact counts and beam damage stay estimates.",
-            "test": "tests/test_arbiter.py::test_a_barrage_lands_while_the_boss_is_immune"
+            "note": "v3.39 Wave I: de-mitigated pinnacle.BEAM.fire from 3838 post-75%-res player damage to 15352 raw Fire damage (round(3035 * 353.67 / 279.68) * 4) and refreshed all 8 shifted PoE2 1.0.1 GrantedEffectStatSets RIDs (4571, 2892, 4563, 2910, 2011, 4574, 4585, 4611) in docs/research/arbiter.md. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_arbiter_beam_fire_demitigated_raw_damage",
+            "patch": "poe2_1.0"
           },
           "combat_lab": {
             "state": "partial",
@@ -3499,6 +3500,12 @@
           "visuals": {
             "state": "partial",
             "note": "Pulsing ball uses a single telegraph despite the nova emission data."
+          },
+          "engine": {
+            "state": "tested",
+            "note": "v3.39 Wave I: de-mitigated pinnacle.BEAM.fire from 3838 post-75%-res player damage to 15352 raw Fire damage (round(3035 * 353.67 / 279.68) * 4) and refreshed all 8 shifted PoE2 1.0.1 GrantedEffectStatSets RIDs (4571, 2892, 4563, 2910, 2011, 4574, 4585, 4611) in docs/research/arbiter.md. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_arbiter_beam_fire_demitigated_raw_damage",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Find a repeat-level fight longer than 60 seconds with life and defences visible. Read the threshold, how often the corridor and seed chain run, sword contacts, and whether a death resets the boss at level 82."
@@ -3517,7 +3524,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "1.0 client build 27491293 MonsterVarieties, DefaultMonsterStats and GrantedEffectStatSets, plus seven attempts in six 1.0.0 videos listed in docs/research/arbiter.md. Two of them are repeat fights and show 9.39 to 9.41 million life, a refill to full after the phase change and no death from damage past the threshold.",
+        "source": "1.0 client build 27491293 MonsterVarieties, DefaultMonsterStats and GrantedEffectStatSets, plus seven attempts in six 1.0.0 videos listed in docs/research/arbiter.md. Two of them are repeat fights and show 9.39 to 9.41 million life, a refill to full after the phase change and no death from damage past the threshold. PoE2 1.0.1 SQLite (27643583): GrantedEffectStatSets RIDs 4571, 2892, 4563, 2910, 2011, 4574, 4585, 4611; BEAM.fire de-mitigated to 15352 raw Fire.",
         "url": "https://www.youtube.com/watch?v=og-6SiNDKxo",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -3611,14 +3618,16 @@
             "test": "external:Equipped flask uses and recovery"
           },
           "engine": {
-            "state": "partial",
-            "note": "Charges per kill, Alchemist's Boon and the end at full resources follow the client since v3.10. Fractions carry and every monster has base Power 1. A strong life flask also counts when a build pays its skills with life.",
-            "test": "tests/test_flask_witness.py::test_kill_charges_follow_the_client_text"
+            "state": "tested",
+            "note": "v3.39 Wave I: gated fractions_and_reduced_gain officially (flooring kill charges in map & witnessed-route sims), applied player_flask_charges_gained_pct in witnessed maps, stopped wasting 30 Spirit on zero-credit Alchemist's Boon officially, stopped scaling instant Life Flask recovery by Less Recovery bit-for-bit across Python/C/Rust (ABI v5), and refreshed 1.0.1 RIDs (Enduring Elixirs PassiveSkills[7432], MonsterMagic/Rare/Unique6 Mods[6138/6152/6168]). Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_recovery_flask_charge_income_boon_gate_fractional_floor_and_unscaled_instant_parity",
+            "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "partial",
-            "note": "Belt and passive charges per second refill flasks, and the hardcore check uses the equipped flask. The damage figure over one minute now counts the whole uses of the equipped mana flask, as the simulated fight did, and both charge curses, Marks and Offerings. Map fights do not charge those casts yet. Magic and normal packs give different charges on planned routes. The witnessed map benchmark still ignores the reduced charge-gain modifier. Hits on bosses give no charges.",
-            "test": "tests/test_audited_prices.py::test_curses_and_offerings_pay_mana_from_the_same_budget_as_the_main_skill"
+            "note": "v3.39 Wave I: gated fractions_and_reduced_gain officially (flooring kill charges in map & witnessed-route sims), applied player_flask_charges_gained_pct in witnessed maps, stopped wasting 30 Spirit on zero-credit Alchemist's Boon officially, stopped scaling instant Life Flask recovery by Less Recovery bit-for-bit across Python/C/Rust (ABI v5), and refreshed 1.0.1 RIDs (Enduring Elixirs PassiveSkills[7432], MonsterMagic/Rare/Unique6 Mods[6138/6152/6168]). Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_recovery_flask_charge_income_boon_gate_fractional_floor_and_unscaled_instant_parity",
+            "patch": "poe2_1.0"
           },
           "inspector": {
             "state": "partial",
@@ -3641,7 +3650,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "Steam 27491293 ComponentCharges FourFlaskLife9 and FourFlaskMana9, Flasks, Mods FlaskIncreasedRecoveryAmount8, Preview Item.lua",
+        "source": "Steam 27491293 ComponentCharges FourFlaskLife9 and FourFlaskMana9, Flasks, Mods FlaskIncreasedRecoveryAmount8, Preview Item.lua PoE2 1.0.1 SQLite (27643583): Enduring Elixirs PassiveSkills[7432]; MonsterMagic6/Rare6/Unique6 Mods[6138/6152/6168].",
         "url": "https://poe2db.tw/us/Ultimate_Life_Flask",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -3846,14 +3855,16 @@
         "priority": 1,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Geometric bounds only. Actual overlap still needs evidence. Isolated sensitivity replay only. Shield Wall segments form a straight line at the same length and count. Validate against measured encounter data before changing the baseline.",
-            "test": "tests/test_spatial_contacts.py::test_shared_patterns_and_contact_bounds"
+            "state": "tested",
+            "note": "v3.39 Wave H: fixed Ahn's Citadel fissure and Fortress circle geometry in spatial_pattern() and stopped fallback wall_len from scaling linearly by sqrt(aoe_mod); generalized _wall_wave_weights() partner blending across all shatter partners, gated conditionShieldWallSlammed on active legal slam witnesses, and removed stale Kitava AoE/Warcry/Fist-of-War budget waste. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_shield_wall_blast_shape_geometry_wave_weights_and_kitava_hygiene",
+            "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "partial",
-            "note": "Raw placement previously won 240 of 240 pack decisions. Requiring a paid trigger switched these to the combo. Point targets and all segments still ignore formation time. Paired comparison uses the same loadout, seed and encounter budget. Only the separate experimental archive uses this scenario for selection. Collect isolated effects before attribution.",
-            "test": "tests/test_wall_clear_credit.py::test_no_wall_placement_credit_or_implicit_fallback"
+            "note": "v3.39 Wave H: fixed Ahn's Citadel fissure and Fortress circle geometry in spatial_pattern() and stopped fallback wall_len from scaling linearly by sqrt(aoe_mod); generalized _wall_wave_weights() partner blending across all shatter partners, gated conditionShieldWallSlammed on active legal slam witnesses, and removed stale Kitava AoE/Warcry/Fist-of-War budget waste. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_shield_wall_blast_shape_geometry_wave_weights_and_kitava_hygiene",
+            "patch": "poe2_1.0"
           },
           "combat_lab": {
             "state": "partial",
@@ -4747,8 +4758,9 @@
         "systems": {
           "trainer": {
             "state": "partial",
-            "note": "Scored encounters and stress no longer infer protected recharge. Removing assumptions reversed 45 of 126 exposed Hardcore passes alone, or 68 after removing Ghost Dance stress credit. Diagnostic probes now use effective costs.",
-            "test": "tests/test_survival_calibration.py::test_convalescence_name_does_not_buy_stress_recovery_or_a_followup_cast"
+            "note": "v3.39 Wave H: stopped wasting Spirit on zero-credit Convalescence officially across optimizer/pob_optimizer/site_exporter; fixed white-pack conv_cd_map pause, mid-cast Rare death guard, portal death reset, and early-full-ES cooldown pause gate bit-for-bit across Python/C/Rust (ABI v5). Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_convalescence_zero_official_spirit_waste_and_cooldown_pause_parity",
+            "patch": "poe2_1.0"
           },
           "combat_lab": {
             "state": "partial",
@@ -4764,9 +4776,10 @@
             "note": "The practice HUD now reports disabled recovery and missing cost records. Verify the reason on each affected profile."
           },
           "engine": {
-            "state": "partial",
-            "note": "Mana-only probes reject underfunded or disabled actions. Measure interrupted casts, timing at full shield and swap ordering before enabling scored actions.",
-            "test": "tests/test_rare_calibration.py::test_convalescence_rare_requires_effective_cost_and_carries_only_paid_protection"
+            "state": "tested",
+            "note": "v3.39 Wave H: stopped wasting Spirit on zero-credit Convalescence officially across optimizer/pob_optimizer/site_exporter; fixed white-pack conv_cd_map pause, mid-cast Rare death guard, portal death reset, and early-full-ES cooldown pause gate bit-for-bit across Python/C/Rust (ABI v5). Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_convalescence_zero_official_spirit_waste_and_cooldown_pause_parity",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Price a paid cast in scored encounters with the later cooldown start, which is the unfavourable reading, and compare it against no credit. Block disabled and missing Lab actions."
@@ -5863,14 +5876,16 @@
         "next": "Compare current and historical trees using a legal paid branch, one missing connector, a legal radius allocation, a disabled provider and a weapon-split branch. Check requested IDs against both emission and reimport.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Round-trip verification compares requested nodes and weapon-set assignments to the active XML tree before checking Preview reimport. Implicit starts are exempt.",
-            "test": "tests/test_reprice_archives.py::test_preview_drops_passives_before_saving_xml"
+            "state": "tested",
+            "note": "v3.39 Wave H: engine_bridge.lua checks AllocateFromNodeRadius on all allocated nodes, re-imports passives when equipped non-jewel items grant AlternateClassStart/AllocateFromNodeRadius, and exports droppedNodes + weaponSetDriftNodes; verifier checks both even when inspect_roundtrip_xml=False, and finalist_qualification tracks passiveNodeDigest. PoB2 PassiveSpec.lua fix lands separately in Preview wave2. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_passive_allocation_integrity_detects_dropped_and_weapon_set_drift_nodes",
+            "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "partial",
-            "note": "Archive replay additionally compares the saved tree with reconstructed allocations. Only generated one-button variants discard inherited weapon splits.",
-            "test": "tests/test_reprice_archives.py::test_reprice_cannot_restore_an_unverified_source_branch"
+            "note": "v3.39 Wave H: engine_bridge.lua checks AllocateFromNodeRadius on all allocated nodes, re-imports passives when equipped non-jewel items grant AlternateClassStart/AllocateFromNodeRadius, and exports droppedNodes + weaponSetDriftNodes; verifier checks both even when inspect_roundtrip_xml=False, and finalist_qualification tracks passiveNodeDigest. PoB2 PassiveSpec.lua fix lands separately in Preview wave2. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_passive_allocation_integrity_detects_dropped_and_weapon_set_drift_nodes",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -7191,9 +7206,10 @@
         "next": "Look for footage with visible key presses at a known attack speed.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The Empowered part earns nothing. Every group of three projectiles is a use of its own for Rage.",
-            "test": "tests/test_audited_prices.py::test_the_ordinary_oil_barrage_pays_for_every_group"
+            "state": "tested",
+            "note": "v3.39 Wave I: stopped forcing multiplierChannelling=3 and Burgeon seeding on base Oil Barrage during screening, and stopped wasting Spirit (Lingering Illusion) or sockets (Profane Ritual) on zero-credit Power Charge sources officially. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_oil_barrage_no_channelling_mult_no_lingering_illusion_or_profane_ritual_waste",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -7203,8 +7219,8 @@
           "trainer": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Search no longer treats a Power Charge source as permanent for this skill. Map packs and the choice of the clear skill pay for whole groups.",
-            "test": "tests/test_audited_prices.py::test_oil_barrage_kills_packs_by_groups_of_three_shots"
+            "note": "v3.39 Wave I: stopped forcing multiplierChannelling=3 and Burgeon seeding on base Oil Barrage during screening, and stopped wasting Spirit (Lingering Illusion) or sockets (Profane Ritual) on zero-credit Power Charge sources officially. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_oil_barrage_no_channelling_mult_no_lingering_illusion_or_profane_ritual_waste"
           }
         }
       }
@@ -7639,18 +7655,18 @@
         "How often can a player parry Sevira or Hask per minute, and does each parry pay for a full Engage?"
       ],
       "coverage": {
-        "priority": 2,
+        "priority": 3,
         "systems": {
           "trainer": {
             "state": "tested",
-            "note": "No independent Frenzy source means no paid damage.",
-            "test": "tests/test_audited_prices.py::test_eviscerate_without_a_counted_frenzy_source_earns_nothing",
+            "note": "v3.39 Wave H: closed Buckler-Parry-only Eviscerate screening (optimizer.py), verifier, and reference audit padding leaks across all 4 mandatory Frenzy spenders (Eviscerate, Slicing Winds, Wind Serpent's Fury, Viridi's Wrath), and enforced active_skill_requires_X_frenzy_charges=3 on Viridi's Wrath (GE[852]) in charge_cycle.py. Parked at priority 3; remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_eviscerate_frenzy_supply_no_official_parry_credit_and_viridis_wrath_3_charge_floor",
             "patch": "poe2_1.0"
           },
           "engine": {
             "state": "tested",
-            "note": "The same holds on packs. Any main skill that spends its charges goes without them there unless the pair pays.",
-            "test": "tests/test_charge_cycle.py::test_a_skill_that_spends_charges_needs_a_counted_source_on_packs",
+            "note": "v3.39 Wave H: closed Buckler-Parry-only Eviscerate screening (optimizer.py), verifier, and reference audit padding leaks across all 4 mandatory Frenzy spenders (Eviscerate, Slicing Winds, Wind Serpent's Fury, Viridi's Wrath), and enforced active_skill_requires_X_frenzy_charges=3 on Viridi's Wrath (GE[852]) in charge_cycle.py. Parked at priority 3; remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_eviscerate_frenzy_supply_no_official_parry_credit_and_viridis_wrath_3_charge_floor",
             "patch": "poe2_1.0"
           },
           "pob2": {
@@ -8429,9 +8445,10 @@
             "test": "tests/test_audited_prices.py::test_the_strongest_poison_is_rarely_both_the_best_roll_and_a_critical_one"
           },
           "engine": {
-            "state": "partial",
-            "note": "No critical hit for parts that poison without a Hit.",
-            "test": "tests/test_audited_prices.py::test_a_part_that_poisons_without_a_hit_is_never_critical"
+            "state": "tested",
+            "note": "v3.39 Wave I: wired GMNI_FLAG_GAS_CLOUD in poe2_patchdata assembler.rs and fixed poe2_calcs calc_offence.rs so all 8 fake_hit poison skills (gas clouds + PoisonBurstArrowCloudPlayer) compute non-zero non-crit Poison DPS in Rust (test_fake_hit_poison_skills_produce_nonzero_noncrit_poison_dps). Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_poison_top_rolls_registry_status_and_accel_loaded",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Offer the joint average to PoB2. Read a 1.0 panel of the burst."
@@ -8515,13 +8532,15 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "No boss damage without a Corpse source.",
-            "test": "tests/test_audited_prices.py::test_a_lone_boss_leaves_no_corpse",
+            "note": "v3.39 Wave I: closed unearned Profane Ritual + Sacrifice and Power Siphon + Sacrifice Power Charge grants, added all 6 missing PoE2 1.0.1 corpse skills + zero-charge RaiseZombiePlayer to requires_corpse(), removed Decompose as a Dark Effigy lone-boss opener, removed stale PoE1 Unearth-for-Detonate-Dead credit in scoring.py, and applied first_corpse_seconds on main corpse skills. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_corpse_skills_need_corpses_six_new_skills_sacrifice_guard_and_no_unearth",
             "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "partial",
-            "note": "Builds that use one of them as the main skill cannot pass the boss ladder. No route builds around Sacrifice."
+            "note": "v3.39 Wave I: closed unearned Profane Ritual + Sacrifice and Power Siphon + Sacrifice Power Charge grants, added all 6 missing PoE2 1.0.1 corpse skills + zero-charge RaiseZombiePlayer to requires_corpse(), removed Decompose as a Dark Effigy lone-boss opener, removed stale PoE1 Unearth-for-Detonate-Dead credit in scoring.py, and applied first_corpse_seconds on main corpse skills. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_corpse_skills_need_corpses_six_new_skills_sacrifice_guard_and_no_unearth",
+            "patch": "poe2_1.0"
           }
         },
         "next": "Price Detonate Dead with Sacrifice: each use spends a Minion with its own revival time."
@@ -9028,14 +9047,16 @@
         "priority": 1,
         "systems": {
           "engine": {
-            "note": "Maps charge the reach of one attack and whole hits, for Minions as well. Lengths count as cones or lines. The second skills of slam and burst builds are counted on filmed packs. All angles but that of Conductive Runes are assumed. Skeletons beside another main skill keep the reach of their own attack. Bursts at the first monster and areas of unpaid parts no longer count as a burst on the best place.",
-            "test": "tests/test_skill_geometry_sim.py::test_a_second_skill_for_packs_reaches_what_one_use_hits",
-            "state": "partial"
+            "note": "v3.39 Wave H: removed unpaid 2.6m Fire-Infused radius on BallLightningPlayer, wired minionChainedDamage from engine_bridge.lua into Minion Chain reach, gated charged_lance_explosion / oil_barrage_weak_shots / rolling_magma_bounces behind official_credit.allowed(), and fixed PrimalStrikesPlayer secondary_radius_m resolution. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_pack_reach_per_use_ball_lightning_minion_chain_gates_and_primal_strikes",
+            "state": "tested",
+            "patch": "poe2_1.0"
           },
           "trainer": {
-            "note": "The choice of the clear skill uses the same reach. It needs its weapon and its own charges.",
-            "test": "tests/test_audited_prices.py::test_a_pack_skill_needs_its_weapon_and_its_own_charges",
-            "state": "partial"
+            "note": "v3.39 Wave H: removed unpaid 2.6m Fire-Infused radius on BallLightningPlayer, wired minionChainedDamage from engine_bridge.lua into Minion Chain reach, gated charged_lance_explosion / oil_barrage_weak_shots / rolling_magma_bounces behind official_credit.allowed(), and fixed PrimalStrikesPlayer secondary_radius_m resolution. Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_pack_reach_per_use_ball_lightning_minion_chain_gates_and_primal_strikes",
+            "state": "partial",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "note": "The bridge reports radius and chains of the Minion skill that Preview prices.",
@@ -9499,12 +9520,14 @@
           "engine": {
             "state": "tested",
             "patch": "poe2_1.0",
-            "note": "Reach is counted from the player, for the slams from the client's contact point. The range is held to 3.5 m in the map model, so a wide burst does not shorten the walk as well. With its true radius Flameblast loses Withering Presence at bosses from about 0.45 of the normal area on.",
-            "test": "tests/test_skill_geometry_sim.py::test_a_burst_around_the_player_reaches_the_near_side_of_the_pack"
+            "note": "v3.39 Wave H: added 8 unlisted player-centered hit skills (BladeConduitPlayer, EnervatingNovaPlayer, FrostflameNovaPlayer, MomentOfVulnerabilityPlayer, ElementalSunderingPlayer, GrimPillarsPlayer, ResonatingShieldPlayer, RadiancePlayer) to AROUND_PLAYER, gated BoneCagePlayer bone_cage_walk_in behind official_credit.allowed(), and honored SLAM_CONTACT_M in _next_pack_fraction. Remains unverified_hypothesis pending footage confirmation.",
+            "test": "tests/test_v339_rules.py::test_burst_around_player_eight_new_skills_bone_cage_gate_and_slam_next_pack"
           },
           "trainer": {
             "state": "partial",
-            "note": "The choice of the clear skill uses the same reach."
+            "note": "v3.39 Wave H: added 8 unlisted player-centered hit skills (BladeConduitPlayer, EnervatingNovaPlayer, FrostflameNovaPlayer, MomentOfVulnerabilityPlayer, ElementalSunderingPlayer, GrimPillarsPlayer, ResonatingShieldPlayer, RadiancePlayer) to AROUND_PLAYER, gated BoneCagePlayer bone_cage_walk_in behind official_credit.allowed(), and honored SLAM_CONTACT_M in _next_pack_fraction. Remains unverified_hypothesis pending footage confirmation.",
+            "test": "tests/test_v339_rules.py::test_burst_around_player_eight_new_skills_bone_cage_gate_and_slam_next_pack",
+            "patch": "poe2_1.0"
           },
           "website": {
             "state": "partial",
@@ -13207,8 +13230,14 @@
         "systems": {
           "trainer": {
             "state": "tested",
-            "note": "Both simulations take the sacrifice from the pool. A pool below 5% pays no bonus.",
-            "test": "tests/test_boss_states.py::test_only_a_full_sacrifice_strengthens_a_spell",
+            "note": "v3.39 Wave I: gated triggered spells (CoC/CoF/CoEA/Spellslinger) behind official_credit.allowed(eldritch_empowerment_sacrifice, triggered_spells), gated esSacrificeMore=30 in engine_bridge.lua on Condition:EldritchEmpowermentSacrifice, separated Event Horizon es_loss_per_sec from es_sacrifice_per_sec, and added Map Rare empty-ES 1.30x discount + witnessed map ES sacrifice with bit-exact Python/C/Rust parity (ABI v5). Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_eldritch_empowerment_triggered_gate_event_horizon_split_and_rare_parity",
+            "patch": "poe2_1.0"
+          },
+          "engine": {
+            "state": "tested",
+            "note": "v3.39 Wave I: gated triggered spells (CoC/CoF/CoEA/Spellslinger) behind official_credit.allowed(eldritch_empowerment_sacrifice, triggered_spells), gated esSacrificeMore=30 in engine_bridge.lua on Condition:EldritchEmpowermentSacrifice, separated Event Horizon es_loss_per_sec from es_sacrifice_per_sec, and added Map Rare empty-ES 1.30x discount + witnessed map ES sacrifice with bit-exact Python/C/Rust parity (ABI v5). Remains unverified_hypothesis.",
+            "test": "tests/test_v339_rules.py::test_eldritch_empowerment_triggered_gate_event_horizon_split_and_rare_parity",
             "patch": "poe2_1.0"
           }
         }

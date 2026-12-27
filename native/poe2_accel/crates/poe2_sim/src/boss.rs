@@ -507,6 +507,7 @@ pub fn boss_trial_loop(
         let mut ghost_shroud_timer = p.init_ghost_shroud_timer;
         let mut ghost_regen_timer = p.init_ghost_regen_timer;
         let mut conv_uninterruptible = p.init_conv_uninterruptible;
+        let mut conv_cd_pause = p.init_conv_uninterruptible;
         let mut conv_cast = 0.0;
         let mut ton_timer = p.init_ton_timer;
         let mut dodge_pause_timer = 0.0;
@@ -633,6 +634,7 @@ pub fn boss_trial_loop(
                         ghost_regen_timer = 0.0;
                         conv_cast = 0.0;
                         conv_uninterruptible = 0.0;
+                        conv_cd_pause = 0.0;
                         es_rest = 0.0;
                         dodge_pause_timer = 0.0;
                         corrupted = 0.0;
@@ -653,6 +655,12 @@ pub fn boss_trial_loop(
                 conv_uninterruptible -= dt;
                 if conv_uninterruptible < 0.0 {
                     conv_uninterruptible = 0.0;
+                }
+            }
+            if conv_cd_pause > 0.0 {
+                conv_cd_pause -= dt;
+                if conv_cd_pause < 0.0 {
+                    conv_cd_pause = 0.0;
                 }
             } else if conv_cd > 0.0 {
                 conv_cd -= dt;
@@ -915,7 +923,9 @@ pub fn boss_trial_loop(
 
                 let mut ramp = fresh_boss(t - met_at);
                 let mut working_share = 0.0;
-                if p.es_sacrifice_ps > 0.0 && es < max_es * p.es_sacrifice_pct_on_cast / 100.0 {
+                let es_sac_paid = p.es_sacrifice_ps > 0.0
+                    && es >= max_es * p.es_sacrifice_pct_on_cast / 100.0;
+                if p.es_sacrifice_ps > 0.0 && !es_sac_paid {
                     ramp /= 1.0 + p.es_sacrifice_more / 100.0;
                 }
 
@@ -960,8 +970,14 @@ pub fn boss_trial_loop(
                             life -= p.life_spend_ps * dt * uptime;
                         }
                     }
-                    if p.es_sacrifice_ps > 0.0 {
+                    if es_sac_paid {
                         es -= p.es_sacrifice_ps * dt * uptime;
+                        if es < 0.0 {
+                            es = 0.0;
+                        }
+                    }
+                    if p.es_loss_ps > 0.0 {
+                        es -= p.es_loss_ps * dt * uptime;
                         if es < 0.0 {
                             es = 0.0;
                         }
@@ -1176,11 +1192,15 @@ pub fn boss_trial_loop(
                     if conv_cast <= 0.0 && p.has_conv != 0 {
                         conv_cd = p.conv_cooldown;
                         conv_uninterruptible = p.conv_duration;
+                        conv_cd_pause = p.conv_duration;
                         es_recharge_delay = 0.0;
                     }
                 }
                 if es >= max_es {
                     conv_uninterruptible = 0.0;
+                    if p.conv_early_end_resumes_cd != 0 {
+                        conv_cd_pause = 0.0;
+                    }
                 }
             } else if es_recharge_delay > 0.0 {
                 es_recharge_delay -= dt;
@@ -1253,7 +1273,7 @@ pub fn boss_trial_loop(
                 life_flask_charges -= p.lf_cost;
                 life_flask_timer = p.lf_duration;
                 let cap_l = if max_life > life { max_life } else { life };
-                let nl = life + p.lf_instant * p.life_flask_total;
+                let nl = life + p.life_flask_instant_amt;
                 life = if cap_l < nl { cap_l } else { nl };
             }
 

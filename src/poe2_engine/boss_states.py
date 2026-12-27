@@ -147,7 +147,7 @@ def shocked_ground_share(main_gem, stats) -> float:
 
 _SLAM_SHATTER_NAMES = frozenset({
     "sunder", "rolling slam", "earthquake", "earthshatter", "stampede",
-    "leap slam", "supercharged slam", "forge hammer",
+    "leap slam", "supercharged slam",
 })
 _CONSUMABLE_MARK_NAMES = frozenset({
     "sniper's mark", "freezing mark", "voltaic mark", "assassin's mark",
@@ -305,9 +305,26 @@ def boss_states(cfg, main_gem, stats, witnesses, uses_per_second: float, every=N
             cfg["multiplierTailwind"] = stacks
     if "quicksand hourglass" in notables:
         cfg["buffQuicksandHourglass"] = True
-    # The Totem casts and the player sacrifices nothing.
-    if "eldritch empowerment" in notables and stats.energy_shield > 0 and "totem" not in (main_gem.tags or ()):
-        cfg["eldritchEmpowermentSacrifice"] = True
+    # Only self-cast player Spells sacrifice 5% ES for +30% MORE; Totems never sacrifice, Attacks never sacrifice,
+    # and Meta/triggered Spells (`CoC`/`CoF`/`CoEA`/`Spellslinger`) require `triggered_spells` verification!
+    if "eldritch empowerment" in notables and stats.energy_shield > 0 and "totem" not in main_tags_low:
+        is_spell = ("spell" in main_tags_low) or bool(skill_flags.get("spell"))
+        is_triggered_or_meta = bool(
+            ({"meta", "trigger"} & main_tags_low)
+            or skill_flags.get("triggered")
+            or any(
+                getattr(w, "index", 0) == 1 and getattr(w, "is_meta", False)
+                for w in (witnesses or ())
+            )
+        )
+        if is_spell:
+            if (not is_triggered_or_meta) or allowed(
+                "eldritch_empowerment_sacrifice",
+                "triggered_spells",
+                actor=getattr(main_gem, "name", "Spell"),
+                source="boss_states",
+            ):
+                cfg["eldritchEmpowermentSacrifice"] = True
     stacks = smelting_stacks(main_gem, stats, witnesses)
     if stacks:
         cfg["multiplierUruksSmeltingStacks"] = stacks

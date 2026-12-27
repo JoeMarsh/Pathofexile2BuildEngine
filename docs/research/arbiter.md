@@ -4,22 +4,22 @@ The Arbiter of Ash is the top rung of the [boss ladder](boss-ladder.md), which r
 
 ## Client and reference checks
 
-The local Steam build was 27491293. Inspect the following columns with the same DAT reader and schema as the [local game index](local-game-index.md). No player supports, quality or skill gem levels apply to these monster skills. For the single-level stat sets use GemLevel 1.
+The local Steam build was 27643583 (PoE2 1.0.1; previously 27491293). Inspect the following columns with the same DAT reader and schema as the [local game index](local-game-index.md). No player supports, quality or skill gem levels apply to these monster skills. For the single-level stat sets use GemLevel 1.
 
 - `WorldAreas` row `MapUberBoss_Monolith` is area level 74 in the client and Preview `src/Data/WorldAreas.lua`. [GGG's 0.5 notes](https://www.pathofexile.com/forum/view-thread/3932560) describe the move into the Fortress. [The wiki](https://www.poe2wiki.net/wiki/Arbiter) and a [1.0 guide](https://www.pathofexile2guide.com/arbiter-of-ash/) distinguish the level 74 quest fight from level 82 repeat attempts. Use two revives in softcore for the latter.
 - `MonsterVarieties` records `DemonClawBoss` and `DemonClawBossStandalone` both have DamageMultiplier 450, LifeMultiplier 990 and AttackSpeed 2130. Their base damage spread in `MonsterTypes` is 20. `DefaultMonsterStats` at 74 and 82 lists MonsterLife 14,887 and 32,956, Damage 279.68 and 353.67. Level 82 lists Accuracy 2,114 and MoreElementalDamage 300. Base attack midpoint at 82 is 353.67 × 4.5. The 74 check is 279.68 × 4.5 ≈ 1,259, consistent with [PoE2DB](https://poe2db.tw/us/The_Arbiter_of_Ash).
 - Base monster life times the variety multiplier is insufficient to reproduce encounter HP. [PoE2DB's area view](https://poe2db.tw/The_Burning_Monolith) gives 4,274,058 at level 74. The repeat benchmark uses **9,400,000**, read from two 1.0.0 repeat fights (see below). Scaling the level 74 value by the client's MonsterLife ratio gives 9,461,668, inside the reading error. The 5,040,000 used before v3.8 came from [a guide](https://www.poe-vault.com/poe2/guides/the-arbiter-of-ash-boss-guide) with older information. Preview does not supply a live boss action sequence.
 
-| GrantedEffectStatSets ID | Local index row | Input used |
+| GrantedEffectStatSets ID | Local index row (1.0.1) | Input used |
 |---|---:|---|
-| GSDemonClawBossFireballImpact | 4566 | BaseEffectiveness 4.5 |
-| MPSDemonClawBossWingBombsMini | 2887 | BaseEffectiveness 4.5 |
-| GSDemonClawBossFlameSeedDonutNuke | 4558 | BaseEffectiveness 200 |
-| MPSDemonClawBossPulsingBall | 2905 | BaseEffectiveness 10. The 59 extra projectiles do not guarantee 60 contacts. |
-| MASDemonClawBossDoubleSlash | 2008 | BaseMultiplier 2000, 120% per slash |
-| GSDemonClawBossBulletHellDamageHigh | 4569 | BaseEffectiveness 200, cooldown 90 s on its spawner. Matches the corridor outside its safe lane. |
-| GADemonClawBossDashSlashForward | 4580 | 130% attack |
-| GADemonClawBossChasmSlam | 4606 | BaseMultiplier 10000, 200% attack and 30% conversion to fire |
+| GSDemonClawBossFireballImpact | 4571 | BaseEffectiveness 4.5 |
+| MPSDemonClawBossWingBombsMini | 2892 | BaseEffectiveness 4.5 |
+| GSDemonClawBossFlameSeedDonutNuke | 4563 | BaseEffectiveness 200 |
+| MPSDemonClawBossPulsingBall | 2910 | BaseEffectiveness 10. The 59 extra projectiles do not guarantee 60 contacts. |
+| MASDemonClawBossDoubleSlash | 2011 | BaseMultiplier 2000, 120% per slash |
+| GSDemonClawBossBulletHellDamageHigh | 4574 | BaseEffectiveness 200, cooldown 90 s on its spawner. Matches the corridor outside its safe lane. |
+| GADemonClawBossDashSlashForward | 4585 | 130% attack |
+| GADemonClawBossChasmSlam | 4611 | BaseMultiplier 10000, 200% attack and 30% conversion to fire |
 
 The spell range uses `spell_minimum_base_fire_damage` and `spell_maximum_base_fire_damage` (1458, 1459). The midpoint of the level 74 reference spell is 114.42 per effectiveness unit. Extrapolating by the ratio of level damage entries is an approximation. The exact server spell scaling is unresolved. Chasm uses `active_skill_base_physical_damage_%_to_convert_to_fire`. Applying the level's +300% elemental adjustment to converted fire is provisional. Physical and fire portions share one damage roll, one deflection check and one hit against resources. Fire uses fire maximum hit when present. Uninfused attacks no longer randomly choose chaos.
 
@@ -48,7 +48,7 @@ Seven attempts in six videos, watched on 2026-12-21. The first four are the leve
 | Repeat life | 9.39 to 9.41 million, 4 readings | 9,400,000 |
 | Life refills to full at the phase change | 6 of 6 kills. One boss reached 0.5% first and did not die | Damage past the threshold is lost. A kill needs 15.3 million |
 | Last damage to full life | 9.6, 9.7, 10.0, 11.2 and 15.9 s | 10 s |
-| Fire beam as the first move | 7 of 7, 2.9 to 4.1 s | 3.5 s. Damage is a lower bound from one touch that cost 3,035 life at level 74 |
+| Fire beam as the first move | 7 of 7, 2.9 to 4.1 s | 3.5 s. Measured 3,035 post-mitigation life loss at level 74 (3,838 at Lv82); de-mitigated at capped 75% Fire Res -> 15,352 raw Fire (v3.39) |
 | Single flame seed, ring to detonation | 3.2 to 4.0 s, two of them 5.1 s apart | 3.5 s, then 5.1 s to the next move |
 | Fire corridor, one safe lane that swaps | 3 of 7 attempts, 7.2 to 8.5 s after the beam started. 9, 9 and 12 pulses 1.80 s apart. No boss damage for 21 to 25 s | Chance 3/7 at 7.7 s, 9 pulses, 22 s |
 | Flame seed chain | 6 rings 2.10 s apart. 23.1 s after a corridor began in both fights still in phase 1. Otherwise in 2 of 4 phase changes | Same |

@@ -1748,12 +1748,13 @@ def test_leaderboard_top10_archetype_fixes(game_data, pob_worker) -> None:
     for cfg in (cfg_ev, wcfg_ev):
         assert not cfg.get("parryActive") and not cfg.get("useFrenzyCharges")
     st_parry = BuildStats.from_dict({"canParry": True})
-    for groups, expected in ((engage_grps, True), ([], False), ([dict(engage_grps[0], enabled=False)], False)):
+    # Wave H (eviscerate_frenzy_supply): Buckler-Parry (Engage) alone earns ZERO official useFrenzyCharges!
+    for groups in (engage_grps, [], [dict(engage_grps[0], enabled=False)]):
         for cfg in (
             infer_earned_config(HONEST_BOSS_CONFIG, evis_gem, [], groups, eval_stats=st_parry),
             witness_earned_config(HONEST_BOSS_CONFIG, evis_gem, [], groups, st_parry, game_data=gd)[0],
         ):
-            assert bool(cfg.get("useFrenzyCharges")) == expected
+            assert not cfg.get("useFrenzyCharges")
             assert not cfg.get("parryActive")  # Engage has consumed the debuff
 
     # 4. Smith of Kitava preserves Normal Body Armour; Spirit Walker can test 2H Mace (Marohi Erqi) on Sceptre baseline
@@ -1884,7 +1885,8 @@ def test_eviscerate_dual_wield_and_variations(game_data, economy, pob_worker) ->
     assert abs(st_mock.effective_mana_drain_per_sec() - 100.0) < 1e-6
     cfg_inf = infer_earned_config(HONEST_BOSS_CONFIG, evis, [], util, eval_stats=st_mock, gear=gear_dw2h)
     cfg_wit, _ = witness_earned_config(HONEST_BOSS_CONFIG, evis, [], util, st_mock, game_data=gd)
-    assert cfg_inf.get("useFrenzyCharges") is True and cfg_wit.get("useFrenzyCharges") is True
+    # Without a witnessed Greentusk pair refill, Buckler-Parry alone earns zero official useFrenzyCharges (eviscerate_frenzy_supply).
+    assert not cfg_inf.get("useFrenzyCharges") and not cfg_wit.get("useFrenzyCharges")
     assert not cfg_inf.get("multiplierUruksSmeltingStacks") and not cfg_wit.get("multiplierUruksSmeltingStacks")
 
     # 4. Live PoB2 check: Eviscerate scales dramatically with Frenzy Charges & reports averageBurstHits > 1

@@ -47,7 +47,7 @@ fn struct_sizes_match_sim_native_ctypes() {
             "BossTrialParams",
             size_of::<BossTrialParams>(),
             align_of::<BossTrialParams>(),
-            1688,
+            1712,
             8,
         ),
         (
@@ -68,7 +68,7 @@ fn struct_sizes_match_sim_native_ctypes() {
             "MapRunParams",
             size_of::<MapRunParams>(),
             align_of::<MapRunParams>(),
-            2680,
+            2712,
             8,
         ),
         (
@@ -525,6 +525,9 @@ fn sample_boss_params() -> BossTrialParams {
     p.clip_n_parts = 1;
     p.clip_part_window[0] = 4.0;
     p.clip_part_percent[0] = 2.5;
+    p.es_loss_ps = 35.0;
+    p.life_flask_instant_amt = p.lf_instant * p.life_flask_total;
+    p.conv_early_end_resumes_cd = 0;
     p
 }
 
@@ -820,6 +823,11 @@ fn sample_map_params() -> (MapRunParams, Vec<MapPlanPackC>) {
     p.stagger_seconds = 2.0;
     p.has_ghost_dance = 1;
     p.has_time_of_need = 1;
+    p.rare_sacrifice = 120.0;
+    p.rare_es_sac_thresh = 120.0;
+    p.rare_es_sac_div = 1.30;
+    p.conv_early_end_resumes_cd = 0;
+    p.flask_carry_fractions = 0;
 
     let plan: Vec<MapPlanPackC> = (0..6)
         .map(|i| MapPlanPackC {
@@ -934,7 +942,7 @@ mod win_dll_parity {
         let abi: FnAbi = load_proc(lib, "sim_kernel_abi_version");
         let abi_ver = abi();
         assert!(
-            (1..=4).contains(&abi_ver),
+            (1..=5).contains(&abi_ver),
             "unexpected _sim_kernel.dll ABI version: {abi_ver}"
         );
         let sizes_fn: FnSizes = load_proc(lib, "sim_kernel_struct_sizes");

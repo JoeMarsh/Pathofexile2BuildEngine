@@ -13,6 +13,24 @@ def needs_frenzy(gd, gem):
                 and gd.gem_has_skill_type(gem, "SkillConsumesFrenzyChargesOnUse"))
 
 
+def required_frenzy_charges(gd, gem) -> int:
+    """Minimum Frenzy Charges required to use a mandatory spender (`3` on Viridi's Wrath `GE[852]`, `1` on others)."""
+    if gem is None:
+        return 0
+    ge_id = str(getattr(gem, "granted_effect_id", "") or "")
+    name_low = str(getattr(gem, "name", "") or "").strip().lower()
+    if ge_id == "ViridisWrathPlayer" or name_low == "viridi's wrath":
+        return 3
+    if gd is not None and needs_frenzy(gd, gem):
+        desc = str(getattr(gem, "description", "") or "").lower()
+        if "three frenzy charges" in desc or "3 frenzy charges" in desc:
+            return 3
+        if "two frenzy charges" in desc or "2 frenzy charges" in desc:
+            return 2
+        return 1
+    return 0
+
+
 def may_spend_frenzy(gd, gem):
     """An attack that works without Frenzy Charges but spends all it finds for more damage, such as Spiral Volley.
     Skills that take a single charge for another effect have their own price."""
@@ -204,11 +222,16 @@ def strike_times(stats, seconds, strikes):
     return tuple(seconds * (start + i) / (start + strikes) for i in range(1, strikes + 1))
 
 
-def use_cost(stats, source, swap_seconds):
+def use_cost(stats, source, swap_seconds, *, min_charges: int = 1):
     """What one use pays with its charges: refills, their seconds, seconds of swaps, mana and life."""
     required = stats.removable_frenzy
     per = source.frenzy_on_parried_consumption
-    uses = ceil(required / per) if per > 0 and required > 0 else 0
+    min_req = max(1, int(min_charges or 1))
+    cap = int(getattr(stats, "frenzy_capacity", 0) or 0)
+    if required < min_req or (cap > 0 and cap < min_req):
+        uses = 0
+    else:
+        uses = ceil(required / per) if per > 0 and required > 0 else 0
     attempts = uses / max(.0001, min(1., source.hit_chance / 100))
     swap = 2 * swap_seconds if source.weapon_set not in (0, 1) else 0.
     return (uses, attempts / max(.0001, source.speed), swap, stats.mana_cost + attempts * source.mana_cost,
@@ -225,10 +248,10 @@ def _unpayable(stats, source, uses, setup, swap, life):
     return ""
 
 
-def pack_stats(stats, source, swap_seconds):
+def pack_stats(stats, source, swap_seconds, *, min_charges: int = 1):
     """The same payment for packs. The simulator counts the uses, and life and mana come from the pools of the map.
     None if a use cannot be paid."""
-    uses, setup, swap, mana, life = use_cost(stats, source, swap_seconds)
+    uses, setup, swap, mana, life = use_cost(stats, source, swap_seconds, min_charges=min_charges)
     if (_unpayable(stats, source, uses, setup, swap, life) or life + mana * stats.blood_magic >= stats.life
             or (not stats.blood_magic and mana > stats.mana_unreserved)):
         return None
@@ -236,11 +259,13 @@ def pack_stats(stats, source, swap_seconds):
                    life_cost=life, life_per_second_cost=0.)
 
 
-def cycle(stats, source, swap_seconds, overhead=0., main=None, consumer=None):
+def cycle(stats, source, swap_seconds, overhead=0., main=None, consumer=None, *, min_charges: int = 0):
     """Reserve a repeatable burst. Only the strongest timed leech continues after a hit."""
     from .rotation_payments import _Pool, EPS
 
-    uses, setup, swap, mana, life = use_cost(stats, source, swap_seconds)
+    main_name_low = str(getattr(main, "gem_name", "") or "").strip().lower() if main is not None else ""
+    eff_min = max(1, int(min_charges or 0), 3 if main_name_low == "viridi's wrath" else 1)
+    uses, setup, swap, mana, life = use_cost(stats, source, swap_seconds, min_charges=eff_min)
     swap += REFILL_PAUSE
     attack = stats.hits_per_use() / max(.0001, stats.speed)
     # A consumption hit occurs after the burst. Never count an on-kill effect

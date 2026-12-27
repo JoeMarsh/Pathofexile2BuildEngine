@@ -241,10 +241,18 @@ def test_the_bridge_reads_the_sacrifice_and_ignores_weak_chills(gd):
     try:
         lich = next(a for c in gd.classes.values() for a in c.ascendancies if a.name == "Lich")
         node = next(n for n, v in gd.nodes.items() if v.get("name") == "Eldritch Empowerment")
-        ev = worker.evaluate_spec(dict(
+        ev_off = worker.evaluate_spec(dict(
             className="Witch", ascendancyName=lich.name, level=90, nodes=[int(node)], items=[], mainSocketGroup=1,
             skills=[{"label": "Main", "gems": [{"name": "Frostbolt", "level": 1, "quality": 0}]}],
             config={"enemyIsBoss": "Pinnacle", "enemyLevel": 82}, includeGroupWitness=True))
+        assert ev_off.ok, ev_off.error
+        if "Eldritch Empowerment" in ev_off.stats.allocated_asc_notables:
+            assert (ev_off.stats.es_sacrifice_pct_on_cast, ev_off.stats.es_sacrifice_more) == (5, 0)
+        ev = worker.evaluate_spec(dict(
+            className="Witch", ascendancyName=lich.name, level=90, nodes=[int(node)], items=[], mainSocketGroup=1,
+            skills=[{"label": "Main", "gems": [{"name": "Frostbolt", "level": 1, "quality": 0}]}],
+            config={"enemyIsBoss": "Pinnacle", "enemyLevel": 82, "eldritchEmpowermentSacrifice": True},
+            includeGroupWitness=True))
         assert ev.ok, ev.error
         if "Eldritch Empowerment" in ev.stats.allocated_asc_notables:
             assert (ev.stats.es_sacrifice_pct_on_cast, ev.stats.es_sacrifice_more) == (5, 30)

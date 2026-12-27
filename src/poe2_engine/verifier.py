@@ -659,7 +659,7 @@ def witness_earned_config(
     # Dark Effigy totems cannot fire their first projectile unless the target ALREADY has a Chaos DoT debuff,
     # so Dark Effigy's own on-hit Poison (e.g. Snakebite) cannot self-bootstrap conditionEnemyPoisoned!
     has_chaos_dot_opener = bool(
-        equipped_names & {"essence drain", "contagion", "decompose", "vine arrow", "toxic growth", "poison trap", "gas arrow", "gas grenade"}
+        equipped_names & {"essence drain", "contagion", "vine arrow", "toxic growth", "poison trap", "gas arrow", "gas grenade"}
     ) or any(
         _probabilistic_uptime(gw.poison_chance, max(0.25, gw.speed), 2.0) >= 0.70
         for gw in active_witnesses
@@ -736,7 +736,7 @@ def witness_earned_config(
     crit_up_4s = _probabilistic_uptime(stats.crit_chance, hit_speed, 4.0)
     # snipers_mark_activation_reward cannot prove sustained charge supply.
     gen_frenzy = can_proc_cf
-    from .charge_cycle import independent_source, may_spend_frenzy, needs_frenzy, takes_found_frenzy
+    from .charge_cycle import independent_source, may_spend_frenzy, needs_frenzy, required_frenzy_charges, takes_found_frenzy
     if may_spend_frenzy(game_data, main_gem):
         source = None if one_button or stats.resonance_keystone else independent_source(witnesses)
         if source and stats.frenzy_capacity > 0:
@@ -746,11 +746,21 @@ def witness_earned_config(
     if needs_frenzy(game_data, main_gem):
         from .charge_discovery import charge_producers
         source = independent_source(witnesses)
-        manual = stats.can_parry and any(n.lower() in equipped_names for n in charge_producers(game_data, main_gem))
-        gen_frenzy = not one_button and bool(source or manual)
-        if source and gen_frenzy and not stats.resonance_keystone and stats.frenzy_capacity > 0:
+        min_req = required_frenzy_charges(game_data, main_gem)
+        manual = (
+            stats.can_parry
+            and any(n.lower() in equipped_names for n in charge_producers(game_data, main_gem))
+            and _credit_allowed("eviscerate_frenzy_supply", "", actor="Engage", action=main_gem.name, source="verifier")
+        )
+        source_enough = bool(
+            source and not stats.resonance_keystone
+            and stats.frenzy_capacity >= min_req
+            and source.frenzy_on_parried_consumption > 0
+        )
+        gen_frenzy = not one_button and bool(source_enough or manual)
+        if source_enough and gen_frenzy:
             # One successful setup per burst. Do not silently fill extra capacity.
-            cfg["overrideFrenzyCharges"] = min(stats.frenzy_capacity, source.frenzy_on_parried_consumption)
+            cfg["overrideFrenzyCharges"] = min(stats.frenzy_capacity, max(min_req, source.frenzy_on_parried_consumption))
     has_combo_power_chimes = "ailith's chimes" in equipped_names and (
         "melee" in tags
         or bool(skill_flags.get("melee"))
@@ -768,8 +778,11 @@ def witness_earned_config(
     gen_power = (
         illusion_charges(equipped_names)
         or ("siphoning strike" in equipped_names and bool(cfg.get("conditionEnemyShocked")))
-        or ("profane ritual" in equipped_names and "sacrifice" in equipped_names)
-        or ("power siphon" in equipped_names and "sacrifice" in equipped_names)
+        or (
+            "profane ritual" in equipped_names
+            and "sacrifice" in equipped_names
+            and _credit_allowed("corpse_skills_need_corpses", "", actor="Sacrifice", action="Profane Ritual", source="verifier")
+        )
         or has_combo_power_chimes
     )
     consumes_power_every_use = mlow in ("falling thunder", "flicker strike", "bonestorm", "oil barrage")
@@ -1654,7 +1667,12 @@ def verify_build_spec(
     xml_checked = False
     xml_ok = True
     dropped_slots: list[str] = []
-    dropped_nodes: list[int] = []
+    dropped_nodes: list[int] = sorted({int(n) for n in (getattr(ev, "dropped_nodes", None) or ())})
+    ws_drift_nodes: list[int] = sorted({int(n) for n in (getattr(ev, "weapon_set_drift_nodes", None) or ())})
+    if dropped_nodes and not inspect_roundtrip_xml:
+        _add_violation(f"spec_dropped_nodes:{len(dropped_nodes)}", "prune_disconnected_nodes")
+    if ws_drift_nodes and not inspect_roundtrip_xml:
+        _add_violation(f"spec_weapon_set_drift_nodes:{len(ws_drift_nodes)}", "repair_weapon_set_passives")
     if inspect_roundtrip_xml and ev.pob_xml:
         xml_checked = True
         import inspect
@@ -1671,6 +1689,7 @@ def verify_build_spec(
                 inspection_evidence.update(xml=ev.pob_xml, inspection=insp, stats=insp_res.get("stats") or {})
             dropped_slots = [str(s) for s in (insp.get("droppedSlots") or [])]
             dropped = {int(n) for n in (insp.get("droppedNodes") or [])}
+            dropped.update(int(n) for n in (insp.get("weaponSetDriftNodes") or []))
             if work_spec.get("nodes") or work_spec.get("weaponSets"):
                 try:
                     dropped.update(_missing_xml_allocations(game_data, work_spec, ev.pob_xml))

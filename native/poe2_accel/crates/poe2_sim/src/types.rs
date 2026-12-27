@@ -290,6 +290,11 @@ pub struct BossTrialParams {
     pub clip_consume_factor: f64,
     pub clip_head_start: i32,
     pub _pad_clip: i32,
+
+    pub es_loss_ps: f64,
+    pub life_flask_instant_amt: f64,
+    pub conv_early_end_resumes_cd: i32,
+    pub _pad_v5: i32,
 }
 
 impl Default for BossTrialParams {
@@ -585,6 +590,12 @@ pub struct MapRunParams {
     pub stats_clip_cycle_s: f64,
     pub rare_clip_window: f64,
     pub rare_clip_cycle_s: f64,
+
+    pub rare_sacrifice: f64,
+    pub rare_es_sac_thresh: f64,
+    pub rare_es_sac_div: f64,
+    pub conv_early_end_resumes_cd: i32,
+    pub flask_carry_fractions: i32,
 }
 
 impl Default for MapRunParams {
@@ -626,10 +637,10 @@ const _: () = assert!(core::mem::size_of::<ScriptMoveC>() == 40);
 const _: () = assert!(core::mem::size_of::<ScriptActionC>() == 424);
 const _: () = assert!(core::mem::size_of::<ScriptBarrageC>() == 56);
 const _: () = assert!(core::mem::size_of::<BossScriptC>() == 13744);
-const _: () = assert!(core::mem::size_of::<BossTrialParams>() == 1688);
+const _: () = assert!(core::mem::size_of::<BossTrialParams>() == 1712);
 const _: () = assert!(core::mem::size_of::<BossTrialResult>() == 72);
 const _: () = assert!(core::mem::size_of::<MapPlanPackC>() == 48);
-const _: () = assert!(core::mem::size_of::<MapRunParams>() == 2680);
+const _: () = assert!(core::mem::size_of::<MapRunParams>() == 2712);
 const _: () = assert!(core::mem::size_of::<MapRunResult>() == 136);
 
 // =========================================================================

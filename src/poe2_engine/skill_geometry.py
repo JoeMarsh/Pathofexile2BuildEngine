@@ -95,9 +95,15 @@ def default_skill_geometry_json_path(explicit: Path | str | None = None) -> Path
     return None
 
 
-# These burst around the player, says the client: "around you" (Flameblast, Bone Cage), "in all directions" by how close
-# enemies "are to you" (Ice Nova). An orb (Frost Bomb, Orb of Storms) bursts where it was put.
-AROUND_PLAYER = frozenset({"FlameblastPlayer", "IceNovaPlayer", "BoneCagePlayer"})
+# These burst around the player, says the client: "around you" (Flameblast, Bone Cage, Blade Conduit, Enervating Nova,
+# Frostflame Nova, Moment of Vulnerability, Elemental Sundering, Grim Pillars, Resonating Shield, Radiance), and
+# "in all directions" by how close enemies "are to you" (Ice Nova). An orb (Frost Bomb, Orb of Storms) bursts where it was put.
+AROUND_PLAYER = frozenset({
+    "FlameblastPlayer", "IceNovaPlayer", "BoneCagePlayer",
+    "BladeConduitPlayer", "EnervatingNovaPlayer", "FrostflameNovaPlayer",
+    "MomentOfVulnerabilityPlayer", "ElementalSunderingPlayer", "GrimPillarsPlayer",
+    "ResonatingShieldPlayer", "RadiancePlayer",
+})
 # These slams burst where the weapon or paw meets the ground. The client puts that contact this many metres ahead of the
 # player. He can turn and step, but he cannot put the area on the middle of a pack that he has not walked into.
 SLAM_CONTACT_M = {"FuriousSlamPlayer": 0.72, "EarthquakePlayer": 0.98, "RollingSlamPlayer": 1.15,
@@ -1218,7 +1224,7 @@ def spatial_pattern(g, scale=1.0):
         return dict(kind="cascade", estimatedPlacement=True, waves=cells,
                     shockwaveRadiusM=round(g.secondary_radius_m * scale, 4),
                     sourcesPerWave=g.shockwave_cap, excludeSource=True)
-    if g.archetype == "wall_arc" and g.granted_effect_id == "ShieldWallPlayer" and g.wall_length_m > 0:
+    if g.archetype == "wall_arc" and g.granted_effect_id == "ShieldWallPlayer" and (g.wall_length_m or 0.0) > 0:
         from .mechanic_primitives import load_verified_interactions
         rule = load_verified_interactions().get("shield_wall_slam_shatter")
         if not rule or rule.status != "verified":
@@ -1226,11 +1232,27 @@ def spatial_pattern(g, scale=1.0):
         spacing = rule.pricing_constraints.default_segment_spacing_m
         count = max(1, round(g.wall_length_m / spacing))
         cells = []
-        for i in range(count):
-            step = i - (count - 1) / 2
-            angle = step * g.wall_length_m / count / 5
-            cells.append([round(5 * (math.cos(angle) - 1), 4), round(5 * math.sin(angle), 4),
-                          round(math.floor(abs(step)) * g.wall_delay_s, 4)])
+        if g.wall_length_m >= 13.0:
+            # Fortress I/II (`wall_is_created_in_a_circle_instead`, ~14.0 m): closed circle, not an inflated horseshoe arc.
+            circ_r = g.wall_length_m / (2.0 * math.pi)
+            for i in range(count):
+                step = i - (count - 1) / 2
+                theta = (2.0 * math.pi * i) / count
+                cells.append([round(circ_r * math.cos(theta), 4), round(circ_r * math.sin(theta), 4),
+                              round(math.floor(abs(step)) * g.wall_delay_s, 4)])
+        elif g.wall_length_m > 7.5:
+            # Ahn's Citadel (`wall_is_created_along_a_fissure_instead`, ~11.55 m): longitudinal fissure along aim line.
+            seg_step = g.wall_length_m / count
+            for i in range(count):
+                step = i - (count - 1) / 2
+                cells.append([round(step * seg_step, 4), 0.0,
+                              round(math.floor(abs(step)) * g.wall_delay_s, 4)])
+        else:
+            for i in range(count):
+                step = i - (count - 1) / 2
+                angle = step * g.wall_length_m / count / 5
+                cells.append([round(5 * (math.cos(angle) - 1), 4), round(5 * math.sin(angle), 4),
+                              round(math.floor(abs(step)) * g.wall_delay_s, 4)])
         return dict(kind="wall", estimatedPlacement=True, segments=cells,
                     frontM=round(g.radius_m * scale, 4), nearM=round(g.secondary_radius_m * scale, 4),
                     maxHits=rule.pricing_constraints.max_overlapping_explosions_per_target)

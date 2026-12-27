@@ -35,6 +35,31 @@ pub(crate) fn ceil_f64(x: f64) -> f64 {
     }
 }
 
+/// Exact IEEE-754 `floor(x)`.
+#[inline]
+pub(crate) fn floor_f64(x: f64) -> f64 {
+    let bits = x.to_bits();
+    let e = ((bits >> 52) & 0x7ff) as i32 - 1023;
+    if e >= 52 {
+        return x;
+    }
+    if e < 0 {
+        if (bits << 1) == 0 {
+            return x; // +0.0 or -0.0
+        }
+        return if (bits >> 63) != 0 { -1.0 } else { 0.0 };
+    }
+    let mask = (1u64 << (52 - e)) - 1;
+    if (bits & mask) == 0 {
+        return x;
+    }
+    if (bits >> 63) != 0 {
+        f64::from_bits((bits & !mask) + (1u64 << (52 - e)))
+    } else {
+        f64::from_bits(bits & !mask)
+    }
+}
+
 /// Exact IEEE-754 `nearbyint(x)` using round-to-nearest-even.
 #[inline]
 pub(crate) fn rint_ties_even_f64(x: f64) -> f64 {

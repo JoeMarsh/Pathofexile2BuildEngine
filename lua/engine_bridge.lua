@@ -1128,7 +1128,7 @@ local function fastBuildDependsAndPaths(self, origRebuild)
 	end
 	self.timeLostJewelRadiusIncrease = 0
 	for _, node in pairs(self.allocNodes) do
-		if node.modList and node.modList:HasMod("LIST", nil, "AlternateClassStart") then
+		if node.modList and (node.modList:HasMod("LIST", nil, "AlternateClassStart") or node.modList:HasMod("LIST", nil, "AllocateFromNodeRadius")) then
 			self._engineModifiedNodes = nil
 			return origRebuild(self)
 		end
@@ -4097,7 +4097,14 @@ local function collectBuildMetrics(includeExports, exportMeta)
 					if esSac then
 						esSacrificePctOnCast = math.max(esSacrificePctOnCast, tonumber(esSac) or 0)
 					end
-					esSacrificeMore = math.max(esSacrificeMore, tonumber(string.match(low, "sacrifice was fully made deal (%d+)%% more damage")) or 0)
+					local eeMoreVal = tonumber(string.match(low, "sacrifice was fully made deal (%d+)%% more damage")) or 0
+					if eeMoreVal > 0 then
+						local eeActive = mainEnv and mainEnv.player and mainEnv.player.modDB and mainEnv.player.modDB.conditions
+							and (mainEnv.player.modDB.conditions["EldritchEmpowermentSacrifice"] == true)
+						if eeActive then
+							esSacrificeMore = math.max(esSacrificeMore, eeMoreVal)
+						end
+					end
 					if string.find(low, "when infernal flame reaches maximum", 1, true) then
 						hasInfernalFlame = true
 					end
@@ -4361,6 +4368,7 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			projectileSpeedMod = safeNum(out.ProjectileSpeedMod or 1),
 			chainCount = safeNum(out.ChainMax),
 			chainedDamage = laterHitShare(mainSkill, "Chain"),
+			minionChainedDamage = (mainSkill and mainSkill.minion and laterHitShare(mainSkill.minion, "Chain")) or 1,
 			forkedDamage = laterHitShare(mainSkill, "ForkedCount"),
 			pierceCount = safeNum(out.PierceCount),
 			forkCount = safeNum(out.ForkCountMax),
@@ -6808,6 +6816,40 @@ local function applyBuildSpec(spec)
 				end
 			end
 		end
+		-- Non-jewel items equipped after ImportFromNodeList may also grant AlternateClassStart or AllocateFromNodeRadius.
+		local function _modListHas(ml, target)
+			if type(ml) ~= "table" then return false end
+			if type(ml.HasMod) == "function" then
+				return ml:HasMod("LIST", nil, target)
+			end
+			for _, m in ipairs(ml) do
+				if type(m) == "table" and m.name == target then
+					return true
+				end
+			end
+			return false
+		end
+		if not hasRadiusLeapJewel and build.itemsTab and build.itemsTab.slots and build.itemsTab.items then
+			for _, slot in pairs(build.itemsTab.slots) do
+				local iid = slot and slot.selItemId or 0
+				local it = (iid > 0) and build.itemsTab.items[iid] or nil
+				if it then
+					local rawLow = type(it.raw) == "string" and it.raw:lower() or ""
+					if rawLow:find("without being connected", 1, true)
+						or _modListHas(it.modList, "AlternateClassStart")
+						or _modListHas(it.modList, "AllocateFromNodeRadius")
+						or (type(it.slotModList) == "table" and (
+							_modListHas(it.slotModList[1], "AlternateClassStart")
+							or _modListHas(it.slotModList[1], "AllocateFromNodeRadius")
+							or _modListHas(it.slotModList[2], "AlternateClassStart")
+							or _modListHas(it.slotModList[2], "AllocateFromNodeRadius")
+						)) then
+						hasRadiusLeapJewel = true
+						break
+					end
+				end
+			end
+		end
 		if hasRadiusLeapJewel then
 			build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
 			syncAllocatedTreeJewels()
@@ -6867,6 +6909,50 @@ function ENGINE_EVAL_SPEC(jsonSpec)
 		return dkjson.encode({ ok = false, error = "Spec eval failed: " .. tostring(runErr) })
 	end
 	local result = collectBuildMetrics(spec.includeExports == true, spec.exportMeta)
+	-- Report dropped nodes and per-node weaponSet drift even on non-roundtrip ENGINE_EVAL_SPEC calls.
+	local specDroppedNodes = {}
+	local specWsDriftNodes = {}
+	local allocMapSpec = (build.spec and build.spec.allocNodes) or {}
+	local reqWsMap = {}
+	if type(spec.weaponSets) == "table" then
+		for k, v in pairs(spec.weaponSets) do
+			local nid = tonumber(k)
+			local ws = tonumber(v) or 0
+			if nid and ws > 0 then
+				reqWsMap[nid] = ws
+			end
+		end
+	end
+	local reqNodeSet = {}
+	for _, rawNid in ipairs(spec.nodes or {}) do
+		local nid = tonumber(rawNid)
+		if nid then reqNodeSet[nid] = true end
+	end
+	for nid, _ in pairs(reqWsMap) do reqNodeSet[nid] = true end
+	for nid, _ in pairs(reqNodeSet) do
+		local tNode = build.spec and build.spec.tree and build.spec.tree.nodes and build.spec.tree.nodes[nid]
+		local isSkip = tNode and (
+			tNode.type == "ClassStart"
+			or tNode.type == "AscendClassStart"
+			or (tNode.isFreeAllocate and tNode.isGrantedPassive)
+		)
+		if not isSkip then
+			local alloc = allocMapSpec[nid]
+			if alloc == nil then
+				table.insert(specDroppedNodes, nid)
+			else
+				local gotWs = tonumber(alloc.allocMode) or 0
+				local wantWs = reqWsMap[nid] or 0
+				if gotWs ~= wantWs then
+					table.insert(specWsDriftNodes, nid)
+				end
+			end
+		end
+	end
+	table.sort(specDroppedNodes)
+	table.sort(specWsDriftNodes)
+	result.droppedNodes = specDroppedNodes
+	result.weaponSetDriftNodes = specWsDriftNodes
 	-- PopulateSlots can silently unequip an illegal weapon before the XML
 	-- snapshot. Compare to the requested active pair while we still have it.
 	if result.stats and result.stats.disabledItemSlots then
@@ -7789,6 +7875,40 @@ function ENGINE_EVAL_TREE_FAST_FFI(addrStr)
 				end
 			end
 		end
+		-- Non-jewel items equipped after ImportFromNodeList may also grant AlternateClassStart or AllocateFromNodeRadius.
+		local function _modListHas(ml, target)
+			if type(ml) ~= "table" then return false end
+			if type(ml.HasMod) == "function" then
+				return ml:HasMod("LIST", nil, target)
+			end
+			for _, m in ipairs(ml) do
+				if type(m) == "table" and m.name == target then
+					return true
+				end
+			end
+			return false
+		end
+		if not hasRadiusLeapJewel and build.itemsTab and build.itemsTab.slots and build.itemsTab.items then
+			for _, slot in pairs(build.itemsTab.slots) do
+				local iid = slot and slot.selItemId or 0
+				local it = (iid > 0) and build.itemsTab.items[iid] or nil
+				if it then
+					local rawLow = type(it.raw) == "string" and it.raw:lower() or ""
+					if rawLow:find("without being connected", 1, true)
+						or _modListHas(it.modList, "AlternateClassStart")
+						or _modListHas(it.modList, "AllocateFromNodeRadius")
+						or (type(it.slotModList) == "table" and (
+							_modListHas(it.slotModList[1], "AlternateClassStart")
+							or _modListHas(it.slotModList[1], "AllocateFromNodeRadius")
+							or _modListHas(it.slotModList[2], "AlternateClassStart")
+							or _modListHas(it.slotModList[2], "AllocateFromNodeRadius")
+						)) then
+						hasRadiusLeapJewel = true
+						break
+					end
+				end
+			end
+		end
 		if hasRadiusLeapJewel then
 			build.spec:ImportFromNodeList(nil, classId, ascendId, 0, nodeList, weaponSets, hashOverrides, {}, build.spec.treeVersion)
 			syncAllocatedTreeJewels()
@@ -8313,6 +8433,7 @@ function ENGINE_INSPECT_XML(arg)
 	-- Pre-parse expected equipped slots and passive nodes from raw XML before import so dropped items/nodes are witnessed!
 	local expectedSlots = {}
 	local expectedNodes = {}
+	local expectedNodeWs = {}
 	if type(xmlText) == "string" then
 		local itemSetBlock = string.match(xmlText, "<ItemSet[^>]->(.-)</ItemSet>") or xmlText
 		for tag in string.gmatch(itemSetBlock, "<Slot[^>]-/>") do
@@ -8323,12 +8444,35 @@ function ENGINE_INSPECT_XML(arg)
 				expectedSlots[sname] = iid
 			end
 		end
-		local nodesAttr = string.match(xmlText, '<Spec[^>]-%snodes="([^"]*)"')
+		local activeSpecIdx = tonumber(string.match(xmlText, '<Tree[^>]-%sactiveSpec="(%d+)"') or "1") or 1
+		local specBlock = nil
+		local specCount = 0
+		for spOpen, spInner in string.gmatch(xmlText, "(<Spec[^>]->)(.-)</Spec>") do
+			specCount = specCount + 1
+			if specCount == activeSpecIdx or specBlock == nil then
+				specBlock = spOpen .. spInner
+			end
+		end
+		local nodesAttr = string.match(specBlock or xmlText, '<Spec[^>]-%snodes="([^"]*)"')
 		if nodesAttr then
 			for nidStr in string.gmatch(nodesAttr, "(%d+)") do
 				local nid = tonumber(nidStr)
 				if nid then
 					expectedNodes[nid] = true
+				end
+			end
+		end
+		for ws = 1, 3 do
+			for wsTag in string.gmatch(specBlock or xmlText, "<WeaponSet" .. tostring(ws) .. "[^>]-/>") do
+				local wsNodes = string.match(wsTag, 'nodes="([^"]*)"')
+				if wsNodes then
+					for nidStr in string.gmatch(wsNodes, "(%d+)") do
+						local nid = tonumber(nidStr)
+						if nid then
+							expectedNodes[nid] = true
+							expectedNodeWs[nid] = ws
+						end
+					end
 				end
 			end
 		end
@@ -8407,15 +8551,26 @@ function ENGINE_INSPECT_XML(arg)
 	table.sort(droppedSlots)
 
 	local droppedNodes = {}
+	local weaponSetDriftNodes = {}
 	local allocMap = (build.spec and build.spec.allocNodes) or {}
 	for nid, _ in pairs(expectedNodes) do
 		local tNode = build.spec and build.spec.tree and build.spec.tree.nodes and build.spec.tree.nodes[nid]
 		local isStart = tNode and (tNode.type == "ClassStart" or tNode.type == "AscendClassStart")
-		if (not isStart) and (allocMap[nid] == nil) then
-			table.insert(droppedNodes, nid)
+		if not isStart then
+			local alloc = allocMap[nid]
+			if alloc == nil then
+				table.insert(droppedNodes, nid)
+			else
+				local gotWs = tonumber(alloc.allocMode) or 0
+				local wantWs = expectedNodeWs[nid] or 0
+				if gotWs ~= wantWs then
+					table.insert(weaponSetDriftNodes, nid)
+				end
+			end
 		end
 	end
 	table.sort(droppedNodes)
+	table.sort(weaponSetDriftNodes)
 
 	-- Extract slots, items (rarity, runes, catalysts, anoints), skills (links, counts), keystones, and config inputs
 	local slotsOut = {}
@@ -8520,6 +8675,7 @@ function ENGINE_INSPECT_XML(arg)
 		configInputs = configOut,
 		droppedSlots = droppedSlots,
 		droppedNodes = droppedNodes,
+		weaponSetDriftNodes = weaponSetDriftNodes,
 		disabledItemSlots = (res.stats and res.stats.disabledItemSlots) or {},
 	}
 	return dkjson.encode(res)

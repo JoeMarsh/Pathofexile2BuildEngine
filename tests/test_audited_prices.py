@@ -322,11 +322,13 @@ def test_elemental_sundering_earns_only_the_ailments_it_consumes(gd):
 
 @pytest.mark.parametrize("name,needs", [
     ("Detonate Dead", True), ("Volatile Dead", True), ("Decompose", True), ("Kelari's Malediction", True),
-    ("Raise Zombie", False), ("Unearth", False), ("Fireball", False),
+    ("Raise Zombie", True), ("Unearth", False), ("Fireball", False),
 ])
 def test_a_lone_boss_leaves_no_corpse(gd, name, needs):
     gem = gd.find_gem(name)
     assert requires_corpse(gem) == needs
+    if name == "Raise Zombie":
+        assert requires_corpse(gem, has_power_charge_supply=True) is False
     stats = BuildStats.from_dict({"effectiveDPS": 1e6, "speed": 2.0, "mana": 1000.0, "manaRegen": 200.0})
     main = GroupWitness(index=1, label="Main Skill", gem_name=name, speed=2.0)
     paid = evaluate_paid_boss_cycle(gem, [], stats, [main], game_data=gd)

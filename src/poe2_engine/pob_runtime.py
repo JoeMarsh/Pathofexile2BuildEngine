@@ -136,6 +136,7 @@ class BuildStats:
     pierce_count: float = 0.0
     fork_count: float = 0.0
     chained_damage: float = 1.0  # share of the first hit that a hit after a chain still deals
+    minion_chained_damage: float = 1.0  # share of a minion hit after Chain I/II/III
     forked_damage: float = 1.0
     active_buffs: list[str] = field(default_factory=list)
     blasphemy_curses: list[str] = field(default_factory=list)
@@ -425,11 +426,22 @@ class BuildStats:
         cov_drain = (0.05 * max(0.0, self.energy_shield)) if "covenant of k'tash" in buffs_low else 0.0
         return max(per_use, eps * ch_duty) * self.upkeep_share(rate, every_use) + cov_drain
 
+    def es_loss_per_sec(self, cast_rate: float) -> float:
+        """Non-Eldritch-Empowerment ES loss on use (e.g. Event Horizon 3% max ES loss; not a spell sacrifice)."""
+        if self.es_lost_pct_on_use <= 0.0:
+            return 0.0
+        return self.es_lost_pct_on_use / 100.0 * max(0.0, self.energy_shield) * cast_rate
+
     def es_sacrifice_per_sec(self, cast_rate: float) -> float:
-        """Energy Shield that the player's own spells sacrifice. It doesn't interrupt the recharge (PassiveSkills 6896)."""
-        spell = self.skill_flags.get("spell") and not self.skill_flags.get("totem")
-        percent = self.es_lost_pct_on_use + (self.es_sacrifice_pct_on_cast if spell else 0.0)
-        return percent / 100 * max(0.0, self.energy_shield) * cast_rate
+        """Energy Shield that the player's own spells sacrifice (Eldritch Empowerment, PassiveSkills 6896)."""
+        spell = (
+            bool(self.skill_flags.get("spell"))
+            and not bool(self.skill_flags.get("totem"))
+            and not bool(self.skill_flags.get("triggered"))
+        )
+        if not spell or self.es_sacrifice_pct_on_cast <= 0.0:
+            return 0.0
+        return self.es_sacrifice_pct_on_cast / 100.0 * max(0.0, self.energy_shield) * cast_rate
 
     def damage_shares(self) -> dict[str, float]:
         """Normalized empirical damage-share vector across Physical/Fire/Cold/Lightning/Chaos."""
@@ -539,6 +551,7 @@ class BuildStats:
             pierce_count=max(0.0, float(d.get("pierceCount", 0.0) or 0.0)),
             fork_count=max(0.0, float(d.get("forkCount", 0.0) or 0.0)),
             chained_damage=float(d.get("chainedDamage", 1.0)),
+            minion_chained_damage=float(d.get("minionChainedDamage", 1.0)),
             forked_damage=float(d.get("forkedDamage", 1.0)),
             active_buffs=[str(b) for b in buffs],
             blasphemy_curses=[str(b) for b in d.get("blasphemyCurses") or ()],
@@ -1082,6 +1095,8 @@ class EvaluationResult:
     group_witnesses: list[GroupWitness] = field(default_factory=list)
     error: str | None = None
     applied_supports: list[str] = field(default_factory=list)
+    dropped_nodes: list[int] = field(default_factory=list)
+    weapon_set_drift_nodes: list[int] = field(default_factory=list)
 
     @classmethod
     def from_raw(cls, raw: dict[str, Any]) -> "EvaluationResult":
@@ -1131,6 +1146,8 @@ class EvaluationResult:
             poe2_build_json=raw.get("poe2BuildJson"),
             group_witnesses=witnesses,
             applied_supports=list(raw.get("appliedSupports") or []),
+            dropped_nodes=[int(n) for n in (raw.get("droppedNodes") or ())],
+            weapon_set_drift_nodes=[int(n) for n in (raw.get("weaponSetDriftNodes") or ())],
         )
 
 
