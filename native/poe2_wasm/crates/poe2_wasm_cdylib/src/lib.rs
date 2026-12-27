@@ -922,7 +922,7 @@ fn extract_json_f64(json: &str, key: &str, default_val: f64) -> f64 {
     if end == 0 {
         return default_val;
     }
-    after[..end].parse::<f64>().unwrap_or(default_val)
+    poe2_paste::trie::parse_signed_f64_exact(&after[..end]).unwrap_or(default_val)
 }
 
 /// Extract a JSON string field (handling `\"`, `\\`, `\n`, `\r`, `\t`).

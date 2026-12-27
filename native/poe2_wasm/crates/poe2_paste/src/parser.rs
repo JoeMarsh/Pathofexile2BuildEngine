@@ -10,7 +10,9 @@ use poe2_moddb::{Mod, ModTag, ModType};
 
 use crate::binary::{BaseItemDef, DecodedTable, RuneDef, RuneSlotDef, TemplateRecord};
 use crate::local_calc::{compute_local_data, ArmourData, LocalStatIds, WeaponData, WorkingMod};
-use crate::trie::{normalize_and_capture, RadixTrie};
+use crate::trie::{
+    extract_roll_ranges, normalize_and_capture, parse_signed_f64_exact, ModRollRange, RadixTrie,
+};
 
 /// Loaded, ready-to-query `#`-normalized template trie + PoB2 base/rune catalog.
 pub struct TemplateTable {
@@ -307,6 +309,32 @@ impl ModLineSource {
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum AffixSlot {
+    Prefix,
+    Suffix,
+}
+
+impl AffixSlot {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AffixSlot::Prefix => "prefix",
+            AffixSlot::Suffix => "suffix",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParsedAffixHeader {
+    pub source: ModLineSource,
+    pub slot: Option<AffixSlot>,
+    pub name: String,
+    pub tier: Option<u8>,
+    pub rank: Option<u8>,
+    pub tags: Vec<String>,
+    pub group_id: u16,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ItemRequirements {
     pub level: u16,
@@ -326,6 +354,13 @@ pub struct MatchedModLine {
     pub is_local_only: bool,
     pub has_list_mod: bool,
     pub has_unsupported_tag: bool,
+    pub affix_slot: Option<AffixSlot>,
+    pub affix_name: String,
+    pub tier: Option<u8>,
+    pub rank: Option<u8>,
+    pub affix_tags: Vec<String>,
+    pub affix_group_id: Option<u16>,
+    pub roll_ranges: Vec<ModRollRange>,
 }
 
 #[derive(Clone, Debug)]
@@ -348,6 +383,12 @@ pub struct ParsedItem {
     pub sanctified: bool,
     pub fractured: bool,
     pub unidentified: bool,
+    pub has_advanced_mod_info: bool,
+    pub prefix_count: Option<u8>,
+    pub suffix_count: Option<u8>,
+    pub open_prefixes: Option<u8>,
+    pub open_suffixes: Option<u8>,
+    pub affix_headers: Vec<ParsedAffixHeader>,
     pub requirements: ItemRequirements,
     pub weapon_data: Option<WeaponData>,
     pub armour_data: Option<ArmourData>,
@@ -375,6 +416,9 @@ struct RawModCandidate {
     text: String,
     source: ModLineSource,
     section_idx: u16,
+    header_idx: Option<usize>,
+    ranges: [f64; 4],
+    range_count: u8,
 }
 
 #[derive(Default)]
@@ -420,7 +464,7 @@ fn parse_first_f64(s: &str) -> Option<f64> {
             i += 1;
         }
     }
-    s[start..i].parse::<f64>().ok()
+    parse_signed_f64_exact(&s[start..i])
 }
 
 fn parse_range_pair(s: &str) -> Option<(f64, f64)> {
@@ -436,7 +480,7 @@ fn parse_range_pair(s: &str) -> Option<(f64, f64)> {
     while i < bytes.len() && bytes[i].is_ascii_digit() {
         i += 1;
     }
-    let lo = s[lo_s..i].parse::<f64>().ok()?;
+    let lo = parse_signed_f64_exact(&s[lo_s..i])?;
     if i >= bytes.len() || bytes[i] != b'-' {
         return None;
     }
@@ -445,8 +489,151 @@ fn parse_range_pair(s: &str) -> Option<(f64, f64)> {
     while i < bytes.len() && bytes[i].is_ascii_digit() {
         i += 1;
     }
-    let hi = s[hi_s..i].parse::<f64>().ok()?;
+    let hi = parse_signed_f64_exact(&s[hi_s..i])?;
     Some((lo, hi))
+}
+
+fn parse_num_token(bytes: &[u8], start: usize) -> Option<(f64, u8, usize)> {
+    let mut i = start;
+    if i < bytes.len() && bytes[i] == b'-' {
+        i += 1;
+    }
+    let d_start = i;
+    while i < bytes.len() && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i == d_start {
+        return None;
+    }
+    let mut dp = 0u8;
+    if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+        i += 1;
+        let f_start = i;
+        while i < bytes.len() && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        dp = (i - f_start).min(6) as u8;
+    }
+    let s = core::str::from_utf8(&bytes[start..i]).ok()?;
+    let val = parse_signed_f64_exact(s)?;
+    Some((val, dp, i))
+}
+
+fn push_scaled_decimal(out: &mut String, val: f64, dp: u8) {
+    let mut pow10: i64 = 1;
+    let mut p = 0u8;
+    while p < dp {
+        pow10 *= 10;
+        p += 1;
+    }
+    let scaled = poe2_moddb::math_nostd::pob_round(val * (pow10 as f64)) as i64;
+    if scaled < 0 && out.ends_with('+') {
+        out.pop();
+    }
+    let abs = if scaled < 0 {
+        out.push('-');
+        scaled.wrapping_neg() as u64
+    } else {
+        scaled as u64
+    };
+    let int_part = abs / (pow10 as u64);
+    let mut frac_part = abs % (pow10 as u64);
+    let mut digits = [0u8; 24];
+    let mut n = 0usize;
+    let mut v = int_part;
+    if v == 0 {
+        digits[0] = b'0';
+        n = 1;
+    } else {
+        while v > 0 {
+            digits[n] = b'0' + (v % 10) as u8;
+            v /= 10;
+            n += 1;
+        }
+    }
+    while n > 0 {
+        n -= 1;
+        out.push(digits[n] as char);
+    }
+    if dp > 0 && frac_part > 0 {
+        let mut fdigits = [b'0'; 6];
+        let mut idx = dp as usize;
+        while idx > 0 {
+            idx -= 1;
+            fdigits[idx] = b'0' + (frac_part % 10) as u8;
+            frac_part /= 10;
+        }
+        let mut trim = dp as usize;
+        while trim > 0 && fdigits[trim - 1] == b'0' {
+            trim -= 1;
+        }
+        if trim > 0 {
+            out.push('.');
+            for &b in &fdigits[..trim] {
+                out.push(b as char);
+            }
+        }
+    }
+}
+
+/// Expand PoB2 XML `(min-max)` roll ranges using `{range:...}` or `<ModRange>` values.
+/// Leaves `Ctrl+Alt+C` annotations like `+52(40-59)` untouched (digit immediately before `(`).
+fn apply_pob_ranges(line: &str, ranges: &[f64]) -> String {
+    let bytes = line.as_bytes();
+    if !bytes.contains(&b'(') {
+        return line.to_string();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0usize;
+    let mut r_idx = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'(' && (i == 0 || !bytes[i - 1].is_ascii_digit()) {
+            if let Some(close_rel) = bytes[i + 1..].iter().position(|&c| c == b')') {
+                let close = i + 1 + close_rel;
+                let inner = &bytes[i + 1..close];
+                if let Some((lo, dp1, p1)) = parse_num_token(inner, 0) {
+                    if p1 < inner.len() && inner[p1] == b'-' {
+                        if let Some((hi, dp2, p2)) = parse_num_token(inner, p1 + 1) {
+                            if p2 == inner.len() {
+                                let r = if r_idx < ranges.len() {
+                                    ranges[r_idx]
+                                } else if !ranges.is_empty() {
+                                    ranges[0]
+                                } else {
+                                    0.5
+                                };
+                                r_idx += 1;
+                                let val = lo + r * (hi - lo);
+                                let dp = if dp1 > dp2 { dp1 } else { dp2 }.min(4);
+                                push_scaled_decimal(&mut out, val, dp);
+                                i = close + 1;
+                                continue;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn parse_xml_mod_range(line: &str) -> Option<(usize, f64)> {
+    let id_pos = line.find("id=\"")?;
+    let id_rest = &line[id_pos + 4..];
+    let id_end = id_rest.find('"')?;
+    let id_val = parse_signed_f64_exact(&id_rest[..id_end])?;
+    if id_val < 1.0 {
+        return None;
+    }
+    let r_pos = line.find("range=\"")?;
+    let r_rest = &line[r_pos + 7..];
+    let r_end = r_rest.find('"')?;
+    let r_val = parse_signed_f64_exact(&r_rest[..r_end])?;
+    Some((id_val as usize, r_val))
 }
 
 fn strip_curly_and_trailing_flags(
@@ -455,8 +642,10 @@ fn strip_curly_and_trailing_flags(
     corrupted: &mut bool,
     desecrated: &mut bool,
     fractured: &mut bool,
-) -> (String, ModLineSource) {
+) -> (String, ModLineSource, [f64; 4], u8) {
     let mut src = default_source;
+    let mut ranges = [0.5f64; 4];
+    let mut range_count = 0u8;
     let mut s = String::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;
@@ -465,7 +654,16 @@ fn strip_curly_and_trailing_flags(
             if let Some(close_rel) = bytes[i + 1..].iter().position(|&c| c == b'}') {
                 let tag = &raw[i + 1..i + 1 + close_rel];
                 let tag_low = tag.to_ascii_lowercase();
-                if tag_low == "implicit" {
+                if let Some(r_str) = tag_low.strip_prefix("range:") {
+                    for part in r_str.split(',') {
+                        if (range_count as usize) < 4 {
+                            if let Some(rv) = parse_signed_f64_exact(part) {
+                                ranges[range_count as usize] = rv;
+                                range_count += 1;
+                            }
+                        }
+                    }
+                } else if tag_low == "implicit" {
                     src = ModLineSource::Implicit;
                 } else if tag_low == "enchant" {
                     src = ModLineSource::Enchant;
@@ -538,7 +736,7 @@ fn strip_curly_and_trailing_flags(
         src = ModLineSource::Rune;
     }
 
-    (trimmed, src)
+    (trimmed, src, ranges, range_count)
 }
 
 fn is_header_spec_line(line: &str) -> bool {
@@ -608,6 +806,123 @@ fn is_header_spec_line(line: &str) -> bool {
 
 fn is_reminder_line(line: &str) -> bool {
     line.starts_with('(') && line.ends_with(')') && !line.contains("% ")
+}
+
+/// Parse a PoE2 `Ctrl+Alt+C` modifier header line such as:
+/// `{ Prefix Modifier "Vigorous" (Tier: 1) — Life }`
+/// `{ Fractured Suffix Modifier "of the Phoenix" (Tier: 2) — Elemental, Fire, Resistance }`
+fn parse_advanced_mod_header(
+    line: &str,
+    group_id: u16,
+    corrupted: &mut bool,
+    desecrated: &mut bool,
+    fractured: &mut bool,
+) -> ParsedAffixHeader {
+    let inner = line[2..line.len() - 2].trim();
+
+    // Extract quoted affix name (if any) before inspecting keywords or tag separators
+    let (name, after_quote_idx) = if let Some(q1) = inner.find('"') {
+        if let Some(q2_rel) = inner[q1 + 1..].find('"') {
+            let q2 = q1 + 1 + q2_rel;
+            (inner[q1 + 1..q2].trim().to_string(), q2 + 1)
+        } else {
+            (String::new(), 0)
+        }
+    } else {
+        (String::new(), 0)
+    };
+
+    // Split optional trailing tags separated by ` — `, ` – `, or ` - ` after the quoted name
+    let tail = &inner[after_quote_idx..];
+    let sep_hit = tail
+        .find(" \u{2014} ")
+        .map(|p| (after_quote_idx + p, " \u{2014} ".len()))
+        .or_else(|| {
+            tail.find(" \u{2013} ")
+                .map(|p| (after_quote_idx + p, " \u{2013} ".len()))
+        })
+        .or_else(|| tail.find(" - ").map(|p| (after_quote_idx + p, 3usize)));
+
+    let (head_part, tags) = if let Some((sep_pos, sep_len)) = sep_hit {
+        let tag_str = &inner[sep_pos + sep_len..];
+        let parsed_tags: Vec<String> = tag_str
+            .split(',')
+            .map(|t| t.trim())
+            .filter(|t| !t.is_empty())
+            .map(|t| t.to_string())
+            .collect();
+        (&inner[..sep_pos], parsed_tags)
+    } else {
+        (inner, Vec::new())
+    };
+
+    // Build a version of `head_part` with the quoted name removed so affix names like
+    // `"of the Rune"` do not trigger keyword mis-classification.
+    let mut no_quote = String::with_capacity(head_part.len());
+    let mut in_q = false;
+    for ch in head_part.chars() {
+        if ch == '"' {
+            in_q = !in_q;
+            continue;
+        }
+        if !in_q {
+            no_quote.push(ch);
+        }
+    }
+    let low = no_quote.to_ascii_lowercase();
+
+    let extract_paren_u8 = |label: &str| -> Option<u8> {
+        let idx = low.find(label)?;
+        let rest = &no_quote[idx + label.len()..];
+        let end = rest.find(')').unwrap_or(rest.len());
+        let val = parse_first_f64(&rest[..end])?;
+        if val >= 0.0 && val <= 255.0 {
+            Some(val as u8)
+        } else {
+            None
+        }
+    };
+    let tier = extract_paren_u8("(tier:");
+    let rank = extract_paren_u8("(rank:");
+
+    let slot = if low.contains("prefix") {
+        Some(AffixSlot::Prefix)
+    } else if low.contains("suffix") {
+        Some(AffixSlot::Suffix)
+    } else {
+        None
+    };
+
+    let source = if low.contains("rune") || low.contains("soul core") {
+        ModLineSource::Rune
+    } else if low.contains("enchant") || low.contains("enhancement") {
+        ModLineSource::Enchant
+    } else if low.contains("implicit") {
+        ModLineSource::Implicit
+    } else if low.contains("fractured") {
+        *fractured = true;
+        ModLineSource::Fractured
+    } else if low.contains("desecrated") {
+        *desecrated = true;
+        ModLineSource::Desecrated
+    } else if low.contains("crafted") {
+        ModLineSource::Crafted
+    } else if low.contains("mutated") || low.contains("vaal unique") {
+        *corrupted = true;
+        ModLineSource::Mutated
+    } else {
+        ModLineSource::Explicit
+    };
+
+    ParsedAffixHeader {
+        source,
+        slot,
+        name,
+        tier,
+        rank,
+        tags,
+        group_id,
+    }
 }
 
 /// Parse a raw PoE2 clipboard item string (copied via `Ctrl+C` in-game, trade2, or PoB2)
@@ -709,7 +1024,10 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
     let mut section_idx: u16 = 0;
     let mut in_requirements = false;
     let mut pending_adv_source: Option<ModLineSource> = None;
+    let mut pending_header_idx: Option<usize> = None;
+    let mut affix_headers: Vec<ParsedAffixHeader> = Vec::new();
     let mut raw_mod_cands: Vec<RawModCandidate> = Vec::new();
+    let mut xml_mod_ranges: Vec<(usize, f64)> = Vec::new();
     let mut implicit_countdown: usize = 0;
 
     while idx < raw_lines.len() {
@@ -719,6 +1037,7 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
         if line == "--------" {
             in_requirements = false;
             pending_adv_source = None;
+            pending_header_idx = None;
             section_idx = section_idx.saturating_add(1);
             continue;
         }
@@ -760,29 +1079,19 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
             _ => {}
         }
 
-        // Advanced copy header lines `{ Prefix Modifier "..." }`
+        // Advanced copy header lines `{ Prefix Modifier "Vigorous" (Tier: 1) — Life }`
         if line.starts_with("{ ") && line.ends_with(" }") {
-            let low = line.to_ascii_lowercase();
-            if low.contains("rune") {
-                pending_adv_source = Some(ModLineSource::Rune);
-            } else if low.contains("enchant") || low.contains("enhancement") {
-                pending_adv_source = Some(ModLineSource::Enchant);
-            } else if low.contains("implicit") {
-                pending_adv_source = Some(ModLineSource::Implicit);
-            } else if low.contains("fractured") {
-                fractured = true;
-                pending_adv_source = Some(ModLineSource::Fractured);
-            } else if low.contains("desecrated") {
-                desecrated = true;
-                pending_adv_source = Some(ModLineSource::Desecrated);
-            } else if low.contains("crafted") {
-                pending_adv_source = Some(ModLineSource::Crafted);
-            } else if low.contains("mutated") || low.contains("vaal unique") {
-                corrupted = true;
-                pending_adv_source = Some(ModLineSource::Mutated);
-            } else {
-                pending_adv_source = Some(ModLineSource::Explicit);
-            }
+            let group_id = affix_headers.len() as u16;
+            let hdr = parse_advanced_mod_header(
+                line,
+                group_id,
+                &mut corrupted,
+                &mut desecrated,
+                &mut fractured,
+            );
+            pending_adv_source = Some(hdr.source);
+            affix_headers.push(hdr);
+            pending_header_idx = Some(affix_headers.len() - 1);
             continue;
         }
 
@@ -941,6 +1250,15 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
             }
             continue;
         }
+        if line.starts_with('<') && line.ends_with('>') {
+            if line.contains("ModRange") {
+                if let Some(pair) = parse_xml_mod_range(line) {
+                    xml_mod_ranges.push(pair);
+                }
+            }
+            continue;
+        }
+
         if is_header_spec_line(line) || is_reminder_line(line) {
             continue;
         }
@@ -955,7 +1273,7 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
             ModLineSource::Explicit
         };
 
-        let (cleaned, src) = strip_curly_and_trailing_flags(
+        let (cleaned, src, ranges, range_count) = strip_curly_and_trailing_flags(
             line,
             default_src,
             &mut corrupted,
@@ -970,7 +1288,24 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
             text: cleaned,
             source: src,
             section_idx,
+            header_idx: pending_header_idx,
+            ranges,
+            range_count,
         });
+    }
+
+    // Apply PoB2 XML `{range:...}` / `<ModRange>` interpolation to `(min-max)` roll templates
+    for (idx_cand, cand) in raw_mod_cands.iter_mut().enumerate() {
+        if cand.text.as_bytes().contains(&b'(') {
+            let line_no = idx_cand + 1;
+            if cand.range_count > 0 {
+                cand.text = apply_pob_ranges(&cand.text, &cand.ranges[..cand.range_count as usize]);
+            } else if let Some(&(_, r)) = xml_mod_ranges.iter().find(|&&(id, _)| id == line_no) {
+                cand.text = apply_pob_ranges(&cand.text, &[r]);
+            } else {
+                cand.text = apply_pob_ranges(&cand.text, &[0.5]);
+            }
+        }
     }
 
     // Resolve BaseItemDef
@@ -1012,7 +1347,7 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
         for rname in &runes {
             if let Some(rdef) = table.find_rune(rname) {
                 for rline in table.rune_lines_for_base(rdef, base_opt, &item_class) {
-                    let (cleaned, _) = strip_curly_and_trailing_flags(
+                    let (cleaned, _, ranges, range_count) = strip_curly_and_trailing_flags(
                         rline,
                         ModLineSource::Rune,
                         &mut corrupted,
@@ -1020,10 +1355,18 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
                         &mut fractured,
                     );
                     if !cleaned.is_empty() {
+                        let resolved = if range_count > 0 {
+                            apply_pob_ranges(&cleaned, &ranges[..range_count as usize])
+                        } else {
+                            apply_pob_ranges(&cleaned, &[0.5])
+                        };
                         raw_mod_cands.push(RawModCandidate {
-                            text: cleaned,
+                            text: resolved,
                             source: ModLineSource::Rune,
                             section_idx: u16::MAX,
+                            header_idx: None,
+                            ranges,
+                            range_count,
                         });
                     }
                 }
@@ -1108,6 +1451,19 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
             }
 
             let mod_len_out = working_mods.len() - mod_start_out;
+            let roll_ranges = extract_roll_ranges(&matched_text);
+            let (affix_slot, affix_name, tier, rank, affix_tags, affix_group_id) =
+                match cand.header_idx.and_then(|hi| affix_headers.get(hi)) {
+                    Some(h) => (
+                        h.slot,
+                        h.name.clone(),
+                        h.tier,
+                        h.rank,
+                        h.tags.clone(),
+                        Some(h.group_id),
+                    ),
+                    None => (None, String::new(), None, None, Vec::new(), None),
+                };
             matched_lines.push(MatchedModLine {
                 raw_line: matched_text,
                 normalized_key: norm_key,
@@ -1118,6 +1474,13 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
                 is_local_only: false,
                 has_list_mod: tpl.has_list(),
                 has_unsupported_tag: tpl.has_unsup_tag(),
+                affix_slot,
+                affix_name,
+                tier,
+                rank,
+                affix_tags,
+                affix_group_id,
+                roll_ranges,
             });
             ci += step;
         } else {
@@ -1210,6 +1573,35 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
         None => (item_class.clone(), String::new()),
     };
 
+    let has_advanced_mod_info = !affix_headers.is_empty();
+    let (prefix_count, suffix_count, open_prefixes, open_suffixes) = if has_advanced_mod_info {
+        let p_cnt = affix_headers
+            .iter()
+            .filter(|h| h.slot == Some(AffixSlot::Prefix))
+            .count() as u8;
+        let s_cnt = affix_headers
+            .iter()
+            .filter(|h| h.slot == Some(AffixSlot::Suffix))
+            .count() as u8;
+        let is_jewel = item_class.to_ascii_lowercase().contains("jewel")
+            || item_type.to_ascii_lowercase().contains("jewel");
+        let max_each: Option<u8> = match rarity {
+            ItemRarity::Magic => Some(1),
+            ItemRarity::Rare => Some(if is_jewel { 2 } else { 3 }),
+            _ => None,
+        };
+        let (op, os) = match max_each {
+            Some(cap) => (
+                Some(cap.saturating_sub(p_cnt)),
+                Some(cap.saturating_sub(s_cnt)),
+            ),
+            None => (None, None),
+        };
+        (Some(p_cnt), Some(s_cnt), op, os)
+    } else {
+        (None, None, None, None)
+    };
+
     ParsedItem {
         item_class,
         rarity,
@@ -1229,6 +1621,12 @@ pub fn parse_clipboard_item(table: &TemplateTable, raw_text: &str) -> ParsedItem
         sanctified,
         fractured,
         unidentified,
+        has_advanced_mod_info,
+        prefix_count,
+        suffix_count,
+        open_prefixes,
+        open_suffixes,
+        affix_headers,
         requirements: req,
         weapon_data,
         armour_data,

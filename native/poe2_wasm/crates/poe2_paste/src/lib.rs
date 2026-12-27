@@ -21,10 +21,13 @@ pub use binary::{
 pub use json_out::{parsed_item_to_json, JsonWriter};
 pub use local_calc::{ArmourData, LocalStatIds, WeaponData};
 pub use parser::{
-    parse_clipboard_item, ItemRarity, ItemRequirements, MatchedModLine, ModLineSource, ParsedItem,
-    TemplateTable,
+    parse_clipboard_item, AffixSlot, ItemRarity, ItemRequirements, MatchedModLine, ModLineSource,
+    ParsedAffixHeader, ParsedItem, TemplateTable,
 };
-pub use trie::{normalize_and_capture, strip_advanced_roll_annotations, NormalizedLine, RadixTrie};
+pub use trie::{
+    extract_roll_ranges, normalize_and_capture, strip_advanced_roll_annotations, ModRollRange,
+    NormalizedLine, RadixTrie,
+};
 
 #[cfg(test)]
 mod tests {
@@ -318,5 +321,190 @@ Corrupted
                 .any(|m| tbl.stat_name(m.stat_id) == "Dex" && m.value == 11.0),
             "expected +11 Dexterity on Gloomform"
         );
+    }
+
+    #[test]
+    fn test_ctrl_alt_c_advanced_tiers_hybrid_open_affixes_and_roll_ranges() {
+        let tbl = load_table();
+        let raw = "\
+Item Class: Bows
+Rarity: Rare
+Storm Song
+Zealot Bow
+--------
+Quality: +20% (augmented)
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Emperor's\" (Tier: 1) — Damage, Physical, Attack }
+76(65-79)% increased Physical Damage
++155(135-169) to Accuracy Rating
+{ Prefix Modifier \"Flaring\" (Tier: 1) — Damage, Physical, Attack }
+Adds 25(20-27) to 48(41-52) Physical Damage
+{ Fractured Suffix Modifier \"of Celebration\" (Tier: 2) — Attack, Speed }
+26(26-27)% increased Attack Speed (fractured)
+";
+        let item = parse_clipboard_item(&tbl, raw);
+        assert!(item.has_advanced_mod_info);
+        assert!(item.fractured);
+        // Hybrid Emperor's + Flaring = 2 distinct prefixes (not 3!), Celebration = 1 suffix
+        assert_eq!(item.prefix_count, Some(2));
+        assert_eq!(item.suffix_count, Some(1));
+        assert_eq!(item.open_prefixes, Some(1));
+        assert_eq!(item.open_suffixes, Some(2));
+        assert_eq!(item.affix_headers.len(), 3);
+        assert!(item.unrecognized_lines.is_empty(), "{:?}", item.unrecognized_lines);
+
+        // Verify hybrid lines share affix_group_id 0 and Tier 1
+        assert_eq!(item.matched_lines[0].affix_slot, Some(AffixSlot::Prefix));
+        assert_eq!(item.matched_lines[0].affix_name, "Emperor's");
+        assert_eq!(item.matched_lines[0].tier, Some(1));
+        assert_eq!(item.matched_lines[0].affix_group_id, Some(0));
+        assert_eq!(item.matched_lines[0].affix_tags, alloc::vec!["Damage", "Physical", "Attack"]);
+        assert_eq!(item.matched_lines[0].roll_ranges.len(), 1);
+        assert_eq!(item.matched_lines[0].roll_ranges[0].value, 76.0);
+        assert_eq!(item.matched_lines[0].roll_ranges[0].min, 65.0);
+        assert_eq!(item.matched_lines[0].roll_ranges[0].max, 79.0);
+
+        assert_eq!(item.matched_lines[1].affix_group_id, Some(0));
+        assert_eq!(item.matched_lines[1].tier, Some(1));
+        assert_eq!(item.matched_lines[1].roll_ranges.len(), 1);
+        assert_eq!(item.matched_lines[1].roll_ranges[0].value, 155.0);
+
+        // Dual roll range on Adds X to Y Physical Damage
+        assert_eq!(item.matched_lines[2].affix_name, "Flaring");
+        assert_eq!(item.matched_lines[2].roll_ranges.len(), 2);
+        assert_eq!(item.matched_lines[2].roll_ranges[0].value, 25.0);
+        assert_eq!(item.matched_lines[2].roll_ranges[0].min, 20.0);
+        assert_eq!(item.matched_lines[2].roll_ranges[0].max, 27.0);
+        assert_eq!(item.matched_lines[2].roll_ranges[1].value, 48.0);
+        assert_eq!(item.matched_lines[2].roll_ranges[1].min, 41.0);
+        assert_eq!(item.matched_lines[2].roll_ranges[1].max, 52.0);
+
+        // Fractured suffix
+        assert_eq!(item.matched_lines[3].source, ModLineSource::Fractured);
+        assert_eq!(item.matched_lines[3].affix_slot, Some(AffixSlot::Suffix));
+        assert_eq!(item.matched_lines[3].affix_name, "of Celebration");
+        assert_eq!(item.matched_lines[3].tier, Some(2));
+        assert_eq!(item.matched_lines[3].roll_ranges[0].value, 26.0);
+        assert_eq!(item.matched_lines[3].roll_ranges[0].min, 26.0);
+        assert_eq!(item.matched_lines[3].roll_ranges[0].max, 27.0);
+
+        // Negative & fixed roll range extraction unit check
+        let neg = extract_roll_ranges("-12(-15--10)% to Fire Resistance");
+        assert_eq!(neg.len(), 1);
+        assert_eq!(neg[0].value, -12.0);
+        assert_eq!(neg[0].min, -15.0);
+        assert_eq!(neg[0].max, -10.0);
+        assert!((neg[0].roll_pct() - 60.0).abs() < 1e-6);
+
+        let fixed = extract_roll_ranges("+1(1) to Level of all Skill Gems");
+        assert_eq!(fixed.len(), 1);
+        assert_eq!(fixed[0].value, 1.0);
+        assert_eq!(fixed[0].min, 1.0);
+        assert_eq!(fixed[0].max, 1.0);
+        assert_eq!(fixed[0].roll_pct(), 100.0);
+
+        // Rare jewel has 2/2 affix cap
+        let jewel_raw = "\
+Item Class: Jewels
+Rarity: Rare
+Viper Eye
+Sapphire
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Shining\" (Tier: 1) — Defences }
+14(10-15)% increased maximum Energy Shield
+{ Suffix Modifier \"of Precision\" (Tier: 1) — Critical }
+15(12-16)% increased Critical Hit Chance
+";
+        let jewel = parse_clipboard_item(&tbl, jewel_raw);
+        assert_eq!(jewel.prefix_count, Some(1));
+        assert_eq!(jewel.suffix_count, Some(1));
+        assert_eq!(jewel.open_prefixes, Some(1));
+        assert_eq!(jewel.open_suffixes, Some(1));
+    }
+
+    #[test]
+    fn test_pob2_xml_range_interpolation_and_modrange_tags() {
+        let tbl = load_table();
+        let maul_xml = "\
+Rarity: RARE
+Test Knell
+Forge Maul
+Crafted: true
+Prefix: {range:1,0}LocalAddedFireDamageTwoHand1
+Prefix: {range:1,1}LocalAddedColdDamageTwoHand2
+Prefix: {range:0.571}LocalIncreasedPhysicalDamagePercent2
+Suffix: {range:0.667}Strength2
+Suffix: {range:0}LocalIncreasedAttackSpeed1
+Item Level: 15
+Quality: 12
+LevelReq: 11
+Implicits: 1
+{tags:physical}Crushes Enemies on Hit
+{tags:physical_damage,damage,physical,attack}{prefix}{range:0.571429}(50-64)% increased Physical Damage
+{tags:elemental_damage,damage,elemental,fire,attack}{prefix}Adds 4 to 5 Fire Damage
+{tags:elemental_damage,damage,elemental,cold,attack}{prefix}{range:1}Adds (5-8) to (8-13) Cold Damage
+{tags:attack,speed}{suffix}{range:0}(5-7)% increased Attack Speed
+{tags:attribute}{suffix}{range:0.666667}+(9-12) to Strength
+\t\t\t<ModRange id=\"1\" range=\"0.5\"/>
+\t\t\t<ModRange id=\"2\" range=\"0.571429\"/>
+\t\t\t<ModRange id=\"3\" range=\"0.5\"/>
+\t\t\t<ModRange id=\"4\" range=\"1\"/>
+\t\t\t<ModRange id=\"5\" range=\"0\"/>
+\t\t\t<ModRange id=\"6\" range=\"0.666667\"/>
+";
+        let maul = parse_clipboard_item(&tbl, maul_xml);
+        assert!(maul.unrecognized_lines.is_empty(), "unrec: {:?}", maul.unrecognized_lines);
+        assert_eq!(maul.matched_lines.len(), 6);
+        let explicit_count = maul
+            .matched_lines
+            .iter()
+            .filter(|m| m.source == ModLineSource::Explicit)
+            .count();
+        assert_eq!(explicit_count, 5);
+        let wd = maul.weapon_data.as_ref().expect("weapon_data");
+        assert!(
+            (wd.total_dps - 70.76).abs() < 0.2,
+            "expected ~70.76 DPS, got {}",
+            wd.total_dps
+        );
+
+        // Boots with inline `{range:...}` and `<ModRange>` fallback (no inline `{range:...}` on line 2)
+        let boots_xml = "\
+Rarity: RARE
+Test Boots
+Mail Sabatons
+Item Level: 11
+Quality: 0
+LevelReq: 6
+Implicits: 0
+{tags:resource,life}{prefix}{range:0.111111}+(20-29) to maximum Life
+{tags:elemental_resistance,fire_resistance}{suffix}+(6-10)% to Fire Resistance
+{tags:elemental_resistance,lightning_resistance}{suffix}{range:0.75}+(6-10)% to Lightning Resistance
+\t\t\t<ModRange id=\"1\" range=\"0.111111\"/>
+\t\t\t<ModRange id=\"2\" range=\"0.75\"/>
+\t\t\t<ModRange id=\"3\" range=\"0.75\"/>
+";
+        let boots = parse_clipboard_item(&tbl, boots_xml);
+        assert!(boots.unrecognized_lines.is_empty(), "unrec: {:?}", boots.unrecognized_lines);
+        assert_eq!(boots.matched_lines.len(), 3);
+        let life_val: f64 = boots
+            .mods
+            .iter()
+            .filter(|m| tbl.stat_name(m.stat_id) == "Life" && m.kind() == ModType::Base)
+            .map(|m| m.value)
+            .sum();
+        let fire_val: f64 = boots
+            .mods
+            .iter()
+            .filter(|m| tbl.stat_name(m.stat_id) == "FireResist" && m.kind() == ModType::Base)
+            .map(|m| m.value)
+            .sum();
+        assert_eq!(life_val, 21.0);
+        assert_eq!(fire_val, 9.0);
     }
 }

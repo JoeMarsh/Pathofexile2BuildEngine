@@ -640,3 +640,150 @@ Item Level: 78
     assert ev_copy["ehp_pct_change"] == pytest.approx(ev_pob["ehp_pct_change"])
 
 
+def test_ctrl_alt_c_tiers_open_affixes_and_roll_ranges_parity(built_wasm_path: Path) -> None:
+    """Verify PoE2 Ctrl+Alt+C advanced modifier tiers, hybrid grouping, open affixes, and roll ranges match 1:1 in Rust WASM and Python."""
+    bridge = WasmAccelBridge(built_wasm_path)
+    adv_bow = """\
+Item Class: Bows
+Rarity: Rare
+Storm Song
+Zealot Bow
+--------
+Quality: +20% (augmented)
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier "Emperor's" (Tier: 1) — Damage, Physical, Attack }
+76(65-79)% increased Physical Damage
++155(135-169) to Accuracy Rating
+{ Prefix Modifier "Flaring" (Tier: 1) — Damage, Physical, Attack }
+Adds 25(20-27) to 48(41-52) Physical Damage
+{ Fractured Suffix Modifier "of Celebration" (Tier: 2) — Attack, Speed }
+26(26-27)% increased Attack Speed (fractured)
+"""
+    w = bridge.parse_item(adv_bow)
+    p = parse_pasted_item(adv_bow, backend="python")
+
+    for res in (w, p):
+        assert res["has_advanced_mod_info"] is True
+        assert res["fractured"] is True
+        assert res["prefix_count"] == 2
+        assert res["suffix_count"] == 1
+        assert res["open_prefixes"] == 1
+        assert res["open_suffixes"] == 2
+        assert res["unrecognized_lines"] == []
+        assert len(res["matched_lines"]) == 4
+
+        ml0 = res["matched_lines"][0]
+        assert ml0["affix_slot"] == "prefix"
+        assert ml0["affix_name"] == "Emperor's"
+        assert ml0["tier"] == 1
+        assert ml0["affix_group_id"] == 0
+        assert ml0["affix_tags"] == ["Damage", "Physical", "Attack"]
+        assert len(ml0["roll_ranges"]) == 1
+        assert ml0["roll_ranges"][0]["value"] == pytest.approx(76.0)
+        assert ml0["roll_ranges"][0]["min"] == pytest.approx(65.0)
+        assert ml0["roll_ranges"][0]["max"] == pytest.approx(79.0)
+
+        # Second line of hybrid Emperor's shares group_id 0
+        assert res["matched_lines"][1]["affix_group_id"] == 0
+        assert res["matched_lines"][1]["tier"] == 1
+
+        # Dual roll range on flat physical damage
+        ml2 = res["matched_lines"][2]
+        assert ml2["affix_name"] == "Flaring"
+        assert len(ml2["roll_ranges"]) == 2
+        assert ml2["roll_ranges"][0]["min"] == pytest.approx(20.0)
+        assert ml2["roll_ranges"][1]["max"] == pytest.approx(52.0)
+
+        # Fractured suffix
+        ml3 = res["matched_lines"][3]
+        assert ml3["source"] == "fractured"
+        assert ml3["affix_slot"] == "suffix"
+        assert ml3["tier"] == 2
+
+    # 1:1 parity across matched_lines metadata
+    assert len(p["matched_lines"]) == len(w["matched_lines"])
+    for pm, wm in zip(p["matched_lines"], w["matched_lines"]):
+        assert pm["affix_slot"] == wm["affix_slot"]
+        assert pm["affix_name"] == wm["affix_name"]
+        assert pm["tier"] == wm["tier"]
+        assert pm["affix_group_id"] == wm["affix_group_id"]
+        assert pm["affix_tags"] == wm["affix_tags"]
+        assert len(pm["roll_ranges"]) == len(wm["roll_ranges"])
+        for pr, wr in zip(pm["roll_ranges"], wm["roll_ranges"]):
+            assert pr["value"] == pytest.approx(wr["value"])
+            assert pr["min"] == pytest.approx(wr["min"])
+            assert pr["max"] == pytest.approx(wr["max"])
+            assert pr["roll_pct"] == pytest.approx(wr["roll_pct"], abs=1e-4)
+
+    # Plain Ctrl+C item has has_advanced_mod_info=False and null counts
+    plain = bridge.parse_item(CLIPBOARD_RARE_RING)
+    plain_py = parse_pasted_item(CLIPBOARD_RARE_RING, backend="python")
+    assert plain["has_advanced_mod_info"] is False
+    assert plain["prefix_count"] is None
+    assert plain["open_prefixes"] is None
+    assert plain_py["has_advanced_mod_info"] is False
+    assert plain_py["open_prefixes"] is None
+
+
+def test_pob2_xml_range_interpolation_and_modrange_parity(built_wasm_path: Path) -> None:
+    """PoB2/poe.ninja XML `{range:...}(min-max)` templates and `<ModRange>` tags must parse 1:1."""
+    maul_xml = """Rarity: RARE
+Test Knell
+Forge Maul
+Crafted: true
+Prefix: {range:1,0}LocalAddedFireDamageTwoHand1
+Prefix: {range:1,1}LocalAddedColdDamageTwoHand2
+Prefix: {range:0.571}LocalIncreasedPhysicalDamagePercent2
+Suffix: {range:0.667}Strength2
+Suffix: {range:0}LocalIncreasedAttackSpeed1
+Item Level: 15
+Quality: 12
+LevelReq: 11
+Implicits: 1
+{tags:physical}Crushes Enemies on Hit
+{tags:physical_damage,damage,physical,attack}{prefix}{range:0.571429}(50-64)% increased Physical Damage
+{tags:elemental_damage,damage,elemental,fire,attack}{prefix}Adds 4 to 5 Fire Damage
+{tags:elemental_damage,damage,elemental,cold,attack}{prefix}{range:1}Adds (5-8) to (8-13) Cold Damage
+{tags:attack,speed}{suffix}{range:0}(5-7)% increased Attack Speed
+{tags:attribute}{suffix}{range:0.666667}+(9-12) to Strength
+\t\t\t<ModRange id="1" range="0.5"/>
+\t\t\t<ModRange id="2" range="0.571429"/>
+\t\t\t<ModRange id="3" range="0.5"/>
+\t\t\t<ModRange id="4" range="1"/>
+\t\t\t<ModRange id="5" range="0"/>
+\t\t\t<ModRange id="6" range="0.666667"/>
+"""
+    boots_xml = """Rarity: RARE
+Test Boots
+Mail Sabatons
+Item Level: 11
+Quality: 0
+LevelReq: 6
+Implicits: 0
+{tags:resource,life}{prefix}{range:0.111111}+(20-29) to maximum Life
+{tags:elemental_resistance,fire_resistance}{suffix}+(6-10)% to Fire Resistance
+{tags:elemental_resistance,lightning_resistance}{suffix}{range:0.75}+(6-10)% to Lightning Resistance
+\t\t\t<ModRange id="1" range="0.111111"/>
+\t\t\t<ModRange id="2" range="0.75"/>
+\t\t\t<ModRange id="3" range="0.75"/>
+"""
+    bridge = WasmAccelBridge(built_wasm_path)
+    for raw, exp_lines, exp_dps in ((maul_xml, 6, 70.76), (boots_xml, 3, None)):
+        w = bridge.parse_item(raw)
+        p = parse_pasted_item(raw, backend="python")
+        for res in (w, p):
+            assert res["unrecognized_lines"] == []
+            assert len(res["matched_lines"]) == exp_lines
+            if exp_dps is not None:
+                assert res["weapon_data"]["total_dps"] == pytest.approx(exp_dps, abs=0.2)
+        assert [m["line"] for m in w["matched_lines"]] == [m["line"] for m in p["matched_lines"]]
+        assert [(m["stat"], m["type"], round(m["value"], 4)) for m in w["mods"]] == [
+            (m["stat"], m["type"], round(m["value"], 4)) for m in p["mods"]
+        ]
+
+
+
+

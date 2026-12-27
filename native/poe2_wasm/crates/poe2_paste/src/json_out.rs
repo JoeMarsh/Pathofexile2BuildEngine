@@ -165,6 +165,33 @@ pub fn parsed_item_to_json(table: &TemplateTable, item: &ParsedItem) -> String {
     w.key("fractured");
     w.push_bool(item.fractured);
     w.buf.push(',');
+    w.key("has_advanced_mod_info");
+    w.push_bool(item.has_advanced_mod_info);
+    w.buf.push(',');
+    w.key("prefix_count");
+    match item.prefix_count {
+        Some(v) => w.push_u64(v as u64),
+        None => w.buf.push_str("null"),
+    }
+    w.buf.push(',');
+    w.key("suffix_count");
+    match item.suffix_count {
+        Some(v) => w.push_u64(v as u64),
+        None => w.buf.push_str("null"),
+    }
+    w.buf.push(',');
+    w.key("open_prefixes");
+    match item.open_prefixes {
+        Some(v) => w.push_u64(v as u64),
+        None => w.buf.push_str("null"),
+    }
+    w.buf.push(',');
+    w.key("open_suffixes");
+    match item.open_suffixes {
+        Some(v) => w.push_u64(v as u64),
+        None => w.buf.push_str("null"),
+    }
+    w.buf.push(',');
 
     w.key("requirements");
     w.buf.push('{');
@@ -339,6 +366,64 @@ pub fn parsed_item_to_json(table: &TemplateTable, item: &ParsedItem) -> String {
         w.buf.push(',');
         w.key("has_list_mod");
         w.push_bool(ml.has_list_mod);
+        w.buf.push(',');
+        w.key("affix_slot");
+        match ml.affix_slot {
+            Some(s) => w.push_str_escaped(s.as_str()),
+            None => w.buf.push_str("null"),
+        }
+        w.buf.push(',');
+        w.key("affix_name");
+        w.push_str_escaped(&ml.affix_name);
+        w.buf.push(',');
+        w.key("tier");
+        match ml.tier {
+            Some(t) => w.push_u64(t as u64),
+            None => w.buf.push_str("null"),
+        }
+        w.buf.push(',');
+        w.key("rank");
+        match ml.rank {
+            Some(r) => w.push_u64(r as u64),
+            None => w.buf.push_str("null"),
+        }
+        w.buf.push(',');
+        w.key("affix_group_id");
+        match ml.affix_group_id {
+            Some(g) => w.push_u64(g as u64),
+            None => w.buf.push_str("null"),
+        }
+        w.buf.push(',');
+        w.key("affix_tags");
+        w.buf.push('[');
+        for (ti, tag) in ml.affix_tags.iter().enumerate() {
+            if ti > 0 {
+                w.buf.push(',');
+            }
+            w.push_str_escaped(tag);
+        }
+        w.buf.push_str("],");
+        w.key("roll_ranges");
+        w.buf.push('[');
+        for (ri, rr) in ml.roll_ranges.iter().enumerate() {
+            if ri > 0 {
+                w.buf.push(',');
+            }
+            w.buf.push('{');
+            w.key("value");
+            w.push_f64(rr.value);
+            w.buf.push(',');
+            w.key("min");
+            w.push_f64(rr.min);
+            w.buf.push(',');
+            w.key("max");
+            w.push_f64(rr.max);
+            w.buf.push(',');
+            w.key("roll_pct");
+            w.push_f64(rr.roll_pct());
+            w.buf.push('}');
+        }
+        w.buf.push(']');
         w.buf.push('}');
     }
     w.buf.push_str("],");

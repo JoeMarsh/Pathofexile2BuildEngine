@@ -201,8 +201,208 @@ pub struct NormalizedLine {
     pub overflow_nums: bool,
 }
 
+/// A parsed numeric roll and its `(min-max)` range extracted from PoE2 `Ctrl+Alt+C` text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ModRollRange {
+    pub value: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+impl ModRollRange {
+    /// Percentage position of `value` inside `[min, max]` (`100.0` when `min == max`).
+    /// Not clamped so catalyst/sanctified overshoots (>100%) remain visible.
+    #[inline]
+    pub fn roll_pct(&self) -> f64 {
+        let span = self.max - self.min;
+        if poe2_moddb::math_nostd::f64_abs(span) < 1e-12 {
+            100.0
+        } else {
+            ((self.value - self.min) / span) * 100.0
+        }
+    }
+}
+
+/// Parse a signed ASCII float (`[+-]?digits(.digits)?([eE][+-]?digits)?`) using our compact zero-table parser.
+pub fn parse_signed_f64_exact(s: &str) -> Option<f64> {
+    let b = s.trim().as_bytes();
+    if b.is_empty() {
+        return None;
+    }
+    let (neg, start) = match b[0] {
+        b'-' => (true, 1usize),
+        b'+' => (false, 1usize),
+        _ => (false, 0usize),
+    };
+    if start >= b.len() || !b[start].is_ascii_digit() {
+        return None;
+    }
+    let (mut val, mut end) = parse_unsigned_float(b, start);
+    if end < b.len() && (b[end] == b'e' || b[end] == b'E') {
+        end += 1;
+        let exp_neg = if end < b.len() && b[end] == b'-' {
+            end += 1;
+            true
+        } else {
+            if end < b.len() && b[end] == b'+' {
+                end += 1;
+            }
+            false
+        };
+        if end >= b.len() || !b[end].is_ascii_digit() {
+            return None;
+        }
+        let mut exp: i32 = 0;
+        while end < b.len() && b[end].is_ascii_digit() {
+            exp = exp.saturating_mul(10).saturating_add((b[end] - b'0') as i32);
+            end += 1;
+        }
+        let p = if exp > 308 { 308 } else { exp };
+        let mut factor = 1.0f64;
+        for _ in 0..p {
+            factor *= 10.0;
+        }
+        if exp_neg {
+            val /= factor;
+        } else {
+            val *= factor;
+        }
+    }
+    if end != b.len() {
+        return None;
+    }
+    Some(if neg { -val } else { val })
+}
+
+/// Parse the inside of a roll annotation like `40-59`, `-15--10`, `1.2-1.6`, `12`, or `40%-45%`.
+fn parse_roll_bounds(inner: &str) -> Option<(f64, f64)> {
+    let mut clean = [0u8; 64];
+    let mut len = 0usize;
+    for ch in inner.chars() {
+        if ch == '%' || ch == ' ' {
+            continue;
+        }
+        let byte = if ch == '\u{2013}' || ch == '\u{2014}' {
+            b'-'
+        } else if ch.is_ascii() {
+            ch as u8
+        } else {
+            return None;
+        };
+        if len >= clean.len() {
+            return None;
+        }
+        clean[len] = byte;
+        len += 1;
+    }
+    if len == 0 {
+        return None;
+    }
+    let bytes = &clean[..len];
+    let mut i = if bytes[0] == b'+' || bytes[0] == b'-' {
+        1
+    } else {
+        0
+    };
+    let num1_start = i;
+    while i < len && bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    if i + 1 < len && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+        i += 1;
+        while i < len && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+    }
+    if i == num1_start {
+        return None;
+    }
+    let s = core::str::from_utf8(bytes).ok()?;
+    let lo = parse_signed_f64_exact(&s[..i])?;
+    if i == len {
+        return Some((lo, lo));
+    }
+    if bytes[i] != b'-' {
+        return None;
+    }
+    let hi = parse_signed_f64_exact(&s[i + 1..])?;
+    Some((lo, hi))
+}
+
+/// Extract all `value(min-max)` or `value(fixed)` roll ranges from a PoE2 `Ctrl+Alt+C` mod line.
+pub fn extract_roll_ranges(raw: &str) -> Vec<ModRollRange> {
+    let bytes = raw.as_bytes();
+    let n = bytes.len();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+
+    while i < n {
+        if bytes[i] == b'(' && i > 0 {
+            let num_end = if bytes[i - 1] == b'%' && i >= 2 && bytes[i - 2].is_ascii_digit() {
+                i - 1
+            } else if bytes[i - 1].is_ascii_digit() {
+                i
+            } else {
+                i += 1;
+                continue;
+            };
+
+            if let Some(close_rel) = bytes[i + 1..].iter().position(|&c| c == b')') {
+                let inner_bytes = &bytes[i + 1..i + 1 + close_rel];
+                let is_roll_annot = !inner_bytes.is_empty()
+                    && inner_bytes.iter().all(|&c| {
+                        c.is_ascii_digit() || c == b'-' || c == b'.' || c == b'+' || c == b'%'
+                    });
+                if is_roll_annot {
+                    if let Ok(inner_str) = core::str::from_utf8(inner_bytes) {
+                        if let Some((min_v, max_v)) = parse_roll_bounds(inner_str) {
+                            // Scan backwards from num_end to capture value (including optional decimal and leading '-')
+                            let mut start = num_end;
+                            while start > 0 && bytes[start - 1].is_ascii_digit() {
+                                start -= 1;
+                            }
+                            if start >= 2
+                                && bytes[start - 1] == b'.'
+                                && bytes[start - 2].is_ascii_digit()
+                            {
+                                start -= 1;
+                                while start > 0 && bytes[start - 1].is_ascii_digit() {
+                                    start -= 1;
+                                }
+                            }
+                            if start > 0 && (bytes[start - 1] == b'-' || bytes[start - 1] == b'+') {
+                                let before_sign = if start >= 2 { bytes[start - 2] } else { 0 };
+                                if start == 1
+                                    || before_sign == b' '
+                                    || before_sign == b'('
+                                    || before_sign == b'/'
+                                    || before_sign == b':'
+                                {
+                                    start -= 1;
+                                }
+                            }
+                            if let Some(val) = parse_signed_f64_exact(&raw[start..num_end]) {
+                                out.push(ModRollRange {
+                                    value: val,
+                                    min: min_v,
+                                    max: max_v,
+                                });
+                            }
+                        }
+                    }
+                    i = i + 1 + close_rel + 1;
+                    continue;
+                }
+            }
+        }
+        i += 1;
+    }
+
+    out
+}
+
 /// Strip advanced-copy roll annotations like `45(40-59)` -> `45`, `-12(-15--10)` -> `-12`,
-/// `12(12)` -> `12`, and `(...)` -> ``, while collapsing whitespace.
+/// `12(12)` -> `12`, `45%(40-59%)` -> `45%`, and `(...)` -> ``, while collapsing whitespace.
 pub fn strip_advanced_roll_annotations(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let n = bytes.len();
@@ -211,8 +411,11 @@ pub fn strip_advanced_roll_annotations(raw: &str) -> String {
 
     while i < n {
         let b = bytes[i];
-        // Check for `(` immediately following a digit: possible `(min-max)`, `(fixed)`, or `(...)`
-        if b == b'(' && i > 0 && bytes[i - 1].is_ascii_digit() {
+        // Check for `(` immediately following a digit (or digit + `%`): possible `(min-max)` or `(fixed)`
+        let preceded_by_num = i > 0
+            && (bytes[i - 1].is_ascii_digit()
+                || (bytes[i - 1] == b'%' && i >= 2 && bytes[i - 2].is_ascii_digit()));
+        if b == b'(' && preceded_by_num {
             if let Some(close_rel) = bytes[i + 1..].iter().position(|&c| c == b')') {
                 let inner = &bytes[i + 1..i + 1 + close_rel];
                 let is_roll_annot = !inner.is_empty()

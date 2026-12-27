@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import shutil
 import struct
 import subprocess
@@ -163,14 +164,99 @@ def lz4_block_decompress(src: bytes, expected_len: int) -> bytes:
     return bytes(out)
 
 
+def _parse_roll_bounds(inner: str) -> tuple[float, float] | None:
+    clean = inner.replace("%", "").replace(" ", "").replace("\u2013", "-").replace("\u2014", "-")
+    if not clean:
+        return None
+    i = 0
+    if clean[i] in "+-":
+        i += 1
+    d_start = i
+    while i < len(clean) and clean[i].isdigit():
+        i += 1
+    if i + 1 < len(clean) and clean[i] == "." and clean[i + 1].isdigit():
+        i += 1
+        while i < len(clean) and clean[i].isdigit():
+            i += 1
+    if i == d_start:
+        return None
+    try:
+        lo = float(clean[:i])
+    except ValueError:
+        return None
+    if i == len(clean):
+        return (lo, lo)
+    if clean[i] != "-":
+        return None
+    try:
+        hi = float(clean[i + 1 :])
+    except ValueError:
+        return None
+    return (lo, hi)
+
+
+def extract_roll_ranges(raw: str) -> list[dict[str, float]]:
+    """Extract all `value(min-max)` or `value(fixed)` roll ranges from a PoE2 `Ctrl+Alt+C` mod line."""
+    n = len(raw)
+    out: list[dict[str, float]] = []
+    i = 0
+    while i < n:
+        if raw[i] == "(" and i > 0:
+            if raw[i - 1] == "%" and i >= 2 and raw[i - 2].isdigit():
+                num_end = i - 1
+            elif raw[i - 1].isdigit():
+                num_end = i
+            else:
+                i += 1
+                continue
+            close = raw.find(")", i + 1)
+            if close != -1:
+                inner = raw[i + 1 : close]
+                if inner and all(c.isdigit() or c in "-+.%" for c in inner):
+                    bounds = _parse_roll_bounds(inner)
+                    if bounds is not None:
+                        start = num_end
+                        while start > 0 and raw[start - 1].isdigit():
+                            start -= 1
+                        if start >= 2 and raw[start - 1] == "." and raw[start - 2].isdigit():
+                            start -= 1
+                            while start > 0 and raw[start - 1].isdigit():
+                                start -= 1
+                        if start > 0 and raw[start - 1] in "+-":
+                            before = raw[start - 2] if start >= 2 else ""
+                            if start == 1 or before in (" ", "(", "/", ":"):
+                                start -= 1
+                        try:
+                            val = float(raw[start:num_end])
+                        except ValueError:
+                            val = None
+                        if val is not None:
+                            lo, hi = bounds
+                            span = hi - lo
+                            pct = 100.0 if abs(span) < 1e-12 else ((val - lo) / span) * 100.0
+                            out.append({
+                                "value": val,
+                                "min": lo,
+                                "max": hi,
+                                "roll_pct": round(pct, 6),
+                            })
+                    i = close + 1
+                    continue
+        i += 1
+    return out
+
+
 def strip_advanced_roll_annotations(raw: str) -> str:
-    """Strip PoE2 advanced-copy roll ranges (`45(40-59)` -> `45`) and collapse whitespace."""
+    """Strip PoE2 advanced-copy roll ranges (`45(40-59)` -> `45`, `45%(40-59%)` -> `45%`) and collapse whitespace."""
     n = len(raw)
     out: list[str] = []
     i = 0
     while i < n:
         ch = raw[i]
-        if ch == "(" and i > 0 and raw[i - 1].isdigit():
+        preceded_by_num = i > 0 and (
+            raw[i - 1].isdigit() or (raw[i - 1] == "%" and i >= 2 and raw[i - 2].isdigit())
+        )
+        if ch == "(" and preceded_by_num:
             close = raw.find(")", i + 1)
             if close != -1:
                 inner = raw[i + 1 : close]
@@ -703,8 +789,11 @@ class PasteTemplateTable:
         section_idx = 0
         in_req = False
         pending_src: str | None = None
+        pending_hdr_idx: int | None = None
+        affix_headers: list[dict[str, Any]] = []
         implicit_countdown = 0
-        cands: list[tuple[str, str, int]] = []
+        cands: list[tuple[str, str, int, int | None, list[float]]] = []
+        xml_mod_ranges: dict[int, float] = {}
 
         while idx < len(raw_lines):
             line = raw_lines[idx]
@@ -712,6 +801,7 @@ class PasteTemplateTable:
             if line == "--------":
                 in_req = False
                 pending_src = None
+                pending_hdr_idx = None
                 section_idx += 1
                 continue
             if line == "Corrupted":
@@ -736,8 +826,59 @@ class PasteTemplateTable:
             if line in ("Unidentified", "Split", "Foil Unique"):
                 continue
             if line.startswith("{ ") and line.endswith(" }"):
-                low = line.lower()
-                if "rune" in low:
+                inner = line[2:-2].strip()
+                affix_name = ""
+                after_q = 0
+                q1 = inner.find('"')
+                if q1 != -1:
+                    q2 = inner.find('"', q1 + 1)
+                    if q2 != -1:
+                        affix_name = inner[q1 + 1 : q2].strip()
+                        after_q = q2 + 1
+                tail = inner[after_q:]
+                sep_pos = -1
+                sep_len = 0
+                for sep in (" \u2014 ", " \u2013 ", " - "):
+                    p = tail.find(sep)
+                    if p != -1:
+                        sep_pos = after_q + p
+                        sep_len = len(sep)
+                        break
+                if sep_pos != -1:
+                    head_part = inner[:sep_pos]
+                    affix_tags = [t.strip() for t in inner[sep_pos + sep_len :].split(",") if t.strip()]
+                else:
+                    head_part = inner
+                    affix_tags = []
+                # Remove quoted name before keyword checks
+                nq_chars: list[str] = []
+                in_q = False
+                for ch in head_part:
+                    if ch == '"':
+                        in_q = not in_q
+                        continue
+                    if not in_q:
+                        nq_chars.append(ch)
+                no_quote = "".join(nq_chars)
+                low = no_quote.lower()
+
+                def _paren_u8(label: str) -> int | None:
+                    pos = low.find(label)
+                    if pos == -1:
+                        return None
+                    rest = no_quote[pos + len(label) :]
+                    end = rest.find(")")
+                    sub = rest[:end] if end != -1 else rest
+                    v = _first_num(sub)
+                    if v is not None and 0 <= v <= 255:
+                        return int(v)
+                    return None
+
+                tier_val = _paren_u8("(tier:")
+                rank_val = _paren_u8("(rank:")
+                slot_val = "prefix" if "prefix" in low else ("suffix" if "suffix" in low else None)
+
+                if "rune" in low or "soul core" in low:
                     pending_src = "rune"
                 elif "enchant" in low or "enhancement" in low:
                     pending_src = "enchant"
@@ -756,6 +897,17 @@ class PasteTemplateTable:
                     pending_src = "mutated"
                 else:
                     pending_src = "explicit"
+
+                affix_headers.append({
+                    "source": pending_src,
+                    "slot": slot_val,
+                    "name": affix_name,
+                    "tier": tier_val,
+                    "rank": rank_val,
+                    "tags": affix_tags,
+                    "group_id": len(affix_headers),
+                })
+                pending_hdr_idx = len(affix_headers) - 1
                 continue
             if line == "Requirements:":
                 in_req = True
@@ -841,6 +993,12 @@ class PasteTemplateTable:
                 if v is not None:
                     reported["spirit"] = int(v)
                 continue
+            if line.startswith("<") and line.endswith(">"):
+                if "ModRange" in line:
+                    m_mr = re.search(r'id="(\d+)"[^>]*range="([+-]?\d+(?:\.\d+)?)"', line)
+                    if m_mr:
+                        xml_mod_ranges[int(m_mr.group(1))] = float(m_mr.group(2))
+                continue
             if any(line.startswith(p) for p in _HEADER_SPEC_PREFIXES):
                 continue
             if line.startswith("(") and line.endswith(")") and "% " not in line:
@@ -854,15 +1012,23 @@ class PasteTemplateTable:
             if pending_src is None and declared_implicits is not None and implicit_countdown > 0:
                 implicit_countdown -= 1
 
-            # Strip curly tags & trailing parenthetical flags
+            # Strip curly tags & trailing parenthetical flags (capturing PoB2 `{range:...}`)
             cleaned = line
+            inline_ranges: list[float] = []
             while "{" in cleaned and "}" in cleaned:
                 a = cleaned.find("{")
                 b = cleaned.find("}", a)
                 if b == -1:
                     break
                 tag = cleaned[a + 1 : b].lower()
-                if tag in ("implicit", "enchant", "rune", "crafted", "fractured", "desecrated", "mutated"):
+                if tag.startswith("range:"):
+                    for part in tag[6:].split(","):
+                        if len(inline_ranges) < 4:
+                            try:
+                                inline_ranges.append(float(part.strip()))
+                            except ValueError:
+                                pass
+                elif tag in ("implicit", "enchant", "rune", "crafted", "fractured", "desecrated", "mutated"):
                     src = tag
                     if tag == "fractured":
                         fractured = True
@@ -905,7 +1071,58 @@ class PasteTemplateTable:
                 src = "rune"
             if not cleaned:
                 continue
-            cands.append((cleaned, src, section_idx))
+            cands.append((cleaned, src, section_idx, pending_hdr_idx, inline_ranges))
+
+        def _apply_pob_ranges(text: str, ranges: list[float]) -> str:
+            if "(" not in text:
+                return text
+            out_chars: list[str] = []
+            i = 0
+            r_idx = 0
+            n = len(text)
+            while i < n:
+                if text[i] == "(" and (i == 0 or not text[i - 1].isdigit()):
+                    close = text.find(")", i + 1)
+                    if close != -1:
+                        inner = text[i + 1 : close]
+                        m_rng = re.fullmatch(r"(-?\d+(?:\.\d+)?)-(-?\d+(?:\.\d+)?)", inner)
+                        if m_rng:
+                            lo_s, hi_s = m_rng.group(1), m_rng.group(2)
+                            lo, hi = float(lo_s), float(hi_s)
+                            dp1 = len(lo_s.split(".")[1]) if "." in lo_s else 0
+                            dp2 = len(hi_s.split(".")[1]) if "." in hi_s else 0
+                            dp = min(4, max(dp1, dp2))
+                            r = ranges[r_idx] if r_idx < len(ranges) else (ranges[0] if ranges else 0.5)
+                            r_idx += 1
+                            val = lo + r * (hi - lo)
+                            pow10 = 10 ** dp
+                            scaled = int(math.floor(val * pow10 + 0.5) if val >= 0 else -math.floor(-val * pow10 + 0.5))
+                            if scaled < 0 and out_chars and out_chars[-1] == "+":
+                                out_chars.pop()
+                            if dp == 0:
+                                out_chars.append(str(scaled))
+                            else:
+                                sign_s = "-" if scaled < 0 else ""
+                                absv = abs(scaled)
+                                ip, fp = divmod(absv, pow10)
+                                if fp == 0:
+                                    out_chars.append(f"{sign_s}{ip}")
+                                else:
+                                    fs = f"{fp:0{dp}d}".rstrip("0")
+                                    out_chars.append(f"{sign_s}{ip}.{fs}")
+                            i = close + 1
+                            continue
+                out_chars.append(text[i])
+                i += 1
+            return "".join(out_chars)
+
+        resolved_cands: list[tuple[str, str, int, int | None]] = []
+        for idx_c, (ctext, csrc, csec, chdr, cranges) in enumerate(cands, start=1):
+            if "(" in ctext:
+                active_r = cranges if cranges else ([xml_mod_ranges[idx_c]] if idx_c in xml_mod_ranges else [0.5])
+                ctext = _apply_pob_ranges(ctext, active_r)
+            resolved_cands.append((ctext, csrc, csec, chdr))
+        cands = resolved_cands
 
         base = self.find_base(base_name, req["level"] or None, item_class)
         if base is None:
@@ -920,7 +1137,7 @@ class PasteTemplateTable:
             req["dex"] = req["dex"] or base["req_dex"]
             req["int"] = req["int"] or base["req_int"]
 
-        if runes and not any(s == "rune" for _, s, _ in cands):
+        if runes and not any(s == "rune" for _, s, _, _ in cands):
             broad = ""
             spec = item_class.lower()
             if base is not None:
@@ -930,7 +1147,7 @@ class PasteTemplateTable:
                 for sl in self.runes_by_name.get(rname, ()):
                     if sl["slot"].lower() in (broad, spec):
                         for rl in sl["lines"]:
-                            cands.append((rl, "rune", 65535))
+                            cands.append((rl, "rune", 65535, None))
 
         working_mods: list[dict[str, Any]] = []
         matched_lines: list[dict[str, Any]] = []
@@ -939,7 +1156,7 @@ class PasteTemplateTable:
 
         ci = 0
         while ci < len(cands):
-            text, src, sec = cands[ci]
+            text, src, sec, hdr_idx = cands[ci]
             hit = self.match_line(text)
             step = 1
             matched_text = text
@@ -978,6 +1195,7 @@ class PasteTemplateTable:
                         "consumed_local": False,
                         "line_idx": li,
                     })
+                hdr = affix_headers[hdr_idx] if hdr_idx is not None else None
                 matched_lines.append({
                     "line": matched_text,
                     "template": tpl["key"],
@@ -985,6 +1203,13 @@ class PasteTemplateTable:
                     "mod_count": len(working_mods) - m_start,
                     "is_local_only": False,
                     "has_list_mod": tpl["has_list"],
+                    "affix_slot": hdr["slot"] if hdr else None,
+                    "affix_name": hdr["name"] if hdr else "",
+                    "tier": hdr["tier"] if hdr else None,
+                    "rank": hdr["rank"] if hdr else None,
+                    "affix_group_id": hdr["group_id"] if hdr else None,
+                    "affix_tags": list(hdr["tags"]) if hdr else [],
+                    "roll_ranges": extract_roll_ranges(matched_text),
                 })
                 ci += step
             else:
@@ -1145,12 +1370,27 @@ class PasteTemplateTable:
             if not wm["consumed_local"]
         ]
 
+        item_type = base["type"] if base else item_class
+        has_advanced_mod_info = bool(affix_headers)
+        prefix_count: int | None = None
+        suffix_count: int | None = None
+        open_prefixes: int | None = None
+        open_suffixes: int | None = None
+        if has_advanced_mod_info:
+            prefix_count = sum(1 for h in affix_headers if h["slot"] == "prefix")
+            suffix_count = sum(1 for h in affix_headers if h["slot"] == "suffix")
+            is_jewel = "jewel" in item_class.lower() or "jewel" in item_type.lower()
+            cap = 1 if rarity == "MAGIC" else ((2 if is_jewel else 3) if rarity == "RARE" else None)
+            if cap is not None:
+                open_prefixes = max(0, cap - prefix_count)
+                open_suffixes = max(0, cap - suffix_count)
+
         return {
             "item_class": item_class,
             "rarity": rarity,
             "name": name,
             "base_name": base_name,
-            "item_type": base["type"] if base else item_class,
+            "item_type": item_type,
             "sub_type": base["sub_type"] if base else "",
             "quality": quality,
             "item_level": item_level,
@@ -1163,6 +1403,11 @@ class PasteTemplateTable:
             "mirrored": mirrored,
             "sanctified": sanctified,
             "fractured": fractured,
+            "has_advanced_mod_info": has_advanced_mod_info,
+            "prefix_count": prefix_count,
+            "suffix_count": suffix_count,
+            "open_prefixes": open_prefixes,
+            "open_suffixes": open_suffixes,
             "requirements": req,
             "weapon_data": weapon_data,
             "armour_data": armour_data,
