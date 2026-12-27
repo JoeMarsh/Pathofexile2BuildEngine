@@ -22,7 +22,7 @@ SECOND_DRIVER_PART = "second_skill_budgeted"
 LABEL = "Trigger ("
 DRIVER_LABEL = "Trigger (Driver: "
 HOSTS = ("Cast on Elemental Ailment", "Cast on Critical")  # Preview reads their Energy from the hits of a skill
-NO_AILMENTS = {"elemental focus", "elemental armament iii"}
+NO_AILMENTS = {"elemental focus", "elemental confluence", "elemental armament iii", "excoriate"}
 # What one trigger does has to be one hit of its own. These hit later, several times, or only under a condition.
 UNPAID = {"attack", "buff", "aura", "conditional", "curse", "channelling", "detonator", "hazard", "mark", "meta", "minion", "orb",
           "payoff", "remnant", "sustained", "storm", "totem", "trap", "travel", "warcry"}

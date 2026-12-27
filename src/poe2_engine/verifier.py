@@ -706,7 +706,7 @@ def witness_earned_config(
             not stats.cold_cannot_freeze
             and not stats.deal_no_elemental
             and not stats.deal_no_cold
-            and ("elemental focus" not in sup_set)
+            and not (sup_set & {"elemental focus", "elemental confluence", "elemental armament iii", "excoriate"})
             and not stats.cannot_chill
             and any(_probabilistic_uptime(gw.chill_chance, stats.minion_speed if gw.is_minion and gw.index == 1 else gw.speed,
                                           8.0) >= 0.70 for gw in active_witnesses)
@@ -974,7 +974,7 @@ def witness_earned_config(
         cfg["conditionEnemyMaimed"] = True
     if stats.can_intimidate:
         cfg["conditionEnemyIntimidated"] = True
-    if can_pin:
+    if can_pin and _credit_allowed("pin_and_pacify", "boss_uptime", actor=main_gem.name, source="verifier"):
         cfg["conditionEnemyPinned"] = True
         cfg["conditionPinnedEnemyRecently"] = True
     if stats.energy_shield >= 200.0 and (stats.es_regen + stats.es_leech_rate + stats.es_recharge_rate) > 0.0:
@@ -1265,6 +1265,45 @@ def verify_build_spec(
             return VerificationReport(valid=False, hard_violations=["unwitnessed_cloud_detonation"],
                                       repair_hints=["replace_slow_detonator"], witnessed_config=witnessed_cfg)
         witnessed_cfg["ascDetonatedByDetonator"] = True
+
+    # Planned Fuse (`grenade_only_detonate_from_detonators`, Stats[22687]) prevents grenades from exploding on timer!
+    # Reject builds linking Planned Fuse on a grenade skill without an enabled, active-weapon-set, non-1-button Detonator.
+    has_planned_fuse = any(
+        str(gm.get("name") or "").strip().lower() == "planned fuse" and gm.get("enabled", True) is not False
+        for gm in (main_grp.get("gems") or ())
+    )
+    if has_planned_fuse:
+        from .optimizer import _spirit_hosted, is_usable_detonator
+        pf_det_ok = False
+        if not one_button:
+            pf_names: set[str] = set()
+            for g in util_groups:
+                if not g.get("enabled", True):
+                    continue
+                lbl_low = str(g.get("label") or "").strip().lower()
+                if lbl_low.startswith(("clear", "set-2 clear")) or _spirit_hosted(g, game_data):
+                    continue
+                for gm in (g.get("gems") or ()):
+                    if gm.get("enabled", True) is False:
+                        continue
+                    gname = str(gm.get("name") or "").strip()
+                    if gname and is_usable_detonator(game_data.gems_by_name.get(gname)):
+                        pf_names.add(gname)
+            if pf_names:
+                pf_det_ok = any(
+                    w.index != main_idx + 1
+                    and w.gem_name in pf_names
+                    and w.average_damage > 0
+                    and w.weapon_set in (0, ev0.active_weapon_set)
+                    for w in (ev0.group_witnesses or ())
+                )
+        if not pf_det_ok:
+            return VerificationReport(
+                valid=False,
+                hard_violations=["planned_fuse_without_detonator"],
+                repair_hints=["remove_planned_fuse_or_add_detonator"],
+                witnessed_config=witnessed_cfg,
+            )
 
     work_spec["includeExports"] = bool(inspect_roundtrip_xml)
     ev = _eval_work(work_spec, include_exports=False)

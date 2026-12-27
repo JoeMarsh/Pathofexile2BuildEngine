@@ -223,7 +223,9 @@ class BuildStats:
     pulse_seconds: float = 0.0
     ailment_dps: float = 0.0  # Ignite, Poison and Bleeding of steady use, where the strongest of many burns
     first_ailment_dps: float = 0.0  # the same after one use, critical or not
+    first_poison_dps: float = 0.0  # single-use Poison DPS (used by _fresh_burn & Herald of Plague spread)
     ailment_seconds: float = 0.0
+    detonation_time_mult: float = 1.0  # Long Fuse / Short Fuse / tree DetonationTime multiplier
     ignite_dps: float = 0.0
     ignite_per_damage: float = 0.0  # burn per second for each point of unmitigated Fire damage added to the Hit
     ignite_duration: float = 0.0
@@ -643,7 +645,9 @@ class BuildStats:
             pulse_seconds=max(0.0, float(d.get("pulseSeconds") or 0)),
             ailment_dps=max(0.0, float(d.get("ailmentDPS") or 0)),
             first_ailment_dps=max(0.0, float(d.get("firstAilmentDPS") or 0)),
+            first_poison_dps=max(0.0, float(d.get("firstPoisonDPS") or 0)),
             ailment_seconds=max(0.0, float(d.get("ailmentSeconds") or 0)),
+            detonation_time_mult=max(0.05, float(d.get("detonationTimeMult") or 1.0)),
             ignite_dps=max(0.0, float(d.get("igniteDPS", 0.0) or 0.0)),
             ignite_per_damage=max(0.0, float(d.get("ignitePerDamage") or 0)),
             ignite_duration=max(0.0, float(d.get("igniteDuration") or 0)),
@@ -1378,6 +1382,7 @@ class PoBWorker:
         self._ice_bite_open = False
         self._kurgals_leash_open = False
         self._gas_detonation_open = False
+        self._conditional_triggered_open = False
         self._has_export_xml_fast: bool | None = None
         self._boot()
 
@@ -1535,6 +1540,17 @@ class PoBWorker:
             self._gas_detonation_open = open_flag
             self._call_json("ENGINE_GAS_DETONATION", "1" if open_flag else "0")
 
+    def _set_conditional_triggered(self) -> None:
+        """Gate Shadow Assault Shade Dash & Shred Ice Fragments behind `conditional_triggered_parts`."""
+        from .official_credit import allowed
+
+        open_flag = bool(
+            allowed("conditional_triggered_parts", "", actor="Conditional Triggered Parts", source="pob_runtime")
+        )
+        if open_flag != self._conditional_triggered_open:
+            self._conditional_triggered_open = open_flag
+            self._call_json("ENGINE_CONDITIONAL_TRIGGERED_PARTS", "1" if open_flag else "0")
+
     def _call_json(self, fn_name: str, arg: str | None = None) -> dict[str, Any]:
         if arg and any(name in arg for name in STRIKES_PER_USE):
             self._open_strikes()
@@ -1572,6 +1588,11 @@ class PoBWorker:
             or (arg and any(tok in arg for tok in ("Skeletal Sniper", "GasShot", "Gas Arrow")))
         ):
             self._set_gas_detonation()
+        if fn_name != "ENGINE_CONDITIONAL_TRIGGERED_PARTS" and (
+            self._conditional_triggered_open
+            or (arg and any(tok in arg for tok in ("Shadow Assault", "Shred", "IceFragments", "ShadowAssault")))
+        ):
+            self._set_conditional_triggered()
         if self._use_wasm:
             if _WASM_BRIDGE is None:
                 raise PoBRuntimeError("WASM Lua bridge is not registered")

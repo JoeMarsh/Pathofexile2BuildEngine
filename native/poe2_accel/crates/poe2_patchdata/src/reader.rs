@@ -68,6 +68,8 @@ pub struct CommonContextIds {
     pub cond_pinnacle_boss: Option<u32>,
     pub cond_been_hit_recently: Option<u32>,
     pub cond_deflected_recently: Option<u32>,
+    pub cond_before_detonation: Option<u32>,
+    pub stat_cond_before_detonation: u16,
     pub mult_level: Option<u32>,
     pub mult_allocated_notable: Option<u32>,
     pub mult_enemy_power: Option<u32>,
@@ -936,6 +938,9 @@ impl PatchData {
             cond_pinnacle_boss: lookup_ci_u32(&cond_index, "PinnacleBoss"),
             cond_been_hit_recently: lookup_ci_u32(&cond_index, "BeenHitRecently"),
             cond_deflected_recently: lookup_ci_u32(&cond_index, "DeflectedRecently"),
+            cond_before_detonation: lookup_ci_u32(&cond_index, "BeforeDetonation"),
+            stat_cond_before_detonation: lookup_ci_u16(&stat_index, "Condition:BeforeDetonation")
+                .unwrap_or(poe2_moddb::STAT_UNSET),
             mult_level: lookup_ci_u32(&mult_index, "Level"),
             mult_allocated_notable: lookup_ci_u32(&mult_index, "AllocatedNotable"),
             mult_enemy_power: lookup_ci_u32(&mult_index, "EnemyPower"),

@@ -669,7 +669,9 @@ def audit_reference_pob(
         backed_earned.add("conditionEnemyMaimed")
     if bool(stats.get("canIntimidate", False)):
         backed_earned.add("conditionEnemyIntimidated")
-    if float(stats.get("pinBuildupAvg", 0.0) or 0.0) >= 15.0:
+    if float(stats.get("pinBuildupAvg", 0.0) or 0.0) >= 15.0 and _oc_audit.allowed(
+        "pin_and_pacify", "boss_uptime", actor="Pin", source="audit"
+    ):
         backed_earned.add("conditionEnemyPinned")
     if float(stats.get("lifeLeechRate", 0.0) or 0.0) > 0.0:
         backed_earned.update(("conditionLeeching", "conditionLeechingLife"))

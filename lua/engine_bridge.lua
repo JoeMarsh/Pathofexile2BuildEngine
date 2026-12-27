@@ -668,6 +668,8 @@ local allowIceBiteBuff = false
 local iceBiteOrigStatMap = {}
 local allowKurgalsLeash = false
 local allowGasCloudDetonation = false
+local allowConditionalTriggeredParts = false
+local condTrigBaseMods = {}
 
 -- Non-viable, suicidal, or prerequisite-gated Commands that a lone boss fight cannot sustain for Kurgal's Leash.
 local KURGAL_BLOCKED_MINIONS = {
@@ -789,6 +791,53 @@ function ENGINE_GAS_DETONATION(on)
 	return '{"ok":true}'
 end
 
+local function applyConditionalTriggeredPartsRule(on)
+	if not (data and data.skills and modLib and modLib.createMod) then return end
+	-- 1) ShadowAssaultShadeStabPlayer (~79% of Shadow Assault DPS): block in Official mode until Shade survival is verified!
+	local shadeGe = data.skills["ShadowAssaultShadeStabPlayer"]
+	local shadeSet = shadeGe and shadeGe.statSets and shadeGe.statSets[1]
+	if shadeSet then
+		shadeSet.baseMods = shadeSet.baseMods or {}
+		local existing = condTrigBaseMods["ShadowAssaultShadeStabPlayer"]
+		if on then
+			if existing then
+				for i = #shadeSet.baseMods, 1, -1 do
+					if shadeSet.baseMods[i] == existing then table.remove(shadeSet.baseMods, i) end
+				end
+				condTrigBaseMods["ShadowAssaultShadeStabPlayer"] = nil
+			end
+		elseif not existing then
+			local m = modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0)
+			table.insert(shadeSet.baseMods, m)
+			condTrigBaseMods["ShadowAssaultShadeStabPlayer"] = m
+		end
+	end
+	-- 2) IceFragmentsPlayer (Shred): unconditional DealNoDamage in Official mode; Frozen-gated in Experimental mode!
+	local iceGe = data.skills["IceFragmentsPlayer"]
+	local iceSet = iceGe and iceGe.statSets and iceGe.statSets[1]
+	if iceSet then
+		iceSet.baseMods = iceSet.baseMods or {}
+		local existing = condTrigBaseMods["IceFragmentsPlayer"]
+		if existing then
+			for i = #iceSet.baseMods, 1, -1 do
+				if iceSet.baseMods[i] == existing then table.remove(iceSet.baseMods, i) end
+			end
+			condTrigBaseMods["IceFragmentsPlayer"] = nil
+		end
+		local tag = on and { type = "ActorCondition", actor = "enemy", var = "Frozen", neg = true } or nil
+		local m = modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0, tag)
+		table.insert(iceSet.baseMods, m)
+		condTrigBaseMods["IceFragmentsPlayer"] = m
+	end
+end
+
+function ENGINE_CONDITIONAL_TRIGGERED_PARTS(on)
+	allowConditionalTriggeredParts = (on == true or on == "true" or on == "1")
+	pcall(applyConditionalTriggeredPartsRule, allowConditionalTriggeredParts)
+	wipeGlobalCache()
+	return '{"ok":true}'
+end
+
 function ENGINE_SPECTRE_SPIRIT_DISCOUNT(on)
 	allowSpectreSpiritDiscount = (on == true or on == "true" or on == "1")
 	if data and data.spectres then
@@ -831,6 +880,60 @@ local function compoundIgnites()
 					end
 				end
 				return origGetSkillBuffs(env, activeSkill, skillModList)
+			end
+		end
+		-- Planned Fuse (`grenade_only_detonate_from_detonators`, Stats[22687]): grenades supported by Planned Fuse
+		-- CANNOT detonate on timer and require a separate, armed, active-weapon-set, non-triggered, non-1-button Detonator!
+		local origPerform = calcs.perform
+		if origPerform then
+			local PF_NEEDS_MORE = { ["detonate dead"] = true, ["detonate minion"] = true, ["detonate"] = true }
+			function calcs.perform(env, ...)
+				if env and env.player and env.player.modDB and env.player.modDB.conditions then
+					local mainSk = env.player.mainSkill
+					local mainGrp = mainSk and mainSk.socketGroup
+					local isOneBtn = (mainGrp and mainGrp._oneButton == true) or false
+					if not isOneBtn and env.build and env.build.skillsTab and env.build.skillsTab.socketGroupList then
+						for _, gchk in ipairs(env.build.skillsTab.socketGroupList) do
+							if gchk and gchk._oneButton == true then isOneBtn = true; break end
+						end
+					end
+					local activeWs = env.weaponSet or 1
+					local hasDet = false
+					if not isOneBtn then
+						for _, sk in ipairs(env.player.activeSkillList or {}) do
+							local sg = sk.socketGroup
+							local ge = sk.activeEffect and sk.activeEffect.grantedEffect
+							local part = sk.activeEffect and sk.activeEffect.statSet
+							local flags = (part and part.skillFlags) or sk.skillFlags or {}
+							local skWs = sg and (sg.usingSkillSet or activeWs) or activeWs
+							local wsOk = (skWs == activeWs)
+							if sg and activeWs == 1 and sg.set1 == false then wsOk = false end
+							if sg and activeWs == 2 and sg.set2 == false then wsOk = false end
+							local isTrig = flags.triggered == true
+								or (sk.skillTypes and sk.skillTypes[SkillType.Triggered] == true)
+							if not isTrig and sg and sg.gemList then
+								for _, gitem in ipairs(sg.gemList) do
+									local gge = gitem.gemData and gitem.gemData.grantedEffect
+									local gts = gge and gge.skillTypes
+									if gitem.enabled ~= false and gts and (gts[SkillType.Meta] or gts[SkillType.HasReservation]) then
+										isTrig = true
+										break
+									end
+								end
+							end
+							local armed = not (ge and ge.weaponTypes) or flags.weapon1Attack or flags.weapon2Attack
+							if ge and armed and wsOk and not isTrig and sg ~= mainGrp and not flags.disable
+								and ge.skillTypes and ge.skillTypes[SkillType.Detonator]
+								and not PF_NEEDS_MORE[string.lower(ge.name or "")]
+								and not ge.skillTypes[SkillType.CreatesMinion] then
+								hasDet = true
+								break
+							end
+						end
+					end
+					env.player.modDB.conditions["HasGrenadeDetonator"] = hasDet
+				end
+				return origPerform(env, ...)
 			end
 		end
 		-- Which skill fills the Energy of a triggered spell, and whether nothing does. Preview then shows the spell as if
@@ -955,18 +1058,21 @@ end
 -- All Ignite, Poison and Bleeding of a skill, what its first use causes, and how long the largest lasts. Preview's DPS is
 -- the strongest of many overlapping ones, which a monster that has just been hit does not have yet.
 local function ailmentsOfOneUse(out)
-	local total, first, largest, seconds = 0, 0, 0, 0
+	local total, first, largest, seconds, firstPoison = 0, 0, 0, 0, 0
 	for _, name in ipairs({ "Ignite", "Poison", "Bleed" }) do
 		local dps, lasts = safeNum(out[name .. "DPS"]), safeNum(out[name .. "Duration"])
 		if dps > 0 and lasts > 0 then
 			local one = math.min(dps, safeNum(out[name .. "UnmitigatedDamage"]) / lasts * (tonumber(out[name .. "EffMult"]) or 1))
 			total, first = total + dps, first + one
+			if name == "Poison" then
+				firstPoison = one
+			end
 			if one > largest then
 				largest, seconds = one, lasts
 			end
 		end
 	end
-	return total, first, seconds
+	return total, first, seconds, firstPoison
 end
 
 -- Since patch 1.0 crossbow ammo skills "pay their costs on skill use (previously on reload)". Preview still bills one
@@ -2150,26 +2256,38 @@ function ENGINE_INIT()
 		ge.statSets[1].baseMods = ge.statSets[1].baseMods or { }
 		table.insert(ge.statSets[1].baseMods, modLib.createMod("DPS", "MORE", -50, "", 0, 0))
 	end)
-	-- Five triggered parts that Preview pays on every strike. Virulent Burst of Viper Strike needs a dash to a further
-	-- target or an Ambush from Stealth. The backstab of Shadow Extraction needs an enemy Engulfed in Darkness, which no
-	-- counted source supplies. Ice Fragments of Shred need a Frozen enemy. Grasp of Darkness of Blade of Night explodes if
-	-- the enemy is killed or Immobilised or the Debuff is Consumed. The Buried Blade of Earthrend and Blade Plunge erupts
-	-- with a radius of 1 m where a fissure ends, and films show it miss a lone boss. PARTS_AT_ONCE pays the counted share.
+	-- Conditional triggered child parts that Preview pays on every strike:
+	-- - Always blocked: Virulent Burst (Viper Strike), Backstab (Shadow Extraction), Grasp of Darkness (Blade of Night +
+	--   Conqueror's Dagger variant EngulfedInDarknessFromHitWithChaosSkillsPlayer), Buried Blade (Earthrend/Blade Plunge).
+	-- - Gated by `conditional_triggered_parts` (`applyConditionalTriggeredPartsRule`): ShadowAssaultShadeStabPlayer (~79%
+	--   DPS of Shadow Assault, Shades have 1533 base HP) and IceFragmentsPlayer (Shred, requires Frozen + 2.5s delay).
 	pcall(function()
-		local frozen = { type = "ActorCondition", actor = "enemy", var = "Frozen", neg = true }
-		for id, tag in pairs({ TriggeredViperStrikeNovaPlayer = false, ShadowExtractionBackstabPlayer = false,
-				EngulfedInDarknessPlayer = false, IceFragmentsPlayer = frozen, TriggeredBladePillarPlayer = false }) do
-			local set = data.skills[id].statSets[1]
-			set.baseMods = set.baseMods or { }
-			table.insert(set.baseMods, modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0, tag or nil))
+		for _, id in ipairs({
+			"TriggeredViperStrikeNovaPlayer", "ShadowExtractionBackstabPlayer",
+			"EngulfedInDarknessPlayer", "EngulfedInDarknessFromHitWithChaosSkillsPlayer",
+			"TriggeredBladePillarPlayer",
+		}) do
+			local ge = data.skills[id]
+			local set = ge and ge.statSets and ge.statSets[1]
+			if set then
+				set.baseMods = set.baseMods or { }
+				table.insert(set.baseMods, modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0))
+			end
 		end
+		applyConditionalTriggeredPartsRule(allowConditionalTriggeredParts)
 	end)
 	-- Long Fuse and Planned Fuse: "Detonations from supported Skills deal 35% more Damage". Preview raises every part. The
 	-- first hit of a spear, stake, knife, pustule or slam lands before the detonation, a trap is set off by an enemy, and
 	-- Gas Clouds and burning Oil outlast it. A cloud lit by a Detonator stays unraised until a source counts it.
+	-- Planned Fuse (`grenade_only_detonate_from_detonators`, Stats[22687]) ALSO prevents grenades from exploding on timer,
+	-- so detonating grenade parts deal zero damage without a separate legal Detonator (`Condition:HasGrenadeDetonator`).
 	pcall(function()
 		data.skillStatMap["support_long_fuse_detonation_damage_+%_final"] = {
 			modLib.createMod("Damage", "MORE", nil, "", 0, 0, { type = "Condition", var = "BeforeDetonation", neg = true }) }
+		data.skillStatMap["grenade_only_detonate_from_detonators"] = {
+			modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0,
+				{ type = "Condition", var = "BeforeDetonation", neg = true },
+				{ type = "Condition", var = "HasGrenadeDetonator", neg = true }) }
 		for id, parts in pairs({ EarthquakePlayer = { 1 }, ExplosiveSpearPlayer = { 1 }, ToxicGrowthPlayer = { 1 },
 				GravenStakesPlayer = { 1 }, PestilentVolleyPlayer = { 1, 2, 3 }, ClusterTrapPlayer = { 1 },
 				ToxicGrenadePlayer = { 2, 3 }, OilGrenadePlayer = { 2 } }) do
@@ -3267,10 +3385,19 @@ local function activeTotemReservation(env)
 end
 
 -- Stacks that the calculator assumes when nobody enters a number. A build has to earn them, so the engine starts at none.
-local UNEARNED_DEFAULTS = { "multiplierDarkWhisper", "multiplierLeviathanScale", "multiplierSacrificialFlame", "demonFormStacks" }
-local function dropUnearnedDefaults()
+local UNEARNED_DEFAULTS = {
+	"multiplierDarkWhisper", "multiplierLeviathanScale", "multiplierSacrificialFlame",
+	"demonFormStacks", "multiplierSwarmsAdvance",
+}
+local function dropUnearnedDefaults(explicitInput)
 	local set = build.configTab.configSets[build.configTab.activeConfigSetId]
 	for _, name in ipairs(UNEARNED_DEFAULTS) do set.placeholder[name] = 0 end
+	-- PoB2 defaults inDemonForm=true at 0 Demonflame stacks (free +25-35% Cast Speed & Condition:Shapeshifted with 0 degen).
+	-- Clear it unless explicitly requested in spec.config / patch.config.
+	if not (explicitInput and explicitInput["inDemonForm"] == true) then
+		set.input["inDemonForm"] = false
+		set.placeholder["inDemonForm"] = false
+	end
 end
 
 -- Evasion, damage taken, Deflection and attack/cast speed in the four seconds after a hit.
@@ -3925,7 +4052,11 @@ local function collectBuildMetrics(includeExports, exportMeta)
 		end
 		totalDps, totalDotDps, combinedDps = 0, 0, 0
 	end
-	local ailmentDps, firstAilmentDps, ailmentSeconds = ailmentsOfOneUse(out)
+	local ailmentDps, firstAilmentDps, ailmentSeconds, firstPoisonDps = ailmentsOfOneUse(out)
+	local detonationTimeMult = (mainSkill and mainSkill.skillModList and calcLib)
+		and safeNum(calcLib.mod(mainSkill.skillModList, mainSkill.skillCfg, "DetonationTime"))
+		or 1.0
+	if detonationTimeMult <= 0 then detonationTimeMult = 1.0 end
 	-- Burn per second that one more point of unmitigated Fire damage of the Hit would add to its Ignite.
 	local ignitePerDamage = 0
 	if mainSkill and mainSkill.igniteCfg and safeNum(out.IgniteMagnitudeEffect) > 0 then
@@ -3943,6 +4074,25 @@ local function collectBuildMetrics(includeExports, exportMeta)
 	local mainDisabled = (mainSkill and (mainSkill.disableReason ~= nil or (mainSkill.skillFlags and mainSkill.skillFlags.disable == true)))
 	local mainWeaponRestricted = mainGe and type(mainGe.weaponTypes) == "table" and next(mainGe.weaponTypes) ~= nil
 	local mainCannotExecute = mainDisabled or (mainWeaponRestricted and safeNum(out.Speed) <= 0 and combinedDps <= 0 and (totalDps + totalDotDps) <= 0)
+	-- Shattering Palm (`Stats[17231]` `shattering_palm_debuff_damage_threshold`, 12,788 @ L20):
+	-- If a single strike deals less than the shatter threshold, shattering requires `1 + ceil(threshold / strikeAvg)`
+	-- strikes (>= 3) instead of 2 strikes; scale down the explosion's FullDPS share accordingly!
+	if not mainCannotExecute and mainGe and mainGe.id == "ShatteringPalmPlayer" and fullDps > combinedDps and calcLib then
+		local mainEnvSp = build.calcsTab and build.calcsTab.mainEnv
+		local spSet = mainGe.statSets and mainGe.statSets[1]
+		local spInst = spSet and mainSkill and mainSkill.activeEffect
+			and calcLib.buildSkillInstanceStats(mainSkill.activeEffect, mainGe, spSet, mainEnvSp and mainEnvSp.useAltGemQualityStats)
+		local spThresh = spInst and safeNum(spInst["shattering_palm_debuff_damage_threshold"]) or 0
+		local strikeAvg = safeNum(out.AverageDamage)
+		if spThresh > 0 and strikeAvg > 0 and strikeAvg < spThresh then
+			local strikesNeeded = 1 + math.ceil(spThresh / strikeAvg)
+			if strikesNeeded > 2 then
+				local strikeBase = math.max(combinedDps, totalDps + totalDotDps)
+				local explShare = math.max(0, fullDps - strikeBase)
+				fullDps = strikeBase + explShare * (2.0 / strikesNeeded)
+			end
+		end
+	end
 	local playerEffDps = mainCannotExecute and 0 or math.max(combinedDps, totalDps + totalDotDps, fullDps)
 	local effectiveDps = math.max(playerEffDps, minCombDps)
 
@@ -4683,7 +4833,9 @@ local function collectBuildMetrics(includeExports, exportMeta)
 			pulseSeconds = pulseMs / 1000,
 			ailmentDPS = ailmentDps,
 			firstAilmentDPS = firstAilmentDps,
+			firstPoisonDPS = firstPoisonDps,
 			ailmentSeconds = ailmentSeconds,
+			detonationTimeMult = detonationTimeMult,
 			igniteDPS = safeNum(out.IgniteDPS),
 			ignitePerDamage = safeNum(ignitePerDamage),
 			igniteDuration = safeNum(out.IgniteDuration),
@@ -7052,7 +7204,7 @@ local function applyBuildSpec(spec)
 		build.configTab.input.purpleFlameStacks = 0
 	end
 	takeQuestPassives(build.configTab.input)
-	dropUnearnedDefaults()
+	dropUnearnedDefaults(spec.config)
 	useLadderBossResists(build.configTab.input)
 	build.configTab:BuildModList()
 
@@ -8334,7 +8486,7 @@ function ENGINE_EVAL_SKILLS_FAST(jsonPatch)
 				allocateQuestPassives()
 			end
 			build.configTab.input = cfgInput
-			dropUnearnedDefaults()
+			dropUnearnedDefaults(patch.config)
 			build.configTab:BuildModList()
 		end
 		if patch.beastList ~= nil then
@@ -8659,6 +8811,8 @@ function ENGINE_EVAL_XML(xmlText)
 		if not _pristineDefaultConfig then newBuildWithDefaults() end
 		openBuildXML(xmlText, "Imported Build")
 		allocateQuestPassivesOfOldFile()
+		dropUnearnedDefaults()
+		build.configTab:BuildModList()
 		build.buildFlag = true
 		runCallback("OnFrame")
 		build.calcsTab:BuildOutput()
@@ -8868,6 +9022,8 @@ function ENGINE_INSPECT_XML(arg)
 
 			-- Run quest passives BEFORE the single BuildAllDependsAndPaths + single BuildOutput!
 			local questChanged = allocateQuestPassivesOfOldFile()
+			dropUnearnedDefaults()
+			build.configTab:BuildModList()
 			if not questChanged and build.spec and build.spec._engineDependsDirty then
 				build.spec:BuildAllDependsAndPaths()
 			end
@@ -8878,9 +9034,9 @@ function ENGINE_INSPECT_XML(arg)
 		else
 			openBuildXML(xmlText, "Audited Build")
 			local questChanged = allocateQuestPassivesOfOldFile()
-			local needCalc = questChanged or build.buildFlag
-				or not (build.calcsTab and build.calcsTab.mainOutput)
-				or (includeGroupWitness and not (build.calcsTab and build.calcsTab.calcsOutput))
+			dropUnearnedDefaults()
+			build.configTab:BuildModList()
+			local needCalc = true
 			if needCalc then
 				build.buildFlag = true
 				local revision = build.outputRevision

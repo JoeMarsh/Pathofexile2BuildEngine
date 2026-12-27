@@ -20,6 +20,10 @@ ASSUMPTIONS = {
     "uruks_smelting_stacks": "Each Full Break with the Uruk's Smelting skill adds 5% increased Physical damage taken (up to 20%).",
     "burgeon_channel_seconds": "Burgeon I/II grants 10%/20% MORE damage per full second channelled (up to 40%) on release-channel skills.",
     "gas_cloud_detonation": "A weapon-compatible Detonator skill explodes gas clouds at a paid alternating cadence.",
+    "conditional_triggered_parts": "Shadow Assault Shade Dash and Shred Ice Fragments trigger during boss fights.",
+    "herald_ailment_triggers": "Strike Splash and lethal single-poison Herald of Plague spread map-pack kills.",
+    "pin_and_pacify": "Pinnacle bosses stay Pinned for conditionEnemyPinned uptime.",
+    "snap_ailment_supply": "Ball Lightning, Thunderstorm, Eye of Winter, and Solar Orb supply multi-hit boss ailments for Snap and Elemental Sundering.",
     "blazing_vortex_copies": "Each arrow a Blazing Vortex swallows hits two targets of a pack, or adds two gas explosions on a single enemy.",
     "charged_mark_shocked_ground": "A boss stands on the Shocked Ground of Charged Mark for 28% of its time, or 42% against a melee player.",
     "item_granted_main_skill": "The dash of Tear Through Reality hits once per cooldown, as the skill of the equipped Benevolence.",
@@ -99,6 +103,10 @@ _NON_BOSS_SIM_ASSUMPTIONS: frozenset[str] = frozenset({
     "uruks_smelting_stacks",
     "burgeon_channel_seconds",
     "gas_cloud_detonation",
+    "conditional_triggered_parts",
+    "herald_ailment_triggers",
+    "pin_and_pacify",
+    "snap_ailment_supply",
 })
 
 

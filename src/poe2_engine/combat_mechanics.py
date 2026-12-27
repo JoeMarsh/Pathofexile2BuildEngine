@@ -424,6 +424,13 @@ def restrict_unproven_config(cfg, gem):
         training_verified("incendiary_shot_heat_supply") or allowed("incendiary_shot_heat_supply", "supply")
     ):
         cfg.pop("incendiaryShotConsumedHeat", None)
+    # Pinnacle Pin lasts 3.0 s followed by 13.0 s of 6x threshold (`GameConstants[46,48,49]`, <=19% ceiling).
+    # Never grant permanent 100%-uptime Pin flags while `pin_and_pacify` is unverified!
+    if ("conditionEnemyPinned" in cfg or "conditionPinnedEnemyRecently" in cfg) and not (
+        training_verified("pin_and_pacify") or allowed("pin_and_pacify", "boss_uptime")
+    ):
+        cfg.pop("conditionEnemyPinned", None)
+        cfg.pop("conditionPinnedEnemyRecently", None)
 
 
 class ManaRemnantCycle:

@@ -914,6 +914,7 @@ class BaseSkillGeometry:
             wall_limit=eff_wall_lim,
             fall_delay_s=round(self.fall_delay_s, 3),
             # Embers / hover-cap skills hover for the whole duration of the skill before they fly off.
+            # Skills with a detonation fuse scale by DetonationTime modifiers (Long Fuse I/II +50%/+70%, Short Fuse -40%/-80%).
             fuse_s=round(
                 eff_dur
                 if self.granted_effect_id
@@ -924,7 +925,7 @@ class BaseSkillGeometry:
                     "ShardOfWinterPlayer",
                     "ArohonguiBloodMoonPlayer",
                 }
-                else self.fuse_s,
+                else self.fuse_s * max(0.05, float(getattr(eval_stats, "detonation_time_mult", 1.0) or 1.0)),
                 3,
             ),
             cooldown_s=round(eff_cd, 3),

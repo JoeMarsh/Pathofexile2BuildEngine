@@ -188,11 +188,43 @@ _CORPSE_ONLY_EFFECT_IDS = frozenset({
     "CorpseBeetlesPlayer",
     "ProfaneRitualPlayer",
     "BitterDeadPlayer",
+    "WyvernDevourPlayer",
+    "BeetleSwarmPlayer",
     "TriggeredXibaquasRendingPlayer",
     "TriggeredFieryDeathPlayer",
     "InfernalCryCorpseExplosionPlayer",
     "TriggeredInfernalEmpowermentExplosionPlayer",
 })
+
+
+def is_pure_multi_ailment_consumer(gem, stats=None) -> bool:
+    """True for skills (Snap, Elemental Sundering) whose own cast deals zero damage without consuming Freeze/Shock/Ignite."""
+    if gem is None:
+        return False
+    ge_id = getattr(gem, "granted_effect_id", "") or ""
+    if ge_id in ("SnapPlayer", "ElementalSunderingPlayer") or getattr(gem, "name", "") in ("Snap", "Elemental Sundering"):
+        return True
+    dlow = (getattr(gem, "description", "") or "").lower()
+    if (
+        "consume the elemental energy from a frozen, shocked or ignited" in dlow
+        or "each ailment consumed causes an explosion" in dlow
+    ):
+        return True
+    if stats is not None:
+        tags = set(getattr(gem, "tags", ()) or ())
+        if (
+            "payoff" in tags
+            and "projectile" not in tags
+            and "attack" not in tags
+            and (
+                float(getattr(stats, "shock_chance", 0.0) or 0.0)
+                + float(getattr(stats, "ignite_chance", 0.0) or 0.0)
+                + float(getattr(stats, "freeze_buildup_avg", 0.0) or 0.0)
+            )
+            < 0.5
+        ):
+            return True
+    return False
 
 
 def requires_corpse(gem, *, has_power_charge_supply: bool = False) -> bool:
@@ -983,8 +1015,12 @@ def charges_paid(main_gem: GemInfo, stats: BuildStats, group_witnesses: list[Gro
     return min(1.0, 1 / stats.speed / partner_action_time_s(own, move_speed_mod=stats.move_speed_mod))
 
 
-# Base damage of Snap's blasts, as the client scales them at every level. Shock, Ignite and Freeze each set off their own.
+# Base damage of Snap's blasts and Elemental Sundering's L20 weapon multipliers, per consumed Ailment element.
 SNAP_BLASTS = {"Lightning": 2.03, "Fire": 1.81, "Cold": 4.45}
+SUNDERING_BLASTS = {"Lightning": 5.72, "Fire": 5.10, "Cold": 14.29}
+_NO_ELE_AILMENT_SUP_NAMES = frozenset({
+    "elemental focus", "elemental confluence", "elemental armament iii", "excoriate",
+})
 
 
 def _paid_boss_cycle(
@@ -1466,7 +1502,7 @@ def _paid_boss_cycle(
                     (s if isinstance(s, str) else str(getattr(s, "name", "") or "")).strip().lower()
                     for s in (main_supports or ())
                 }
-                has_ele_focus = "elemental focus" in main_sup_low
+                has_ele_focus = bool(main_sup_low & _NO_ELE_AILMENT_SUP_NAMES)
                 other_active_w = [
                     w for w in (group_witnesses or ())
                     if w.index != 1 and str(w.gem_name or "").strip().lower() != "snap"
@@ -1750,29 +1786,28 @@ def _paid_boss_cycle(
             infusion_mana_per_use=extra_mana if not proxy_rule_id else 0.0,
         )
 
-    # Pure multi-ailment consumer check (e.g. Snap: ALL 3 statSets require consuming Freeze, Shock, or Ignite;
-    # 0% self-ailment chance -> deals 0 damage without a fresh primer ailment on every detonation!).
-    dlow_payoff = (main_gem.description or "").lower()
-    tags_payoff = set(main_gem.tags)
-    is_pure_multi_ailment_consumer = (
-        "consume the elemental energy from a frozen, shocked or ignited" in dlow_payoff
-        or "each ailment consumed causes an explosion" in dlow_payoff
-        or (
-            "payoff" in tags_payoff
-            and "projectile" not in tags_payoff
-            and "attack" not in tags_payoff
-            and (float(stats.shock_chance or 0.0) + float(stats.ignite_chance or 0.0) + float(stats.freeze_buildup_avg or 0.0)) < 0.5
-        )
-    )
-    if is_pure_multi_ailment_consumer and (not can_freeze or best_gw is None):
+    # Pure multi-ailment consumer check (Snap, Elemental Sundering: ALL damaging statSets require consuming
+    # Freeze, Shock, or Ignite; 0% self-ailment chance -> deals 0 damage without a fresh primer ailment!).
+    pure_multi_ail = is_pure_multi_ailment_consumer(main_gem, stats)
+    if pure_multi_ail and (not can_freeze or best_gw is None):
+        from .official_credit import allowed as _ail_allowed
+
+        multi_hit_ok = _ail_allowed("snap_ailment_supply", "", actor=main_gem.name, source="rotation_optimizer")
+        active_ws_ail = next((g.weapon_set for g in (group_witnesses or ()) if g.index == 1 and g.weapon_set), 0)
+        spd_payoff = max(0.25, float(stats.speed or 1.0))
+        t_payoff_ail = 1.0 / spd_payoff
         r_ail_by_type = [0.0, 0.0, 0.0]
-        partner_time = partner_mana = 0.0
+        upkeep_time = 0.0
+        direct_cast_time = 0.0
+        partner_mana = 0.0
         best_ail_gw: GroupWitness | None = None
         best_ail_rate = 0.0
         for gw in (group_witnesses or ()):
             if gw.index == 1 or gw.is_herald or gw.is_curse or gw.is_mark:
                 continue
             if gw.is_reservation and not gw.is_minion and not gw.is_meta:
+                continue
+            if active_ws_ail and gw.weapon_set and gw.weapon_set != active_ws_ail:
                 continue
             is_off_ail = bool(gw.skewered > 0 or "offering" in str(gw.gem_name or "").strip().lower())
             if one_button and (not gw.is_minion or is_off_ail) and not gw.is_meta:
@@ -1785,46 +1820,86 @@ def _paid_boss_cycle(
                 gw_obj_a = game_data.gems_by_name.get(gw.gem_name)
                 if gw_obj_a is not None and "under the cull threshold" in (gw_obj_a.description or "").lower():
                     continue
+            gw_gems_low = {str(g or "").strip().lower() for g in (gw.gems or ())}
+            if gw_gems_low & _NO_ELE_AILMENT_SUP_NAMES:
+                continue
             gw_spd_a = max(0.25, float(gw.speed or 0.8))
-            casts = 0.0
-            if gwl == "ball lightning":
-                hit_rate, casts = 2.2, 2.2 / 6  # a ball hits a boss about six times on its way
+            gw_act_spd = max(gw_spd_a, float(gw.action_rate or 0.0))
+            is_upkeep_cast = False
+            if gwl == "ball lightning" and multi_hit_ok:
+                hit_rate, casts, is_upkeep_cast = 2.2, 2.2 / 6.0, True
             elif gwl == "orb of storms":
-                hit_rate, casts = 0.25, 1 / max(4.0, gw.duration or 12.0)  # orb_of_storms_cast_trigger: a bolt every four seconds
+                hit_rate, casts, is_upkeep_cast = 0.25, 1.0 / max(4.0, gw.duration or 12.0), True
             elif gwl == "eye of winter":
-                hit_rate = 1.6
-                casts = min(gw_spd_a, 1.0 / max(2.0, 1.0 / gw_spd_a))
+                if multi_hit_ok:
+                    hit_rate, casts, is_upkeep_cast = 1.6, min(gw_spd_a, 1.0 / max(2.0, 1.0 / gw_spd_a)), True
+                else:
+                    hit_rate, casts, is_upkeep_cast = gw_spd_a, 0.0, False
             elif gwl in ("thunderstorm", "solar orb"):
-                hit_rate = 1.6
-                casts = 1.0 / max(2.0, float(gw.duration or 4.0))
+                dur_s = max(2.0, float(gw.duration or 4.0))
+                hit_rate = 1.6 if multi_hit_ok else (1.0 / dur_s)
+                casts, is_upkeep_cast = 1.0 / dur_s, True
+            elif gwl == "flame wall":
+                dur_s = max(2.0, float(gw.duration or 5.0))
+                hit_rate, casts, is_upkeep_cast = 1.0 / dur_s, 1.0 / dur_s, True
             else:
-                hit_rate = gw_spd_a
-                casts = gw_spd_a
-            if lbl_l.startswith("combo ("):
-                partner_time += casts / max(gw_spd_a, gw.action_rate)
-                partner_mana += casts * gw.mana_cost
+                hit_rate, casts, is_upkeep_cast = gw_spd_a, 0.0, False
             r_sh = hit_rate * (max(0.0, float(gw.shock_chance or 0.0)) / 100.0)
-            r_ig = 0.75 if gwl == "flame wall" else (hit_rate * (max(0.0, float(gw.ignite_chance or 0.0)) / 100.0))
+            if gwl == "flame wall":
+                # Respect real ignite eligibility (no hardcoded 0.75 bypassing Elemental Focus / Flammability / cannot_ignite).
+                fw_ig_ch = max(0.0, float(gw.ignite_chance or 0.0)) / 100.0
+                if fw_ig_ch <= 0.0 and float(getattr(gw, "flammability", 0.0) or 0.0) > 0.0:
+                    fw_ig_ch = min(1.0, float(gw.flammability) / 50.0)
+                r_ig = hit_rate * fw_ig_ch
+            else:
+                r_ig = hit_rate * (max(0.0, float(gw.ignite_chance or 0.0)) / 100.0)
             r_fr = (hit_rate * max(0.0, float(gw.freeze_buildup_avg or 0.0))) / 100.0
             r_g = r_sh + r_ig + r_fr
+            if r_g <= 0.0:
+                continue
             r_ail_by_type = [a + b for a, b in zip(r_ail_by_type, (r_sh, r_ig, r_fr))]
+            if not (gw.is_minion or gw.is_meta):
+                if is_upkeep_cast:
+                    upkeep_time += casts / gw_act_spd
+                    partner_mana += casts * gw.mana_cost
+                else:
+                    # Direct 1-hit-per-cast supplier: bill exact primer casts needed per consumed ailment (regardless of group label!).
+                    eff_r_g = min(1.0, r_sh) + min(1.0, r_ig) + min(1.0, r_fr)
+                    p_cast = max(1e-4, r_g / max(0.25, hit_rate))
+                    casts_needed = eff_r_g / p_cast
+                    t_need = casts_needed / gw_act_spd
+                    direct_cast_time += t_need
+                    partner_mana += casts_needed * gw.mana_cost
             if r_g > best_ail_rate:
                 best_ail_rate = r_g
                 best_ail_gw = gw
-        spd_payoff = max(0.25, float(stats.speed or 1.0))
         # Consuming an Ailment makes the enemy immune to it for a second. No Ailment, no damage.
         r_ail_total = sum(min(1.0, rate) for rate in r_ail_by_type)
-        ail_duty = min(0.85, r_ail_total / (spd_payoff + 0.35))
+        # Active time budget: direct suppliers alternate with payoff casts; upkeep casts take their fixed share.
+        avail_frac = max(0.0, 1.0 - upkeep_time)
+        payoff_time_needed = r_ail_total * t_payoff_ail
+        total_active_needed = direct_cast_time + payoff_time_needed
+        if total_active_needed > avail_frac and total_active_needed > 0.0:
+            scale_t = avail_frac / total_active_needed
+            r_ail_eff = r_ail_total * scale_t
+            partner_mana *= scale_t
+        else:
+            r_ail_eff = r_ail_total * avail_frac if direct_cast_time <= 0.0 else r_ail_total
+        ail_duty = min(0.85, r_ail_eff / (spd_payoff + 0.35)) if direct_cast_time <= 0.0 else min(0.85, r_ail_eff / spd_payoff)
         # The player casts only when there is an Ailment to consume, so mana pays for those casts and for the supplier.
         eta_mana_solo, _ = mana_sustainability_factor(
             (ail_duty * spd_payoff * stats.mana_cost + partner_mana) * stats.hits_per_use(), 1.0, stats)
-        # Each Ailment has a blast of its own, and only the blast in the build is priced.
+        # Each Ailment has a blast/explosion of its own strength; rescale BOTH Snap and Elemental Sundering!
         priced = next((g.stat_set for g in group_witnesses or () if g.index == 1), 0)
         label = next((str(s.get("label")) for s in main_gem.stat_sets or () if s.get("index") == priced), "")
-        if main_gem.name == "Snap" and label in SNAP_BLASTS and r_ail_total > 0:
-            worth = sum(min(1.0, rate) * SNAP_BLASTS[kind] for rate, kind in zip(r_ail_by_type, ("Lightning", "Fire", "Cold")))
-            ail_duty = min(0.85, ail_duty * worth / r_ail_total / SNAP_BLASTS[label])
-        ail_duty *= max(0.0, 1.0 - partner_time)
+        blast_table = (
+            SNAP_BLASTS if main_gem.name == "Snap"
+            else (SUNDERING_BLASTS if main_gem.name == "Elemental Sundering" else None)
+        )
+        if blast_table is not None and r_ail_total > 0:
+            priced_key = label if label in blast_table else "Cold"
+            worth = sum(min(1.0, rate) * blast_table[kind] for rate, kind in zip(r_ail_by_type, ("Lightning", "Fire", "Cold")))
+            ail_duty = min(0.85, ail_duty * worth / r_ail_total / blast_table[priced_key])
         realized_ail = stats.effective_dps * overlap_main * eta_mana_solo * (1.0 - util_overhead) * ail_duty
         base_unthrottled_ail = max(1.0, stats.effective_dps * overlap_main)
         mult_ail = min(1.0, realized_ail / base_unthrottled_ail)
@@ -1835,7 +1910,7 @@ def _paid_boss_cycle(
             primer_skill_name=best_ail_gw.gem_name if best_ail_gw else "",
             primer_dps=best_ail_gw.own_dps if best_ail_gw else 0.0,
             primer_speed=best_ail_gw.speed if best_ail_gw else 0.0,
-            primer_buildup_rate_pct_per_sec=round(r_ail_total * 100.0, 3),
+            primer_buildup_rate_pct_per_sec=round(r_ail_eff * 100.0, 3),
             mana_throttle_mult=round(eta_mana_solo, 4),
             utility_overhead_frac=round(util_overhead, 4),
             shotgun_overlap=round(overlap_main, 3),
@@ -1904,8 +1979,8 @@ def _paid_boss_cycle(
     frozen_s = max(0.0, FREEZE_SECONDS - t_switch - t_payoff) if best_gw.index != 1 else 0.0
     k_uses = max(1, math.ceil(100.0 / b_use), math.ceil((every - frozen_s - t_switch - t_payoff) / dt_p - 1e-9))
     t_setup = k_uses * dt_p
-    plain_uses = frozen_s / max(0.05, t_payoff)
-    raw_cycle_s = max(0.20, t_setup + t_switch + t_payoff + frozen_s)
+    plain_uses = 0.0 if pure_multi_ail else (frozen_s / max(0.05, t_payoff))
+    raw_cycle_s = max(0.20, t_setup + t_switch + t_payoff + (0.0 if pure_multi_ail else frozen_s))
     cycle_mana = (k_uses * m_p_use) + (1 + plain_uses) * m_m_use
     spend_rate = cycle_mana / raw_cycle_s
 
@@ -1935,11 +2010,24 @@ def _paid_boss_cycle(
     )
     if not stats.projectiles_not_fired:
         payoff_hit *= overlap_main * parts
+    if pure_multi_ail:
+        priced_fr = next((g.stat_set for g in group_witnesses or () if g.index == 1), 0)
+        label_fr = next((str(s.get("label")) for s in main_gem.stat_sets or () if s.get("index") == priced_fr), "")
+        bt_fr = (
+            SNAP_BLASTS if main_gem.name == "Snap"
+            else (SUNDERING_BLASTS if main_gem.name == "Elemental Sundering" else None)
+        )
+        if bt_fr is not None and label_fr in bt_fr and label_fr != "Cold":
+            payoff_hit *= bt_fr["Cold"] / bt_fr[label_fr]
 
     unfrozen_hit = (
-        (unfrozen_fallback_dps / max(0.25, stats.speed))
-        if (unfrozen_fallback_dps and unfrozen_fallback_dps > 0)
-        else payoff_hit * (0.12 if stats.projectiles_not_fired else 0.35)
+        0.0
+        if pure_multi_ail
+        else (
+            (unfrozen_fallback_dps / max(0.25, stats.speed))
+            if (unfrozen_fallback_dps and unfrozen_fallback_dps > 0)
+            else payoff_hit * (0.12 if stats.projectiles_not_fired else 0.35)
+        )
     )
     if best_gw.index == 1:
         cycle_dmg = max(0, k_uses - 1) * unfrozen_hit + payoff_hit

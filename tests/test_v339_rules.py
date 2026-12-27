@@ -3707,5 +3707,391 @@ def test_v339_c7_weapon_swap_rust_funnel_greentusk_aux_e_parity(gd):
     assert meta.aux_e == 0.0
 
 
+# ===========================================================================
+# Commit 8 (Waves P & Q — 12 Priority-3 Official Leak Closures & Rust Parity)
+# ===========================================================================
+
+# ---------------------------------------------------------------------------
+# 74. `long_fuse_detonation_only`: solo Planned Fuse blocked + map fuse_s scaled
+# ---------------------------------------------------------------------------
+
+def test_v339_c8_planned_fuse_blocks_solo_grenade_and_scales_long_fuse_map_delay(gd, pob_worker):
+    from poe2_engine.skill_geometry import resolve_skill_geometry
+
+    xbow = {
+        "slot": "Weapon 1",
+        "raw": "Rarity: RARE\nTest Crossbow\nTense Crossbow\n--------\nAdds 200 to 400 Physical Damage\n+200 to Strength\n+200 to Dexterity\n",
+    }
+    merc = gd.find_class("Mercenary")
+    eg = gd.find_gem("Explosive Grenade")
+    spec_solo_base = {
+        "classId": merc.id, "ascendancyId": 0, "level": 90, "nodes": [], "items": [xbow], "mainSocketGroup": 1,
+        "skills": [{"label": "Main", "enabled": True, "gems": [{"name": "Explosive Grenade", "level": 20}]}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    spec_solo_pf = {
+        **spec_solo_base,
+        "skills": [{"label": "Main", "enabled": True, "gems": [{"name": "Explosive Grenade", "level": 20}, {"name": "Planned Fuse", "level": 20}]}],
+    }
+    spec_det_pf = {
+        **spec_solo_pf,
+        "skills": [
+            spec_solo_pf["skills"][0],
+            {"label": "Detonator", "enabled": True, "gems": [{"name": "Explosive Shot", "level": 20}]},
+        ],
+    }
+    spec_1b_det_pf = {
+        **spec_det_pf,
+        "skills": [{**spec_det_pf["skills"][0], "oneButton": True}, spec_det_pf["skills"][1]],
+    }
+    ev_base = pob_worker.evaluate_spec(spec_solo_base)
+    ev_solo_pf = pob_worker.evaluate_spec(spec_solo_pf)
+    ev_det_pf = pob_worker.evaluate_spec(spec_det_pf)
+    ev_1b_pf = pob_worker.evaluate_spec(spec_1b_det_pf)
+    assert ev_base.ok and ev_solo_pf.ok and ev_det_pf.ok and ev_1b_pf.ok
+    assert ev_base.stats.average_damage > 0
+    # Solo Planned Fuse (no Detonator) AND 1-button Planned Fuse MUST deal 0 explosion damage (cannot explode on timer)!
+    assert ev_solo_pf.stats.average_damage == 0.0
+    assert ev_1b_pf.stats.average_damage == 0.0
+    # With a separate armed active-set Detonator in 2-button mode, Planned Fuse gives >= 1.40x detonation damage
+    # (slightly >1.40x on Physical hits because larger hits lose less to boss Armour mitigation):
+    assert ev_det_pf.stats.average_damage == pytest.approx(1.40 * ev_base.stats.average_damage, rel=0.05)
+    assert ev_det_pf.stats.average_damage >= 1.38 * ev_base.stats.average_damage
+    # Verifier rejects solo Planned Fuse cleanly with hard violation!
+    rep_solo = verifier.verify_build_spec(pob_worker, gd, spec_solo_pf, eg, one_button=False)
+    assert not rep_solo.valid and "planned_fuse_without_detonator" in rep_solo.hard_violations
+    rep_det = verifier.verify_build_spec(pob_worker, gd, spec_det_pf, eg, one_button=False)
+    assert rep_det.valid
+
+    # Map fuse_s scaling: Long Fuse II (+70% DetonationTime) scales skill_geometry.fuse_s by 1.70x!
+    spec_lf2 = {
+        **spec_solo_base,
+        "skills": [{"label": "Main", "enabled": True, "gems": [{"name": "Explosive Grenade", "level": 20}, {"name": "Long Fuse II", "level": 20}]}],
+    }
+    ev_lf2 = pob_worker.evaluate_spec(spec_lf2)
+    assert ev_lf2.ok and ev_lf2.stats.detonation_time_mult == pytest.approx(1.70, rel=1e-3)
+    g_base = resolve_skill_geometry("Explosive Grenade", eval_stats=ev_base.stats)
+    g_lf2 = resolve_skill_geometry("Explosive Grenade", eval_stats=ev_lf2.stats)
+    assert g_base.fuse_s > 0.0 and g_lf2.fuse_s == pytest.approx(g_base.fuse_s * 1.70, rel=0.01)
+
+
+# ---------------------------------------------------------------------------
+# 75. `herald_ailment_triggers`: Official spread gate, 4.0s poison, Elemental Confluence, unpaid Heralds
+# ---------------------------------------------------------------------------
+
+def test_v339_c8_herald_spread_official_gate_4s_poison_confluence_and_spirit(gd):
+    from poe2_engine import energy_trigger, optimizer
+    from poe2_engine.research_search import experiment
+
+    assert sim.POISON_SECONDS == pytest.approx(4.0)
+    assert "elemental confluence" in energy_trigger.NO_AILMENTS
+    strike = gd.find_gem("Viper Strike")
+    # Multi-stack steady poison_dps=20k (20k*4=80k >= 29k) with weak single poison first_poison_dps=5k (5k*4=20k < 29k)
+    st_weak_single = _stats(
+        active_buffs=["Herald of Plague"], poison_dps=20_000.0, first_poison_dps=5_000.0,
+        first_ailment_dps=5_000.0, ailment_seconds=4.0,
+    )
+    st_lethal_single = replace(st_weak_single, first_poison_dps=8_000.0, first_ailment_dps=8_000.0)
+    # Official mode: zero spread credit for BOTH Herald of Plague and Strike Splash!
+    assert sim._spread_reach(strike, st_lethal_single, 1.0) == 0.0
+    assert sim._spread_reach(strike, _stats(strikes_deal_splash=True), 1.0) == 0.0
+    # Experimental mode: single-poison check blocks weak single poison and credits lethal single poison!
+    with experiment({"herald_ailment_triggers"}):
+        assert sim._spread_reach(strike, st_weak_single, 1.0) == 0.0
+        assert sim._spread_reach(strike, st_lethal_single, 1.0) == pytest.approx(1.25 * 1.8)
+    # Official Spirit selection strips unpaid Herald of Ice, Ash, Thunder, Plague (keeps Herald of Blood!)
+    for h_name in ("Herald of Ice", "Herald of Ash", "Herald of Thunder", "Herald of Plague"):
+        assert optimizer._spirit_gem_zero_official_credit(h_name, strike, eval_stats=st_lethal_single) is True
+    assert optimizer._spirit_gem_zero_official_credit("Herald of Blood", strike, eval_stats=st_lethal_single) is False
+    # verifier blocks conditionEnemyChilled when Elemental Confluence is linked!
+    comet = gd.find_gem("Comet")
+    ec_sup = gd.find_gem("Elemental Confluence")
+    cfg_ec, _ = verifier.witness_earned_config(
+        {}, comet, [], [], _stats(speed=2.0),
+        group_witnesses=[GroupWitness(1, "Main", "Comet", chill_chance=100.0, speed=2.0)],
+        supports=[ec_sup], game_data=gd,
+    )
+    assert not cfg_ec.get("conditionEnemyChilled")
+
+
+# ---------------------------------------------------------------------------
+# 76. `corpse_for_clear_skill`: Devour/Beetle Swarm in requires_corpse + direct map first_corpse_seconds
+# ---------------------------------------------------------------------------
+
+def test_v339_c8_corpse_clear_devour_beetle_and_direct_map_first_corpse_delay(gd):
+    from poe2_engine.rotation_optimizer import requires_corpse
+
+    for ge_id in ("WyvernDevourPlayer", "BeetleSwarmPlayer", "BitterDeadPlayer", "CorpsewadeCorpseCloudPlayer"):
+        assert requires_corpse(SimpleNamespace(granted_effect_id=ge_id)) is True
+    pr = gd.find_gem("Profane Ritual")
+    fb = gd.find_gem("Fireball")
+    st = _stats(effective_dps=100_000.0, speed=2.0, move_speed_mod=1.0)
+    # Direct simulate_map_run with a corpse clear_gem MUST pay first_corpse_seconds delay!
+    rep_corpse = sim.simulate_map_run(st, main_gem=fb, clear_gem=pr, runs=5, seed=77)
+    rep_direct = sim.simulate_map_run(st, main_gem=fb, clear_gem=fb, runs=5, seed=77)
+    assert rep_corpse.pack_clear_seconds > rep_direct.pack_clear_seconds + 5.0
+
+
+# ---------------------------------------------------------------------------
+# 77. `conditional_triggered_parts`: Shadow Assault Shade Dash & Shred Ice Fragments official gate
+# ---------------------------------------------------------------------------
+
+def test_v339_c8_conditional_triggered_parts_shadow_assault_shred_and_conqueror_dagger(gd, pob_worker):
+    from poe2_engine.research_search import experiment
+
+    dagger = {
+        "slot": "Weapon 1",
+        "raw": "Rarity: RARE\nTest Dagger\nGlass Shank\n--------\nAdds 80 to 150 Physical Damage\n+200 to Dexterity\n+200 to Intelligence\n",
+    }
+    spec_sa = {
+        "classId": 1, "ascendancyId": 0, "level": 90, "nodes": [], "items": [dagger],
+        "mainSocketGroup": 1, "includeGroupWitness": True,
+        "skills": [{"label": "Main", "enabled": True, "includeInFullDPS": True, "gems": [{"name": "Shadow Assault", "level": 20}]}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    ev_off = pob_worker.evaluate_spec(spec_sa)
+    assert ev_off.ok and ev_off.stats.effective_dps > 0
+    with experiment({"conditional_triggered_parts"}):
+        ev_exp = pob_worker.evaluate_spec(spec_sa)
+        assert ev_exp.ok
+        # Official mode strips Shade Dash (~79% of DPS!), so experimental Shadow Assault is > 2x Official!
+        assert ev_exp.stats.effective_dps > ev_off.stats.effective_dps * 2.0
+    # Restored to Official after context exit:
+    ev_off2 = pob_worker.evaluate_spec(spec_sa)
+    assert ev_off2.stats.effective_dps == pytest.approx(ev_off.stats.effective_dps, rel=1e-5)
+
+
+# ---------------------------------------------------------------------------
+# 78. `burn_time_on_fresh_packs`: Traps pay whole uses + hybrid Poison subtraction fix
+# ---------------------------------------------------------------------------
+
+def test_v339_c8_burn_time_traps_whole_uses_and_hybrid_poison_fresh_burn(gd):
+    # 1. Traps, Warcries, and player-cast trigger-tagged Spells MUST NOT be treated as _only_triggered!
+    for player_cast_name in ("Shrapnel Trap", "Freezing Trap", "Poison Trap", "Infernal Cry"):
+        g = gd.find_gem(player_cast_name)
+        assert not sim._only_triggered(g), f"{player_cast_name} must pay whole uses and fresh burn!"
+        assert sim._use_seconds(g, _stats(speed=2.0), 1.0) == pytest.approx(0.5)
+    # Purely persistent/meta trigger (Cast on Critical) stays _only_triggered:
+    coc = gd.find_gem("Cast on Critical")
+    assert sim._only_triggered(coc) is True
+
+    # 2. Hybrid Ignite+Poison: steady ignite_dps > single-use first_ailment_dps MUST NOT clamp poison to 0!
+    st_hyb = _stats(
+        effective_dps=100_000.0, ailment_dps=100_000.0, first_ailment_dps=30_000.0, first_poison_dps=15_000.0,
+        ailment_seconds=4.0, ignite_dps=40_000.0, poison_dps=60_000.0,
+        poison_stacks_max=4.0, poison_chance=100.0, crit_chance=0.0, crit_multiplier=1.0,
+    )
+    _, burns = sim._fresh_burn(st_hyb, 1.0)
+    # Multi-use Poison MUST stack cleanly above single-use burn!
+    assert burns[3] > burns[0] * 1.4
+    # Fallback without first_poison_dps ALSO does not clamp to 0 when ignite_dps > first_ailment_dps:
+    _, burns_fb = sim._fresh_burn(replace(st_hyb, first_poison_dps=0.0), 1.0)
+    assert burns_fb[3] > burns_fb[0] * 1.4
+
+
+# ---------------------------------------------------------------------------
+# 79. `boss_start_damage_reduction`: interleaved waystone route resets boss_hp & b_elapsed on portal retry
+# ---------------------------------------------------------------------------
+
+def test_v339_c8_boss_start_dr_interleaved_portal_retry_resets_hp_and_taper(gd):
+    arc = gd.find_gem("Arc")
+    # Build a tiny single-boss interleaved route where the player dies on portal 1 after dealing damage,
+    # then verify a 2-portal retry takes strictly longer than a 1-shot no-death kill (because boss_hp & b_elapsed reset!).
+    route = {
+        "name": "TestBossRetry",
+        "steps": [
+            {
+                "index": 1, "kind": "boss", "incoming_m": 5.0,
+                "enemies": [{"life": 1_200_000.0, "count": 1, "attack_test_min": 5000.0, "attack_test_max": 5000.0}],
+                "enemy_level": 79,
+            }
+        ],
+    }
+    st_fragile = _stats(
+        effective_dps=200_000.0, life=1200.0, energy_shield=0.0, phys_max_hit=1200.0, min_ele_max_hit=1200.0,
+        evasion=0.0, evade_chance=0.0, speed=2.0,
+    )
+    st_tanky = replace(st_fragile, life=50_000.0, phys_max_hit=50_000.0, min_ele_max_hit=50_000.0)
+    r_frag = sim._simulate_interleaved_waystone_route(st_fragile, route, main_gem=arc, runs=10, seed=42)
+    r_tank = sim._simulate_interleaved_waystone_route(st_tanky, route, main_gem=arc, runs=10, seed=42)
+    # Fragile build dies and retries fresh full-HP boss with fresh 0.14->1.0 taper -> strictly longer boss_seconds or lower completion!
+    assert r_frag.deathless_rate < 1.0
+    assert (r_frag.completion_rate < r_tank.completion_rate) or (r_frag.boss_seconds > r_tank.boss_seconds + 10.0)
+
+
+# ---------------------------------------------------------------------------
+# 80. `elemental_sundering_needs_ailments` & `snap_ailment_supply`:
+#     element scaling (14.29/5.72/5.10), real supplier billing, Flame Wall check, solo map block
+# ---------------------------------------------------------------------------
+
+def test_v339_c8_snap_and_elemental_sundering_element_scaling_billing_and_solo_map_block(gd):
+    from poe2_engine.rotation_optimizer import evaluate_paid_boss_cycle, is_pure_multi_ailment_consumer
+
+    es_gem = gd.find_gem("Elemental Sundering")
+    snap_gem = gd.find_gem("Snap")
+    assert is_pure_multi_ailment_consumer(es_gem) and is_pure_multi_ailment_consumer(snap_gem)
+
+    st = _stats(effective_dps=1_000_000.0, average_damage=500_000.0, speed=2.0, mana=1000.0, mana_regen=200.0, consumes_freeze=True)
+    main_cold = GroupWitness(index=1, label="Main", gem_name="Elemental Sundering", speed=2.0, stat_set=2, weapon_set=1)
+    # 1. Wrong-element scaling: Fire supplier (5.10x) vs Cold (14.29x) scales down by ~5.10/14.29!
+    spark_sh = GroupWitness(index=2, label="Primer", gem_name="Spark", speed=4.0, shock_chance=100.0, weapon_set=1)
+    fire_ig = GroupWitness(index=2, label="Primer", gem_name="Fireball", speed=4.0, ignite_chance=100.0, weapon_set=1)
+    paid_sh = evaluate_paid_boss_cycle(es_gem, [], st, [main_cold, spark_sh], game_data=gd)
+    paid_ig = evaluate_paid_boss_cycle(es_gem, [], st, [main_cold, fire_ig], game_data=gd)
+    assert paid_sh.realized_paid_dps < 0.45 * st.effective_dps  # 5.72/14.29 = 0.40x, NOT 1.0x!
+    assert paid_ig.realized_paid_dps < paid_sh.realized_paid_dps  # 5.10 < 5.72
+    # 2. Flame Wall with Elemental Focus or 0 ignite_chance earns ZERO hardcoded 0.75/s!
+    fw_blocked = GroupWitness(index=2, label="Util", gem_name="Flame Wall", gems=["Flame Wall", "Elemental Focus"], speed=2.0, ignite_chance=100.0, weapon_set=1)
+    assert evaluate_paid_boss_cycle(es_gem, [], st, [main_cold, fw_blocked], game_data=gd).realized_paid_dps == 0.0
+    fw_zero = GroupWitness(index=2, label="Util", gem_name="Flame Wall", gems=["Flame Wall"], speed=2.0, ignite_chance=0.0, weapon_set=1)
+    assert evaluate_paid_boss_cycle(es_gem, [], st, [main_cold, fw_zero], game_data=gd).realized_paid_dps == 0.0
+    # 3. Off-weapon-set primer is ignored!
+    spark_ws2 = replace(spark_sh, weapon_set=2)
+    assert evaluate_paid_boss_cycle(es_gem, [], st, [main_cold, spark_ws2], game_data=gd).realized_paid_dps == 0.0
+    # 4. Solo Snap & solo Elemental Sundering with combo_rotation_mult=0.0 are ineligible and get rot=0.0 (NO map pack leak)!
+    for g in (snap_gem, es_gem):
+        opt = sim.PackClearOption(mode="main", gem=g, stats=st, combo_rotation_mult=0.0)
+        assert opt.eligible_for_clear() is False, f"Solo {g.name} must not be eligible for pack clear!"
+        prep_opt = sim._prepare_clear_option(opt)
+        assert prep_opt[7] == 0.0, f"Solo {g.name} leaked pack clear sk_up*rot={prep_opt[7]}!"
+        assert prep_opt[1] == 1.0, f"Solo {g.name} leaked pack clear dps={prep_opt[1]}!"
+
+
+# ---------------------------------------------------------------------------
+# 81. `stacks_of_worn_uniques`: XML dropUnearnedDefaults, SwarmsAdvance, & inDemonForm=False
+# ---------------------------------------------------------------------------
+
+def test_v339_c8_stacks_of_worn_uniques_xml_swarms_advance_and_demon_form_guards(gd, pob_worker):
+    # 1. Veilpiercer exported to XML (stripped of Placeholder tags) MUST still get 0 Dark Whispers on evaluate_xml & inspect_xml!
+    veil = (
+        "Rarity: UNIQUE\nVeilpiercer\nAmethyst Ring\n--------\n"
+        "You have 10% increased Chaos Damage per Dark Whisper\n"
+    )
+    spec_veil = {
+        "classId": 2, "ascendancyId": 0, "level": 90, "nodes": [], "config": {}, "mainSocketGroup": 1,
+        "includeExports": True,
+        "items": [{"slot": "Ring 1", "raw": veil}],
+        "skills": [{"gems": [{"name": "Chaos Bolt", "level": 20}]}, {"gems": [{"name": "Despair", "level": 20}]}],
+    }
+    spec_plain = {**spec_veil, "items": [{"slot": "Ring 1", "raw": "Rarity: NORMAL\nAmethyst Ring\n"}]}
+    ev_plain = pob_worker.evaluate_spec(spec_plain)
+    ev_veil = pob_worker.evaluate_spec(spec_veil)
+    assert ev_plain.ok and ev_veil.ok and ev_veil.pob_xml
+    assert ev_veil.stats.effective_dps == pytest.approx(ev_plain.stats.effective_dps, rel=1e-5)
+    # Strip any <Placeholder .../> lines from XML to simulate desktop/poe.ninja XML import!
+    import re
+    raw_xml = re.sub(r"<Placeholder[^>]*/>", "", ev_veil.pob_xml)
+    ev_xml = pob_worker.evaluate_xml(raw_xml)
+    insp_xml = pob_worker.inspect_xml(raw_xml)
+    assert ev_xml.ok and insp_xml.get("ok")
+    assert ev_xml.stats.effective_dps == pytest.approx(ev_plain.stats.effective_dps, rel=1e-5)
+    assert float(insp_xml["stats"]["effectiveDPS"]) == pytest.approx(ev_plain.stats.effective_dps, rel=1e-5)
+
+    # 2. Demon Form: default inDemonForm MUST be False (zero free +25% Cast Speed at 0 Demonflame stacks!)
+    witch = gd.find_class("Witch")
+    inf = gd.find_ascendancy(witch, "Infernalist")
+    all_inf = [nid for nid, nd in gd.nodes.items() if str(nd.get("ascendancyName", "")) == "Infernalist"]
+    spec_df_default = {
+        "classId": witch.id, "ascendancyId": inf.id, "level": 90, "nodes": all_inf, "items": [], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Arc", "level": 20}]}, {"gems": [{"name": "Demon Form", "level": 20}]}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    spec_df_on = {**spec_df_default, "config": {"enemyIsBoss": "Pinnacle", "inDemonForm": True}}
+    ev_df_def = pob_worker.evaluate_spec(spec_df_default)
+    ev_df_on = pob_worker.evaluate_spec(spec_df_on)
+    assert ev_df_def.ok and ev_df_on.ok
+    assert ev_df_on.stats.speed > ev_df_def.stats.speed * 1.15, "inDemonForm=False by default must not grant free Demon Form Cast Speed!"
+
+    # 3. Queen's Procession: default multiplierSwarmsAdvance MUST be 0 (NOT PoB2's placeholder 50 = >= +100% MORE Damage!)
+    spec_qp = {
+        "classId": witch.id, "ascendancyId": 0, "level": 90, "nodes": [], "items": [], "mainSocketGroup": 1,
+        "skills": [{"gems": [{"name": "Queen's Procession", "level": 20}]}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    ev_qp_def = pob_worker.evaluate_spec(spec_qp)
+    ev_qp_0 = pob_worker.evaluate_spec({**spec_qp, "config": {"enemyIsBoss": "Pinnacle", "multiplierSwarmsAdvance": 0}})
+    ev_qp_50 = pob_worker.evaluate_spec({**spec_qp, "config": {"enemyIsBoss": "Pinnacle", "multiplierSwarmsAdvance": 50}})
+    assert ev_qp_def.ok and ev_qp_0.ok and ev_qp_50.ok and ev_qp_def.stats.effective_dps > 0
+    assert ev_qp_def.stats.effective_dps == pytest.approx(ev_qp_0.stats.effective_dps, rel=1e-5)
+    assert ev_qp_50.stats.effective_dps > 1.90 * ev_qp_def.stats.effective_dps
+
+
+# ---------------------------------------------------------------------------
+# 82. `pin_and_pacify`: zero permanent 100% conditionEnemyPinned on Pinnacle bosses
+# ---------------------------------------------------------------------------
+
+def test_v339_c8_pin_and_pacify_blocks_permanent_pinnacle_pinned_config(gd):
+    from poe2_engine import audit, combat_mechanics, optimizer
+    from poe2_engine.research_search import experiment
+
+    la = gd.find_gem("Lightning Arrow")
+    st_pin = _stats(pin_buildup_avg=50.0, speed=3.0)
+    gw_pin = GroupWitness(1, "Main", "Lightning Arrow", pin_buildup_avg=50.0, pin_buildup_per_use=50.0, speed=3.0)
+    # 1. Official mode: verifier, optimizer, and restrict_unproven_config ALL block conditionEnemyPinned!
+    v_off, _ = verifier.witness_earned_config({}, la, [], [], st_pin, group_witnesses=[gw_pin], game_data=gd)
+    assert "conditionEnemyPinned" not in v_off and "conditionPinnedEnemyRecently" not in v_off
+    inf_off = optimizer.infer_earned_config({}, la, [], [], eval_stats=st_pin, group_witnesses=[gw_pin])
+    assert "conditionEnemyPinned" not in inf_off and "conditionPinnedEnemyRecently" not in inf_off
+    dirty = {"conditionEnemyPinned": True, "conditionPinnedEnemyRecently": True}
+    combat_mechanics.restrict_unproven_config(dirty, la)
+    assert "conditionEnemyPinned" not in dirty and "conditionPinnedEnemyRecently" not in dirty
+    # 2. Experimental mode: pin_and_pacify opens cleanly!
+    with experiment({"pin_and_pacify"}):
+        v_exp, _ = verifier.witness_earned_config({}, la, [], [], st_pin, group_witnesses=[gw_pin], game_data=gd)
+        assert v_exp.get("conditionEnemyPinned") is True
+
+
+# ---------------------------------------------------------------------------
+# 83. `shattering_palm_explosion_rate`: threshold scaling on low-hit strikes
+# ---------------------------------------------------------------------------
+
+def test_v339_c8_shattering_palm_threshold_scaling_and_rust_parity(gd, pob_worker):
+    # Low-damage staff (strike hit << 12,788 L20 threshold) MUST get strictly lower explosion/strike ratio
+    # than a high-damage staff (strike hit >= 12,788 L20 threshold)!
+    low_staff = {"slot": "Weapon 1", "raw": "Rarity: RARE\nLow Staff\nWrapped Quarterstaff\n--------\nAdds 50 to 80 Physical Damage\n"}
+    high_staff = {"slot": "Weapon 1", "raw": "Rarity: RARE\nHigh Staff\nWrapped Quarterstaff\n--------\nAdds 18000 to 22000 Physical Damage\n"}
+    base = {
+        "classId": 1, "ascendancyId": 0, "level": 90, "nodes": [], "mainSocketGroup": 1, "includeGroupWitness": True,
+        "skills": [{"enabled": True, "includeInFullDPS": True, "gems": [{"name": "Shattering Palm", "level": 20}]}],
+        "config": {"enemyIsBoss": "Pinnacle"},
+    }
+    ev_lo = pob_worker.evaluate_spec({**base, "items": [low_staff]})
+    ev_hi = pob_worker.evaluate_spec({**base, "items": [high_staff]})
+    assert ev_lo.ok and ev_hi.ok
+    ratio_lo = ev_lo.stats.effective_dps / max(1.0, ev_lo.stats.combined_dps)
+    ratio_hi = ev_hi.stats.effective_dps / max(1.0, ev_hi.stats.combined_dps)
+    # High hit crosses 12,788 threshold -> full 1-per-2-strikes explosion share; low hit needs many strikes -> tiny explosion share!
+    assert ratio_hi > 1.8 and ratio_lo < 1.25
+
+
+# ---------------------------------------------------------------------------
+# 84. `charge_lost_to_a_dodge`: staged divisors, Gathering Storm, & Official 1.0 full charge loss
+# ---------------------------------------------------------------------------
+
+def test_v339_c8_charge_lost_staged_divisors_gathering_storm_and_official_full_loss(gd, monkeypatch):
+    from poe2_engine import official_credit
+
+    # 1. Gathering Storm is in CHARGED_SKILLS
+    assert "Gathering Storm" in sim.CHARGED_SKILLS
+    # 2. Staged channel-release skills divide stage-tick speed by max_stages when release_speed==0
+    st = _stats(speed=6.0, release_speed=0.0)
+    assert sim._uses_per_second(gd.find_gem("Supercharged Slam"), st) == pytest.approx(2.0)
+    assert sim._uses_per_second(gd.find_gem("Detonating Arrow"), st) == pytest.approx(1.5)
+    assert sim._uses_per_second(gd.find_gem("Worldcutter"), st) == pytest.approx(2.0)
+    assert sim._uses_per_second(gd.find_gem("Crushing Earth"), st) == pytest.approx(1.5)
+    # 3. Official mode: Flameblast dodge roll loses 100% of unfinished charge (1.0), NOT unverified 0.5!
+    fb = gd.find_gem("Flameblast")
+    clk_off = sim._UseClock(fb, _stats(speed=10.0), 0.0, True, 0.25)
+    assert clk_off.lost == pytest.approx(1.0)
+    real_allowed = official_credit.allowed
+    monkeypatch.setattr(
+        official_credit, "allowed",
+        lambda r, *a, **k: r == "charge_lost_to_a_dodge" or real_allowed(r, *a, **k),
+    )
+    clk_exp = sim._UseClock(fb, _stats(speed=10.0), 0.0, True, 0.25)
+    assert clk_exp.lost == pytest.approx(0.5)
+
+
+
 
 

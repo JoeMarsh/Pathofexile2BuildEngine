@@ -203,6 +203,8 @@ pub struct ExtraStats {
     pub self_block_chance: u16,
     pub aftershock_chance: u16,
     pub aftershock_damage: u16,
+    pub dps_stat: u16,
+    pub deal_no_damage: u16,
     pub spell_suppression_chance: u16,
     pub spell_suppression_effect: u16,
     // Cooldown / triggers
@@ -552,6 +554,8 @@ impl ExtraStats {
             self_block_chance: find_stat(names, "BlockChance"),
             aftershock_chance: find_stat(names, "AftershockChance"),
             aftershock_damage: find_stat(names, "AftershockDamage"),
+            dps_stat: find_stat(names, "DPS"),
+            deal_no_damage: find_stat(names, "DealNoDamage"),
             spell_suppression_chance: find_stat(names, "SpellSuppressionChance"),
             spell_suppression_effect: find_stat(names, "SpellSuppressionEffect"),
             cooldown_recovery: find_stat(names, "CooldownRecovery"),

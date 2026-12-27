@@ -7849,7 +7849,7 @@
         "interaction_mode": "shatter_burst"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: ShatteringPalmPlayer and ShatteringPalmExplosionPlayer.",
+        "source": "PoE2 1.0.1 client (Steam 27643583): AS[649] ShatteringPalmPlayer (L20 1.09x, -25% atk spd, Stats[17231] shattering_palm_debuff_damage_threshold=12,788 @ L20 / 13,640 @ L21+) and GE[413] ShatteringPalmExplosionPlayer (L20 3.74x, BD[2169]).",
         "url": "https://poe2db.tw/us/Shattering_Palm",
         "patch": "poe2_1.0",
         "stat_ids": [],
@@ -7863,8 +7863,8 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "The bridge halves the explosion and gives it the attack speed penalty.",
-            "test": "tests/test_audited_prices.py::test_shattering_palm_explodes_once_for_two_strikes",
+            "note": "v3.39 Commit 8 mirrors -25% atk spd and DPS MORE -50 into dump_patch_data.lua & Rust poe2_calcs (closing 2.667x Rust explosion overpay) and scales explosion cadence down in Lua when single-strike average hit is below Stats[17231] threshold.",
+            "test": "tests/test_v339_rules.py::test_v339_c8_shattering_palm_threshold_scaling_and_rust_parity",
             "patch": "poe2_1.0"
           },
           "pob2": {
@@ -7872,7 +7872,7 @@
             "note": "Preview prices more than one explosion per strike."
           }
         },
-        "next": "Check frames of a 1.0 clip with a slow attack speed. PR #2772 does not cover it.",
+        "next": "1 slow-attack-speed 1.0.1 clip striking a boss/target consecutively with Shattering Palm alone (>12,788 hit) counting explosions per 2 strikes.",
         "parked": {
           "effect": "None on the builds that count today, because none of them names it.",
           "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
@@ -8534,7 +8534,7 @@
         "interaction_mode": "ailment_consume"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: skill text and stat sets of ElementalSunderingPlayer, KeywordPopups 22.",
+        "source": "PoE2 1.0.1 client (Steam 27643583): AS[991] Elemental Sundering (SS[608] Pulse base_deal_no_damage; SS[609..611] L20 BaseMultiplier Cold=14.29x, Lightning=5.72x, Fire=5.10x; active_skill_never_freeze_shock_ignite); KP[22, 176].",
         "patch": "poe2_1.0",
         "stat_ids": [
           "base_deal_no_damage",
@@ -8550,8 +8550,8 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "Pays the rate at which other skills supply Ailments, at most one explosion per second and type.",
-            "test": "tests/test_audited_prices.py::test_elemental_sundering_earns_only_the_ailments_it_consumes",
+            "note": "v3.39 Commit 8 adds SUNDERING_BLASTS (14.29/5.72/5.10) closing 2.50x-2.80x wrong-element overpay, blocks solo Elemental Sundering map-pack clear, bills real supplier cast/mana/weapon_set, removes hardcoded Flame Wall r_ig=0.75, and zeroes plain unfrozen_hit on can_freeze fallback.",
+            "test": "tests/test_v339_rules.py::test_v339_c8_snap_and_elemental_sundering_element_scaling_billing_and_solo_map_block",
             "patch": "poe2_1.0"
           },
           "trainer": {
@@ -8559,7 +8559,7 @@
             "note": "No route looks for a partner that Freezes for it."
           }
         },
-        "next": "Credit three Cold explosions for one Freeze, then search for a partner that supplies it.",
+        "next": "1 1.0.1 boss clip pairing a Spear Shock/Ignite/Freeze primer with Elemental Sundering confirming realized explosions/s and 3 Cold explosions per boss Freeze.",
         "parked": {
           "effect": "None on the builds that count today, because none of them names it.",
           "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
@@ -8734,7 +8734,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: the three skill texts and the keyword Engulfed In Darkness.",
+        "source": "PoE2 1.0.1 client (Steam 27643583): WolfShredPlayer (never_freeze Stats[1314]) -> IceFragmentsPlayer (2.5 s delay), ShadowExtractionBackstabPlayer (buffed to 197-374% in 1.0.1), ShadowAssaultShadeStabPlayer (Shades 1,533 base HP, KP[1112]), Conqueror Dagger EngulfedInDarknessFromHitWithChaosSkillsPlayer (Mods[18145]).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "base_consume_engulfed_in_darkness_on_hit"
@@ -8748,16 +8748,17 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Shred gets the fragments only while the boss is Frozen, Shadow Extraction never gets the backstab. Shadow Assault is still paid per strike.",
-            "test": "tests/test_audited_prices.py::test_ice_fragments_need_a_frozen_boss_and_the_backstab_an_engulfed_one"
+            "state": "tested",
+            "note": "v3.39 Commit 8 gates ShadowAssaultShadeStabPlayer (~79% DPS) and Shred IceFragmentsPlayer behind official_credit.allowed(conditional_triggered_parts), blocks EngulfedInDarknessFromHitWithChaosSkillsPlayer, and mirrors DealNoDamage into dump_patch_data.lua & Rust poe2_calcs.",
+            "test": "tests/test_v339_rules.py::test_v339_c8_conditional_triggered_parts_shadow_assault_shred_and_conqueror_dagger",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
             "note": "Preview has no condition for these triggers."
           }
         },
-        "next": "Watch Shades beside a 1.0 boss. Credit Duplicity and Engulf in Darkness as sources for Shadow Extraction.",
+        "next": "1 1.0.1 boss fight clip of Shadow Assault beside an AoE-slamming boss measuring Shade survival (1,533 base HP) and realized dashes per 3-strike cycle.",
         "parked": {
           "effect": "None on the builds that count today, because none of them names it.",
           "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
@@ -8839,12 +8840,12 @@
         "kind": "skill",
         "name": "Heralds and Strike Splash on packs"
       },
-      "summary": "Herald of Ice explodes when a non-Herald attack hit shatters an enemy, Herald of Thunder charges the next attacks when a Shocked enemy dies, and Herald of Plague passes each Poison of a dead enemy to one within 1.8 m. Elemental Focus and Elemental Confluence stop the ailments the first two need. Maps credit Herald of Plague if one Poison can kill an ordinary monster, and Strike Splash. The other Heralds earn nothing there.",
+      "summary": "Herald of Ice explodes when a non-Herald attack hit shatters an enemy, Herald of Thunder charges the next attacks when a Shocked enemy dies, and in PoE2 1.0.1 Herald of Plague spreads each Poison of a dead enemy to 3..5 targets within 1.8 m (Stat[30163]). Elemental Focus and Elemental Confluence stop the ailments Heralds need. Official mode grants zero unverified spread credit for Herald of Plague and Strike Splash and strips unpaid Heralds of Ice/Thunder/Ash/Plague.",
       "pricing_constraints": {
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: GrantedEffectStatSets, ActiveSkills types, KeywordPopups Shatter and MeleeSplash, SupportElementalFocusPlayer and Elemental Confluence descriptions. Counted with work-o/hrun.py on 46 pack options of 17 saved builds, 70 packs each.",
+        "source": "PoE2 1.0.1 client (Steam 27643583): SS[557] HeraldOfPlaguePlayer Stat[30163]=3..5 targets / Stat[19808]=1.8 m, GC[78] BasePoisonDuration=4.0 s, Stats[2660] cannot_inflict_elemental_ailments (Elemental Focus, Elemental Confluence, Excoriate); KeywordPopups[165, 670].",
         "url": "https://poe2db.tw/us/Elemental_Focus",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -8858,17 +8859,18 @@
       ],
       "coverage": {
         "priority": 3,
-        "next": "Settle the first question on 1.0 footage, then pay Herald of Ice by its own weapon hit and radius.",
+        "next": "2 short 1.0.1 clips: 1-shot cold kill with Herald of Ice (no prior Freeze) for shatter trigger, and DoT-only Poison kill with L20 Herald of Plague confirming 3..5 target spread and jump latency.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Only Herald of Plague and Strike Splash spread a kill. Second skills as triggers are not counted.",
-            "test": "tests/test_audited_prices.py::test_only_splash_and_deadly_poison_spread_a_kill"
+            "state": "tested",
+            "note": "v3.39 Commit 8 gates _spread_reach (Strike Splash & Herald of Plague) behind official_credit.allowed(), updates POISON_SECONDS to 4.0 s with single-poison check, adds Elemental Confluence across all 4 missing modules, and strips unpaid Herald of Ice/Ash/Thunder/Plague in Official mode.",
+            "test": "tests/test_v339_rules.py::test_v339_c8_herald_spread_official_gate_4s_poison_confluence_and_spirit",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
-            "note": "The bridge exports the CannotChill flag. Preview prices the hits of Herald of Ice and Herald of Thunder without the weapon's attack modifiers, see docs/research/pob2-changes.md.",
-            "test": "tests/test_audited_prices.py::test_elemental_focus_stops_the_ailments_a_herald_needs"
+            "note": "PoB2 Preview (both cherrypick and vendor) already fixed HeraldOfIcePlayer (act_int.lua:12285) and HeraldOfThunderPlayer (act_dex.lua:3519) to attack=true and carries 1.0.1 Herald of Plague 3..5 target spread.",
+            "patch": "poe2_1.0"
           },
           "optimizer": {
             "state": "partial",
@@ -9879,7 +9881,7 @@
         "interaction_mode": "ailment_consume"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: stat sets 1 to 3 of Snap. The interval of the Orb is that of orb_of_storms_cast_trigger.",
+        "source": "PoE2 1.0.1 client (Steam 27643583): AS[762] Snap (SS[8785..8787] 4.45/2.03/1.81, never_freeze/shock/ignite), AS[223] Orb of Storms (4000 ms), AS[124] Ball Lightning (200 ms, +500% shock), KP[22, 176].",
         "patch": "poe2_1.0",
         "stat_ids": [],
         "validation": "The price assumed 1.6 Orb bolts a second and charged neither the casts nor the mana of the supplier. An Orb fires one bolt every four seconds. The blasts scale with 4.45 for Cold, 2.03 for Lightning and 1.81 for Fire, and the price used the wrong one in several builds. The best builds fall from 61.6 to 15.6 with an Orb and from 55.0 to 35.9 with Ball Lightning."
@@ -9892,9 +9894,10 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "note": "The boss price pays the supplier's time and mana and weights each blast.",
-            "test": "tests/test_audited_prices.py::test_snap_is_paid_for_the_ailments_its_partner_supplies",
-            "state": "partial"
+            "state": "tested",
+            "note": "v3.39 Commit 8 blocks solo Snap map-pack clear (rot=0 with zero supplier), bills real cast time & Mana for all suppliers regardless of label, removes hardcoded Flame Wall r_ig=0.75, checks active weapon_set, gates multi-hit supplier rates behind official_credit, and zeroes unfrozen_hit on can_freeze fallback.",
+            "test": "tests/test_v339_rules.py::test_v339_c8_snap_and_elemental_sundering_element_scaling_billing_and_solo_map_block",
+            "patch": "poe2_1.0"
           },
           "trainer": {
             "note": "Training uses the same paid price.",
@@ -9902,7 +9905,7 @@
             "state": "partial"
           }
         },
-        "next": "Price Snap on a Frostbolt and several blasts from one Freeze behind a rule of their own. Choose Snap's stat set in the search from the Ailment that is supplied.",
+        "next": "1 1.0.1 boss clip casting Ball Lightning past a boss (shocks per cast) and casting Snap inside Orb of Storms (extra bolt test).",
         "parked": {
           "effect": "None on the builds that count today, because none of them names it.",
           "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
@@ -10718,7 +10721,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "GGG's patch notes 0.4.0, monster changes: \"Bosses now have an Anti-Burst damage mechanic.\" PoE2 1.0 client, Steam 27491293: buff boss_base_tapering_damage_buff.",
+        "source": "GGG 0.4.0 patch notes (Anti-Burst); PoE2 1.0.1 client (Steam 27643583): BuffDefinitions[2980] boss_base_tapering_damage_buff -> Stats[14194] monster_damage_taken_+%_final_from_buff_from_ot; 1.0 Eviscerate boss footage.",
         "url": "https://www.pathofexile.com/forum/view-thread/3883495",
         "patch": "poe2_1.0",
         "stat_ids": [],
@@ -10730,13 +10733,13 @@
       ],
       "coverage": {
         "priority": 3,
-        "next": "Measure the first five seconds of a Pinnacle fight with a readable damage counter.",
+        "next": "1 60-fps 1.0.1 Pinnacle boss clip reading the damage counter in the first 5 s of initial contact and immediately after an untargetable phase transition.",
         "systems": {
           "engine": {
             "state": "tested",
-            "patch": "poe2_1.0",
-            "note": "Both boss simulators scale each tick by the time since the fight or the retry began.",
-            "test": "tests/test_audited_prices.py::test_a_boss_takes_little_damage_when_the_fight_begins"
+            "note": "Bit-exact 0.14->1.0 over 4.25 s across Python/C/Rust simulate_boss_encounter; v3.39 Commit 8 also resets boss_hp and b_elapsed on interleaved waystone boss portal retry.",
+            "test": "tests/test_v339_rules.py::test_v339_c8_boss_start_dr_interleaved_portal_retry_resets_hp_and_taper",
+            "patch": "poe2_1.0"
           },
           "combat_lab": {
             "state": "missing",
@@ -11256,7 +11259,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293, KeywordPopups row Debuff: \"Unless otherwise stated, Debuffs of the same type do not stack — only the copy with the strongest effect applies.\" Preview 41e35bb3, CalcOffence.lua: IgniteDPS is the strongest of all Ignites that overlap in steady use, IgniteUnmitigatedDamage is one application.",
+        "source": "PoE2 1.0.1 client (Steam 27643583): KeywordPopups[174, 265, 24, 25, 41, 11], GameConstants[68..79, 105..109], ActiveSkillType[33] Triggered (PoB2 Global.lua SkillType.Triggered=37); Preview CalcOffence.lua UnmitigatedDamage.",
         "patch": "poe2_1.0",
         "stat_ids": [
           "ignite_duration_+%",
@@ -11270,13 +11273,13 @@
       ],
       "coverage": {
         "priority": 3,
-        "next": "Price whole uses for traps and warcries on packs. Find 1.0 footage of a build that clears packs with an Ignite and time five packs.",
+        "next": "1 1.0.1 T10/T15 pack clip for Flame Wall re-ignite cadence and Fireball Ignite kill time from first contact to last monster death.",
         "systems": {
           "engine": {
             "state": "tested",
-            "patch": "poe2_1.0",
-            "note": "Map runs and the choice of the clear skill use the same model. Rares start without Poison, bosses keep the steady burn. Traps and warcries with the tag are still left out. Criticals are counted one by one, once for a use, or once for each projectile that hits the same monster.",
-            "test": "tests/test_audited_prices.py::test_a_burn_needs_its_time_on_a_fresh_pack"
+            "note": "Bit-exact Python/C/Rust fresh-burn & whole-use math; v3.39 Commit 8 fixes _only_triggered so Traps, Warcries, and player-cast trigger-tagged Spells pay whole uses & fresh burn, and fixes hybrid Ignite/Bleed+Poison subtraction via firstPoisonDPS.",
+            "test": "tests/test_v339_rules.py::test_v339_c8_burn_time_traps_whole_uses_and_hybrid_poison_fresh_burn",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "tested",
@@ -11318,7 +11321,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: skill type TargetsDestructibleCorpses and the text \"Mark a Corpse with a profane rune, dealing Chaos damage over time to nearby enemies\".",
+        "source": "PoE2 1.0.1 client (Steam 27643583): TargetsDestructibleCorpses inventory (AS[22, 316, 551, 552, 805, 806, 825, 1057, 1220]) and AS[927] Sacrifice (Undead Reviving Minions only).",
         "url": "https://poe2db.tw/us/Profane_Ritual",
         "patch": "poe2_1.0",
         "stat_ids": [],
@@ -11329,13 +11332,13 @@
       ],
       "coverage": {
         "priority": 3,
-        "next": "Look for 1.0 footage of Profane Ritual on a pack. Then check Devour, which also accepts Cullable enemies.",
+        "next": "1 1.0.1 clip of Profane Ritual cast on a fresh corpse beside a live enemy with visible life bar to verify instant vs delayed DoT start (plus Devour on an uncullable full-HP pack).",
         "systems": {
           "engine": {
             "state": "tested",
-            "patch": "poe2_1.0",
-            "note": "Map packs charge the first kill and the time of the damage. Boss fights pay nothing.",
-            "test": "tests/test_audited_prices.py::test_profane_ritual_needs_a_first_corpse_in_every_pack"
+            "note": "v3.39 Commit 8 adds WyvernDevourPlayer and BeetleSwarmPlayer to requires_corpse() and applies first_corpse_seconds across mode=main, combo_pair, and direct simulate_map_run calls (Commit 4 closed Sacrifice boss Power Charge leaks).",
+            "test": "tests/test_v339_rules.py::test_v339_c8_corpse_clear_devour_beetle_and_direct_map_first_corpse_delay",
+            "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "tested",
@@ -11366,7 +11369,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Steam 27491293: ActiveSkills text of Plasma Blast, KeywordPopups of Ignite (5 s), Poison (4 s) and Bleeding (8 s on monsters). GGG patch notes 0.4.0d: Dodge roll cancels skills immediately.",
+        "source": "PoE2 1.0.1 client (Steam 27643583): AS[560] Plasma Blast, AS[151] Flameblast (10 stages), AS[949] Gathering Storm, AS[574] Supercharged Slam (3), AS[743] Detonating Arrow (4), AS[1193] Worldcutter (3), AS[626] Crushing Earth (4); GC[79/78/72] & KP[24/41/11] (5/4/8 s).",
         "url": "https://www.pathofexile.com/forum/view-thread/3905934",
         "patch": "poe2_1.0",
         "stat_ids": [],
@@ -11380,9 +11383,10 @@
         "priority": 3,
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "Boss fights only. The share of a lost charge is assumed: all of it for Plasma Blast, half for the others.",
-            "test": "tests/test_audited_prices.py::test_a_charged_hit_lands_at_its_release_and_a_roll_can_cost_the_charge"
+            "state": "tested",
+            "note": "v3.39 Commit 8 fixes _uses_per_second() stage divisors (Supercharged Slam 3, Detonating Arrow 4, Worldcutter 3, Crushing Earth 4), adds Gathering Storm to CHARGED_SKILLS, and gates CHARGE_LOST_ELSEWHERE=0.5 behind official_credit (1.0 full loss in Official mode; bit-exact Python/C/Rust).",
+            "test": "tests/test_v339_rules.py::test_v339_c8_charge_lost_staged_divisors_gathering_storm_and_official_full_loss",
+            "patch": "poe2_1.0"
           },
           "trainer": {
             "state": "partial",
@@ -11390,12 +11394,7 @@
             "test": "tests/test_audited_prices.py::test_a_burn_on_a_boss_starts_weak_and_outlasts_a_dodge"
           }
         },
-        "next": "Find 1.0 footage of a player who rolls during a charge with the stage counter in view.",
-        "parked": {
-          "effect": "None on the builds that count today, because none of them names it.",
-          "measured_on": "The 20 best builds of each of the six lists under rules v3.19 and the 50 most played pairs of the league, 23 December 2026.",
-          "returns_when": "A build that uses it enters a top 20 or becomes popular, or a patch changes it."
-        }
+        "next": "Active meta (#46 SC Gemling Legionnaire::Flameblast, 484 players): 1 1.0.1 clip interrupting half-charged Flameblast/Snipe via dodge roll to test weak release vs 100% cancel."
       }
     },
     {
@@ -12247,7 +12246,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client gem text: \"Detonations from supported Skills deal 35% more Damage\", Planned Fuse \"deal more damage when exploding\", Short Fuse II \"Supported Skills deal 30% less Damage\". Stat sets of the skills named.",
+        "source": "PoE2 1.0.1 client (Steam 27643583): Long Fuse I/II (Stats[22336]=30/35, Stats[21667]=50/70), Planned Fuse (GE[1515], SS[1743], Stats[22336]=40, Stats[28606]=4, Stats[22687] grenade_only_detonate_from_detonators), Short Fuse I/II (Stats[21668]=-40/-80, Stats[22869]=-30).",
         "url": "https://poe2db.tw/us/Long_Fuse_II",
         "patch": "poe2_1.0",
         "stat_ids": [
@@ -12261,12 +12260,13 @@
       ],
       "coverage": {
         "priority": 3,
-        "next": "Find a boss film of Cluster Trap with and without Long Fuse and compare the damage counter.",
+        "next": "1 controlled 1.0.1 boss damage-counter clip testing Cluster Trap (trap hit vs clusters) and Explosive Shot-lit Gas Grenade cloud with vs without Long Fuse II.",
         "systems": {
           "engine": {
-            "state": "partial",
-            "note": "The bridge marks the parts before or after the detonation.",
-            "test": "tests/test_audited_prices.py::test_fuse_supports_raise_only_parts_that_detonate"
+            "state": "tested",
+            "note": "v3.39 Commit 8 blocks solo/1-button Planned Fuse grenades via grenade_only_detonate_from_detonators DealNoDamage + HasGrenadeDetonator check across Lua/optimizer/pob_optimizer/verifier, syncs BeforeDetonation into dump_patch_data.lua & Rust assembler, and scales map fuse_s by DetonationTime mult.",
+            "test": "tests/test_v339_rules.py::test_v339_c8_planned_fuse_blocks_solo_grenade_and_scales_long_fuse_map_delay",
+            "patch": "poe2_1.0"
           },
           "pob2": {
             "state": "partial",
@@ -15439,12 +15439,12 @@
         "systems": {
           "engine": {
             "state": "tested",
-            "note": "Full stacks were paid until v3.28 and none since.",
-            "test": "tests/test_after_a_hit.py::test_nobody_gets_stacks_that_a_build_did_not_earn",
+            "note": "v3.39 Commit 8 calls dropUnearnedDefaults() in ENGINE_EVAL_XML and ENGINE_INSPECT_XML too, adds multiplierSwarmsAdvance (50 -> +100% MORE) to UNEARNED_DEFAULTS, and defaults inDemonForm=false unless explicitly requested.",
+            "test": "tests/test_v339_rules.py::test_v339_c8_stacks_of_worn_uniques_xml_swarms_advance_and_demon_form_guards",
             "patch": "poe2_1.0"
           }
         },
-        "next": "No leading build uses them. Price the stacks from their client supply when one does."
+        "next": "1 controlled 1.0.1 boss clip wearing The Leviathan (scales across stuns) or Oro Sacrifice (Infernal Step self-Fire cost vs Life recovery)."
       },
       "status": "unverified_hypothesis",
       "producer": {
@@ -15460,7 +15460,7 @@
         "interaction_mode": "conditional_buff"
       },
       "evidence": {
-        "source": "PoE2 1.0 client, Stats 26907, 26908 and 27304 to 27306",
+        "source": "PoE2 1.0.1 client (Steam 27643583): The Leviathan Stats[26911..26913] & BD[3263], Oro Sacrifice / Infernal Step Stats[27308..27311] & BD[3309], Demon Form AS[898] / SS[8994], Queen Procession SS[9655] (PoB2 defaultPlaceholderState=50).",
         "patch": "poe2_1.0",
         "stat_ids": [
           "unique_body_armour_gain_1_leviathan_plate_every_Xms",
@@ -15486,7 +15486,7 @@
         "checked": "2026-12-24",
         "patch": "poe2_1.0",
         "sources": [
-          "client build 27491293, Stats 26907 to 27306"
+          "client build 27643583 (1.0.1), Stats 26911..26913 (Leviathan) & 27308..27311 (Sacrificial Flame), SS[8994] Demon Form, SS[9655] Queen Procession"
         ],
         "checked_by": "one auditor and the integrating session",
         "refutation": "Not tried yet.",
@@ -15861,7 +15861,7 @@
         "interaction_mode": "conditional_state"
       },
       "evidence": {
-        "source": "PoE2 1.0 client build 27491293: Pin lasts 3 s for every rarity, afterwards the threshold is 6 times as high for 13 s",
+        "source": "PoE2 1.0.1 client (Steam 27643583): GameConstants[45..49] (PinDuration=3.0 s, PinThresholdModifier=+500% -> 6x for 13.0 s), KP[62] Pinned (does not stop attacks), KP[619] Pacify, Mods[4424] Screamcatcher Stats[28217].",
         "url": "https://poe2db.tw/us/Pin",
         "patch": "poe2_1.0",
         "stat_ids": []
@@ -15887,11 +15887,13 @@
       },
       "coverage": {
         "priority": 3,
-        "next": "A second auditor.",
+        "next": "Independent 2nd auditor count on 1.0.1 Screamcatcher + Pin rare/boss footage under pre-registered counting protocol.",
         "systems": {
           "engine": {
-            "state": "missing",
-            "note": "Not simulated. Life Remnants in maps matter more for the same players."
+            "state": "tested",
+            "note": "Pacification stays uncredited (0 defensive leak). v3.39 Commit 8 closes permanent 100%-uptime conditionEnemyPinned & conditionPinnedEnemyRecently on Pinnacle bosses across verifier.py, optimizer.py, audit.py, and restrict_unproven_config.",
+            "test": "tests/test_v339_rules.py::test_v339_c8_pin_and_pacify_blocks_permanent_pinnacle_pinned_config",
+            "patch": "poe2_1.0"
           }
         },
         "parked": {

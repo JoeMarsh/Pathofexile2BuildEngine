@@ -2223,24 +2223,13 @@ def _spirit_gem_zero_official_credit(
             actor="Blink",
             source="optimizer",
         )
-    if b == "herald of thunder":
+    if b in ("herald of thunder", "herald of ice", "herald of ash", "herald of plague"):
         return not allowed(
             "herald_ailment_triggers",
             "pack_burst",
-            actor="Herald of Thunder",
+            actor=buff_name,
             source="optimizer",
         )
-    if b == "herald of plague":
-        if allowed("herald_ailment_triggers", "pack_burst", actor="Herald of Plague", source="optimizer"):
-            return False
-        tags = set(main_gem.tags)
-        is_melee_strike = ("melee" in tags and "strike" in tags)
-        if not is_melee_strike:
-            return True
-        if eval_stats is not None and float(getattr(eval_stats, "poison_dps", 0.0) or 0.0) * 2.0 < 29_000.0:
-            return True
-        eff_off = (offense_profile or (getattr(gear, "offense_profile", "") if gear is not None else "")).strip().lower()
-        return eff_off != "poison" and "poison" not in tags and "poison" not in (main_gem.description or "").lower()
     return False
 
 
@@ -2653,7 +2642,7 @@ def resolve_stat_set_conditions_from_groups(
             (s if isinstance(s, str) else str(getattr(s, "name", "") or "")).strip().lower()
             for s in (main_supports or ())
         }
-        has_ele_focus = "elemental focus" in main_sup_low
+        has_ele_focus = bool(main_sup_low & _NO_ELE_AILMENT_SUPPORTS)
         has_ee = _has_elemental_equilibrium(game_data=game_data, nodes=nodes, allocated_keystones=allocated_keystones)
         active_gens = ({"siphon elements"} & other_gem_names) | (
             (other_gem_names & _INFUSION_GENERATOR_SKILLS) if not one_button else set()
@@ -3648,7 +3637,10 @@ def infer_earned_config(
             cfg["conditionEnemyMaimed"] = True
         if getattr(eval_stats, "can_intimidate", False):
             cfg["conditionEnemyIntimidated"] = True
-        if float(getattr(eval_stats, "pin_buildup_avg", 0.0) or 0.0) >= 15.0:
+        from .official_credit import allowed as _pin_allowed
+        if float(getattr(eval_stats, "pin_buildup_avg", 0.0) or 0.0) >= 15.0 and _pin_allowed(
+            "pin_and_pacify", "boss_uptime", actor=main_gem.name, source="optimizer",
+        ):
             cfg["conditionEnemyPinned"] = True
             cfg["conditionPinnedEnemyRecently"] = True
         if (
@@ -5725,15 +5717,15 @@ def optimize_support_gems(
 
         _coea_blocked_sups = {n.lower() for n in _et_mod.NO_AILMENTS}
 
-    # Calculated Traps disables proximity triggering. Gate the final pool
-    # so preferred supports and exhaustive searches obey the same restriction.
+    # Calculated Traps disables proximity triggering, and Planned Fuse (`grenade_only_detonate_from_detonators`)
+    # prevents grenades from exploding without a Detonator. Gate the final pool on a legal non-1-button Detonator.
     _has_trap_detonator = resolve_stat_set_conditions_from_groups(
         cfg, utility_groups, one_button=one_button, game_data=game_data
     )["has_detonator"]
-    if any(c.name == "Calculated Traps" for c in candidates) and not _has_trap_detonator:
-        candidates = [c for c in candidates if c.name != "Calculated Traps"]
+    if not _has_trap_detonator:
+        candidates = [c for c in candidates if c.name not in ("Calculated Traps", "Planned Fuse")]
     if clear_candidates and not _has_trap_detonator:
-        clear_candidates = [c for c in clear_candidates if c.name != "Calculated Traps"]
+        clear_candidates = [c for c in clear_candidates if c.name not in ("Calculated Traps", "Planned Fuse")]
 
     _forbids_overabundance = (
         toads.doom_open(main_gem)

@@ -429,6 +429,62 @@ function DUMP_PATCH_DATA(outPath, commitHint)
 				end
 			end
 		end)
+		-- 4) Shattering Palm explosion parity (`shattering_palm_explosion_rate`): inherit -25% attack speed and 1 explosion per 2 strikes.
+		pcall(function()
+			local ge = data and data.skills and data.skills["ShatteringPalmExplosionPlayer"]
+			if ge and modLib and modLib.createMod then
+				for _, level in pairs(ge.levels or {}) do
+					level.attackSpeedMultiplier = level.attackSpeedMultiplier or -25
+				end
+				local ss = ge.statSets and ge.statSets[1]
+				if ss then
+					ss.baseMods = ss.baseMods or {}
+					table.insert(ss.baseMods, modLib.createMod("DPS", "MORE", -50, "", 0, 0))
+				end
+			end
+		end)
+		-- 5) Conditional triggered parts parity (`conditional_triggered_parts`): zero unverified triggered child parts in Official patchdata.
+		pcall(function()
+			if data and data.skills and modLib and modLib.createMod then
+				for _, id in ipairs({
+					"TriggeredViperStrikeNovaPlayer", "ShadowExtractionBackstabPlayer",
+					"ShadowAssaultShadeStabPlayer", "EngulfedInDarknessPlayer",
+					"EngulfedInDarknessFromHitWithChaosSkillsPlayer", "IceFragmentsPlayer",
+					"TriggeredBladePillarPlayer",
+				}) do
+					local ge = data.skills[id]
+					local ss = ge and ge.statSets and ge.statSets[1]
+					if ss then
+						ss.baseMods = ss.baseMods or {}
+						table.insert(ss.baseMods, modLib.createMod("DealNoDamage", "FLAG", true, "", 0, 0))
+					end
+				end
+			end
+		end)
+		-- 6) Long Fuse / Planned Fuse `BeforeDetonation` split parity (`long_fuse_detonation_only`).
+		pcall(function()
+			if data and data.skillStatMap and data.skills and modLib and modLib.createMod then
+				data.skillStatMap["support_long_fuse_detonation_damage_+%_final"] = {
+					modLib.createMod("Damage", "MORE", nil, "", 0, 0, { type = "Condition", var = "BeforeDetonation", neg = true }),
+				}
+				for id, parts in pairs({
+					EarthquakePlayer = { 1 }, ExplosiveSpearPlayer = { 1 }, ToxicGrowthPlayer = { 1 },
+					GravenStakesPlayer = { 1 }, PestilentVolleyPlayer = { 1, 2, 3 }, ClusterTrapPlayer = { 1 },
+					ToxicGrenadePlayer = { 2, 3 }, OilGrenadePlayer = { 2 },
+				}) do
+					local ge = data.skills[id]
+					if ge and ge.statSets then
+						for _, part in ipairs(parts) do
+							local ss = ge.statSets[part]
+							if ss then
+								ss.baseMods = ss.baseMods or {}
+								table.insert(ss.baseMods, modLib.createMod("Condition:BeforeDetonation", "FLAG", true, "", 0, 0))
+							end
+						end
+					end
+				end
+			end
+		end)
 		_booted = true
 	end
 

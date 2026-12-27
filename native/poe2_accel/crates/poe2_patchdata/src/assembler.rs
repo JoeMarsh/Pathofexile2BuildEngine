@@ -1495,6 +1495,12 @@ impl PatchData {
                 env.ctx.player_conditions[cid as usize] = true;
             }
         }
+        // Propagate `Condition:BeforeDetonation` from skill baseMods (`long_fuse_detonation_only` parity).
+        if ci.stat_cond_before_detonation != STAT_UNSET
+            && env.skill_db.query(&env.ctx).flag(ci.stat_cond_before_detonation)
+        {
+            set_cond(&mut env.ctx.player_conditions, ci.cond_before_detonation, true);
+        }
 
         set_cond(&mut env.ctx.enemy_conditions, ci.cond_buffed, true);
         set_cond(&mut env.ctx.enemy_conditions, ci.cond_combat, true);

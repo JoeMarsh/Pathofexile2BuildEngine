@@ -676,6 +676,8 @@ class PackClearOption:
         if (_rotation_optimizer.requires_wall_shatter(self.gem, self.geometry)
                 or _rotation_optimizer.requires_crystal_break(self.gem)):
             return self.mode == "combo" and self.shatter_group_index > 1
+        if _rotation_optimizer.is_pure_multi_ailment_consumer(self.gem, self.stats):
+            return float(self.combo_rotation_mult or 0.0) > 0.0
         return True
 
 
@@ -1283,9 +1285,16 @@ class _ClipClock:
 # roll cancels skills, and Plasma Blast "cannot be fired at all unless fully charged", so it starts again. Nothing says
 # yet what the others do with a charge that a roll interrupts. Losing half of it is the middle: 0 to 1.3 points either way.
 CHARGED_SKILLS = frozenset({"Flameblast", "Snipe", "Plasma Blast", "Perfect Strike", "Supercharged Slam",
-                            "Detonating Arrow", "Worldcutter", "Crushing Earth", "Perfect Squall"})
+                            "Detonating Arrow", "Worldcutter", "Crushing Earth", "Perfect Squall", "Gathering Storm"})
 CHARGE_LOST = {"Plasma Blast": 1.0}
 CHARGE_LOST_ELSEWHERE = 0.5
+_STAGED_RELEASE_DIVISORS: dict[str, float] = {
+    "Flameblast": 10.0,
+    "Supercharged Slam": 3.0,
+    "Detonating Arrow": 4.0,
+    "Worldcutter": 3.0,
+    "Crushing Earth": 4.0,
+}
 
 
 def _mean_smaller(limit: int, uses: int, chance: float) -> float:
@@ -1300,8 +1309,9 @@ def _mean_smaller(limit: int, uses: int, chance: float) -> float:
 
 
 def _uses_per_second(gem: GemInfo | None, stats: BuildStats) -> float:
-    """Flameblast's speed is that of its stages, and only the blast hits."""
-    return stats.release_speed or stats.speed / (10.0 if getattr(gem, "name", "") == "Flameblast" else 1.0)
+    """Staged channel-release skills list stage-tick speed, while only the release hits."""
+    div = _STAGED_RELEASE_DIVISORS.get(getattr(gem, "name", ""), 1.0)
+    return stats.release_speed or stats.speed / div
 
 
 class _UseClock:
@@ -1323,7 +1333,17 @@ class _UseClock:
     def __init__(self, gem: GemInfo | None, stats: BuildStats, ailments: float, charged: bool, dt: float) -> None:
         self.rate = max(0.005, _uses_per_second(gem, stats))
         self.crit, self.bonus = min(1.0, max(0.0, stats.crit_chance / 100.0)), max(1.0, stats.crit_multiplier) - 1.0
-        self.lost = CHARGE_LOST.get(gem.name, CHARGE_LOST_ELSEWHERE) if charged else 0.0
+        if charged:
+            if gem.name in CHARGE_LOST:
+                self.lost = CHARGE_LOST[gem.name]
+            elif _official_credit.allowed(
+                "charge_lost_to_a_dodge", "partial_charge_kept", actor=gem.name, source="sim",
+            ):
+                self.lost = CHARGE_LOST_ELSEWHERE
+            else:
+                self.lost = 1.0
+        else:
+            self.lost = 0.0
         self.dt, self.ailments = dt, ailments > 0
         self._mean = 1.0 + self.crit * self.bonus
         self._rate_dt = self.rate * dt
@@ -1613,15 +1633,15 @@ def _length_reach(shape: tuple[str, float], length_m: float, second_m: float) ->
 _BURSTS_ON_TERRAIN = {"FrostboltPlayer", "PlasmaBlastPlayer", "PlasmaBlastAmmoPlayer"}
 PIERCED_IN_A_PACK = 2.2
 
-PACK_LIFE, POISON_SECONDS = 29_000.0, 2.0  # an ordinary monster of a T15 map, and the base duration of Poison
+PACK_LIFE, POISON_SECONDS = 29_000.0, 4.0  # an ordinary monster of a T15 map, and 1.0.1 BasePoisonDuration (`GC[78]`)
 
 
 def _spread_reach(gem: GemInfo | None, stats: BuildStats, own: float) -> float:
     """Monsters that splash and Herald of Plague add to the `own` ones of a use, counted on packs of two clusters.
 
-    Their bursts reach the more, the fewer of the eight the skill hits by itself. The other Heralds add nothing here:
-    those of Ash, Blood and Thunder rarely kill a second monster of full life, and nobody has shown that Herald of Ice
-    explodes when one hit both freezes and kills.
+    Gated behind `official_credit.allowed("herald_ailment_triggers", "pack_burst")` so unverified spread rules
+    earn zero Official-mode credit. Checks single-poison damage (`first_poison_dps` / `first_ailment_dps`) over
+    actual poison duration (`ailment_seconds` or 4.0 s `GC[78]`).
     """
     buffs = {b.lower() for b in stats.active_buffs or ()}
     notables = {n.lower() for n in getattr(stats, "allocated_asc_notables", None) or ()}
@@ -1630,9 +1650,26 @@ def _spread_reach(gem: GemInfo | None, stats: BuildStats, own: float) -> float:
     if "strike" in tags and "totem" not in tags and (
             getattr(stats, "strikes_deal_splash", False) or notables & {"weapon mastery: ruin", "tribal fury"}
             or any("splash" in b for b in buffs)):
-        radius += 1.5
-    if "herald of plague" in buffs and stats.poison_dps * POISON_SECONDS >= PACK_LIFE:
-        radius += 1.8
+        if _official_credit.allowed(
+            "herald_ailment_triggers", "pack_burst", actor="Strike Splash", action="clear", unit="monsters",
+        ):
+            radius += 1.5
+    if "herald of plague" in buffs and stats.poison_dps > 0.0:
+        single_poison = (
+            float(getattr(stats, "first_poison_dps", 0.0) or 0.0)
+            or (
+                float(stats.first_ailment_dps)
+                if float(stats.first_ailment_dps or 0.0) > 0.0
+                and float(stats.ignite_dps or 0.0) <= 0.0
+                and float(stats.bleed_dps or 0.0) <= 0.0
+                else float(stats.poison_dps)
+            )
+        )
+        p_dur = float(stats.ailment_seconds or 0.0) if float(stats.ailment_seconds or 0.0) > 0.0 else POISON_SECONDS
+        if single_poison * p_dur >= PACK_LIFE and _official_credit.allowed(
+            "herald_ailment_triggers", "pack_burst", actor="Herald of Plague", action="clear", unit="monsters",
+        ):
+            radius += 1.8
     return 1.25 * radius * max(0.0, 8.0 - own) / 7.0
 
 
@@ -4641,7 +4678,12 @@ def _simulate_interleaved_waystone_route(
         target="pack",
         main_gem=pack_gem,
     )) * _rotation_optimizer.timed_release_factor(pack_gem, stats, "pack")
-    pack_rot = 1.0 if clear_gem is not None else max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
+    if clear_gem is not None:
+        pack_rot = 1.0
+    elif _rotation_optimizer.is_pure_multi_ailment_consumer(pack_gem, stats) and float(combo_rotation_mult or 0.0) <= 0.0:
+        pack_rot = 0.0
+    else:
+        pack_rot = max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
     sk_up_pack = _skill_pack_uptime_factor(pack_gem, stats)
     if pack_gem is not None and "payoff" in set(pack_gem.tags) and sk_up_pack == 0.72 and not getattr(stats, "projectiles_not_fired", False):
         sk_up_pack = 1.0
@@ -4783,6 +4825,7 @@ def _simulate_interleaved_waystone_route(
                 b_atk_min = max((float(g["attack_test_min"]) for g in groups), default=450.0)
                 b_atk_max = max((float(g["attack_test_max"]) for g in groups), default=750.0)
                 dt = 0.25
+                boss_hp_full = boss_hp
                 b_elapsed = 0.0
                 paid_seconds = 0.0
                 paid_mana = paid_life = 0.0
@@ -4908,6 +4951,13 @@ def _simulate_interleaved_waystone_route(
                             portals_left -= 1
                             clock_s += 10.0
                             run_boss_s += 10.0
+                            # GGG boss-reset rule & boss_start_damage_reduction: a portal retry meets a fresh full-HP boss!
+                            boss_hp = boss_hp_full
+                            b_elapsed = 0.0
+                            paid_seconds = 0.0
+                            paid_mana = paid_life = 0.0
+                            next_b_hit = b_hit_interval * rng.uniform(0.7, 1.1)
+                            next_b_slam = b_slam_interval * rng.uniform(0.8, 1.15)
                             life = max_life
                             es = max_es
                             mana = max_mana
@@ -5351,13 +5401,19 @@ class _PackSetup:
     valid_options: dict = field(default_factory=dict)
 
 
-TRIGGERED = 37  # client skill type
+TRIGGERED = 37  # PoB2 SkillType.Triggered enum (1.0.1 client ActiveSkillType RID is 33)
 
 
 def _only_triggered(gem: GemInfo) -> bool:
-    """The tag also marks an attack with a triggered second part, such as Viper Strike. The player still performs it."""
-    return "trigger" in gem.tags and (
-        "attack" not in gem.tags or bool(set(gem.tags) & {"trap", "warcry"}) or TRIGGERED in gem.skill_types)
+    """True only for skills the player does not directly cast/throw/attack (purely triggered or persistent auto-triggers).
+
+    Traps, Warcries, Attacks with a triggered child (Viper Strike, Blade of Night), and player-cast Spells with a
+    triggered child (Geyser, Shard of Winter, Arohongui's Bloodmoon, Curtain Call) are still performed by the player
+    and MUST pay whole uses and fresh-pack / fresh-rare burn time!
+    """
+    if "trigger" not in gem.tags:
+        return False
+    return TRIGGERED in gem.skill_types or "persistent" in gem.tags or "meta" in gem.tags
 
 
 def _use_seconds(gem: GemInfo | None, stats: BuildStats, share: float) -> float:
@@ -5454,7 +5510,17 @@ def _fresh_burn(stats: BuildStats, overlap: float) -> tuple[float, list[float]] 
     crit, bonus = min(1.0, max(0.0, stats.crit_chance / 100.0)), max(1.0, stats.crit_multiplier)
     ordinary = first / (1.0 + crit * (bonus - 1.0)) / total * share
     none = [(1.0 - crit) ** uses for uses in range(1, FRESH_USES + 1)]
-    poison = max(0.0, 1.0 - (stats.ignite_dps + stats.bleed_dps) / first) if stats.poison_dps > 0 else 0.0
+    if stats.poison_dps > 0:
+        first_poison = float(getattr(stats, "first_poison_dps", 0.0) or 0.0)
+        if first_poison > 0.0:
+            poison = min(1.0, max(0.0, first_poison / first))
+        else:
+            # Avoid subtracting steady overlapping ignite_dps + bleed_dps from single-use `first`:
+            # use Poison's share of total steady ailment DPS so hybrid Ignite/Bleed+Poison does not clamp to 0!
+            steady_ail = stats.ignite_dps + stats.bleed_dps + stats.poison_dps
+            poison = min(1.0, max(0.0, stats.poison_dps / steady_ail)) if steady_ail > 0.0 else 0.0
+    else:
+        poison = 0.0
     limit, chance = max(1, round(stats.poison_stacks_max)), min(1.0, (stats.poison_chance or 100.0) / 100.0)
     strongest = [ordinary / (miss + (1.0 - miss) / bonus) for miss in none]
     together = [strongest[0] * _mean_smaller(limit, uses * stats.poisons_per_use, chance) for uses in range(1, FRESH_USES + 1)]
@@ -5669,7 +5735,10 @@ def _prepare_clear_option(opt):
         target="pack",
         main_gem=gem,
     )) * _rotation_optimizer.timed_release_factor(gem, st, "pack")
-    rot = 1.0 if opt.mode in ("partner", "main") else max(0.45, min(1.0, float(opt.combo_rotation_mult or 1.0)))
+    if _rotation_optimizer.is_pure_multi_ailment_consumer(gem, st) and float(opt.combo_rotation_mult or 0.0) <= 0.0:
+        rot = 0.0
+    else:
+        rot = 1.0 if opt.mode in ("partner", "main") else max(0.45, min(1.0, float(opt.combo_rotation_mult or 1.0)))
     sk_up = _skill_pack_uptime_factor(gem, st)
     sk_up_hits = _skill_pack_uptime_factor(gem, st, hits_only=True)
     if gem is not None and "payoff" in set(gem.tags) and sk_up == 0.72 and not getattr(st, "projectiles_not_fired", False):
@@ -6288,7 +6357,12 @@ class _PreparedMapOption:
             target="pack",
             main_gem=pack_gem,
         )) * _rotation_optimizer.timed_release_factor(pack_gem, stats, "pack")
-        pack_rot = 1.0 if clear_gem is not None else max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
+        if clear_gem is not None:
+            pack_rot = 1.0
+        elif _rotation_optimizer.is_pure_multi_ailment_consumer(pack_gem, stats) and float(combo_rotation_mult or 0.0) <= 0.0:
+            pack_rot = 0.0
+        else:
+            pack_rot = max(0.45, min(1.0, max(float(combo_rotation_mult), 0.65 if getattr(stats, "consumes_freeze", False) else 0.0)))
         sk_up_pack = _skill_pack_uptime_factor(pack_gem, stats)
         if pack_gem is not None and "payoff" in set(pack_gem.tags) and sk_up_pack == 0.72 and not getattr(stats, "projectiles_not_fired", False):
             sk_up_pack = 1.0
@@ -6487,7 +6561,12 @@ def simulate_map_run(
     roll = None
     rng_uniform = None
     pack_geometry: Any | None = clear_geometry if clear_gem is not None else main_geometry
-    pack_action_delay_s = 0.0
+    _direct_pack_gem = clear_gem if clear_gem is not None else main_gem
+    pack_action_delay_s = (
+        first_corpse_seconds(boss_stats or stats)
+        if _rotation_optimizer.requires_corpse(_direct_pack_gem)
+        else 0.0
+    )
     selected_pack_mode = "partner" if (clear_gem is not None and main_gem is not None and clear_gem.name != main_gem.name) else "main"
     setup = _setup or _PackSetup()
     chosen_pack = None

@@ -1416,13 +1416,24 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
             eval_hand(&base_min, &base_max)
         };
 
+    let deal_no_damage = ex.deal_no_damage != STAT_UNSET
+        && (sv.flag(ex.deal_no_damage) || pv.flag(ex.deal_no_damage));
+    let mod_dps_more = if ex.dps_stat != STAT_UNSET {
+        sv.more(ex.dps_stat)
+    } else {
+        1.0
+    };
     let cc_frac = crit_chance * 0.01;
-    let average_hit = if sk.flags.fake_hit {
+    let average_hit = if sk.flags.fake_hit || deal_no_damage {
         0.0
     } else {
         total_hit_avg * (1.0 - cc_frac) + total_crit_avg * cc_frac
     };
-    let average_damage = average_hit * (hit_chance * 0.01);
+    let average_damage = if deal_no_damage {
+        0.0
+    } else {
+        average_hit * (hit_chance * 0.01)
+    };
     let mut aftershock_effect = 1.0;
     if ex.aftershock_chance != STAT_UNSET {
         let as_chance = pv.sum(ModType::Base, ex.aftershock_chance);
@@ -1439,7 +1450,8 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
         sk.dps_multiplier
     } else {
         1.0
-    }) * aftershock_effect;
+    }) * aftershock_effect
+        * mod_dps_more;
     let qty_mult = if sk.quantity_multiplier > 0.0 {
         sk.quantity_multiplier
     } else {
@@ -1456,14 +1468,18 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
         1.0
     };
     // Exact PoB2 Preview `CalcOffence.lua:5417` vs `7606`: cull & reservation mults apply to CombinedDPS, NOT TotalDPS!
-    let total_dps = average_damage * active_hit_speed * dps_mult * qty_mult;
+    let total_dps = if deal_no_damage {
+        0.0
+    } else {
+        average_damage * active_hit_speed * dps_mult * qty_mult
+    };
 
     // 5. Ailments (Ignite, Bleed, Poison) matching CalcOffence.lua:6255-6500 & 6685-6720
-    let eff_ailment_hit_speed = if sk.flags.channel_release && channel_time > 0.0 {
+    let eff_ailment_hit_speed = (if sk.flags.channel_release && channel_time > 0.0 {
         1.0 / channel_time
     } else {
         active_hit_speed
-    };
+    }) * mod_dps_more;
     let active_totems = if sk.flags.totem {
         if let Some(ov) = if ex.totems_summoned != STAT_UNSET { pv.override_val(ex.totems_summoned) } else { None } {
             f64_max(1.0, ov)
@@ -1774,8 +1790,17 @@ pub fn compute_offence(env: &CalcEnv, dex_val: f64) -> OffenceOutputs {
             KW_FLAG_CHAOS_DOT,
         )
     };
+    let (ig_dps, bl_dps, po_dps) = if deal_no_damage {
+        (0.0, 0.0, 0.0)
+    } else {
+        (ig_dps, bl_dps, po_dps)
+    };
     let total_dot_dps = f64_min(ig_dps + bl_dps + po_dps, DOT_DPS_CAP);
-    let combined_dps = (total_dps + total_dot_dps) * cull_mult * res_dps_mult;
+    let combined_dps = if deal_no_damage {
+        0.0
+    } else {
+        (total_dps + total_dot_dps) * cull_mult * res_dps_mult
+    };
     // PoB2 `CalcOffence.lua`: fake-hit skills (e.g. Gas Arrow cloud) report 0 display crit!
     let (disp_pre_crit, disp_crit_chance, disp_crit_mult) = if sk.flags.fake_hit || never_crit {
         (0.0, 0.0, if sk.flags.fake_hit { 0.0 } else { crit_multiplier })

@@ -1362,6 +1362,7 @@ def _build_pack_clear_options(
 
     from .rotation_optimizer import (
         evaluate_paid_boss_cycle,
+        is_pure_multi_ailment_consumer,
         requires_corpse,
         requires_crystal_break,
         requires_wall_shatter,
@@ -1383,22 +1384,32 @@ def _build_pack_clear_options(
             ))
         else:
             main_first_corpse = first_corpse_seconds(map_eval.stats) if requires_corpse(main_gem) else 0.0
+            main_rot_mult = (
+                float(combo_rotation_mult or 0.0)
+                if is_pure_multi_ailment_consumer(main_gem, map_eval.stats)
+                else 1.0
+            )
             options.append(PackClearOption(
                 mode="main",
                 gem=main_gem,
                 stats=map_eval.stats,
-                combo_rotation_mult=1.0,
+                combo_rotation_mult=main_rot_mult,
                 geometry=_geo_for(main_gem, map_eval.stats),
                 action_delay_s=main_first_corpse,
                 label=f"Main ({main_gem.name})",
             ))
     elif boss_eval is not None and getattr(boss_eval, "ok", False) and (one_button or combo_pair is None):
         main_first_corpse = first_corpse_seconds(boss_eval.stats) if requires_corpse(main_gem) else 0.0
+        main_rot_mult = (
+            float(combo_rotation_mult or 0.0)
+            if is_pure_multi_ailment_consumer(main_gem, boss_eval.stats)
+            else 1.0
+        )
         options.append(PackClearOption(
             mode="main",
             gem=main_gem,
             stats=boss_eval.stats,
-            combo_rotation_mult=1.0,
+            combo_rotation_mult=main_rot_mult,
             geometry=_geo_for(main_gem, boss_eval.stats),
             action_delay_s=main_first_corpse,
             label=f"Main ({main_gem.name})",
@@ -1493,6 +1504,9 @@ def _build_pack_clear_options(
                     # on their delayed detonation for instant trash clear; price only immediate hit
                     # plus any honest delay floor if detonation dominates.
                     det_delay = float(p_gw.detonation_time or 0.0)
+                    p_delay = min(1.5, det_delay * 0.25) if det_delay > 1.5 and p_gw.detonation_damage > p_gw.average_damage else 0.0
+                    if requires_corpse(partner_gem):
+                        p_delay = max(p_delay, first_corpse_seconds(boss_eval.stats))
                     options.append(PackClearOption(
                         mode="partner",
                         gem=partner_gem,
@@ -1500,7 +1514,7 @@ def _build_pack_clear_options(
                         combo_rotation_mult=1.0,
                         geometry=p_geo if p_geo is not None else _geo_for(partner_gem, p_stats, p_gw),
                         label=f"Partner ({partner_gem.name})",
-                        action_delay_s=min(1.5, det_delay * 0.25) if det_delay > 1.5 and p_gw.detonation_damage > p_gw.average_damage else 0.0,
+                        action_delay_s=p_delay,
                     ))
 
         shatter_index = 0
@@ -1514,6 +1528,11 @@ def _build_pack_clear_options(
                 shatter_index = paid.shatter_group_index
         # Also offer the full 2-button combo rotation on packs so builds whose combo out-clears
         # standalone skills still pick combo cleanly.
+        combo_corpse_delay = (
+            first_corpse_seconds(boss_eval.stats)
+            if (requires_corpse(main_gem) or (partner_gem is not None and requires_corpse(partner_gem)))
+            else 0.0
+        )
         options.append(PackClearOption(
             mode="combo",
             shatter_group_index=shatter_index,
@@ -1521,6 +1540,7 @@ def _build_pack_clear_options(
             stats=boss_eval.stats,
             combo_rotation_mult=combo_rotation_mult,
             geometry=_geo_for(main_gem, boss_eval.stats),
+            action_delay_s=combo_corpse_delay,
             label=f"Combo ({main_gem.name} + {partner_name})" if partner_name else f"Combo ({main_gem.name})",
             **_wall_wave_weights(getattr(boss_eval, "group_witnesses", ()) or (), partner_name,
                                  lambda w: _geo_for(partner_gem, None, w)),

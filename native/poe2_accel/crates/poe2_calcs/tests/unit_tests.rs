@@ -984,3 +984,80 @@ fn test_aftershock_chance_and_fissure_aftershock_damage_more() {
         out_fissure.total_dps / out_base.total_dps
     );
 }
+
+#[test]
+fn test_dps_more_shattering_palm_and_deal_no_damage_conditional_parts() {
+    let mut names = make_names();
+    names.push("DPS".to_string());
+    names.push("DealNoDamage".to_string());
+
+    let mut sk = ActiveSkillConfig::default();
+    sk.base_min[2] = 100.0; // Cold
+    sk.base_max[2] = 100.0;
+    sk.base_time = 1.0;
+    sk.base_crit = 0.0;
+    sk.flags.attack = true;
+    sk.flags.melee = true;
+    sk.flags.area = true;
+    sk.flags.hit = true;
+    sk.flags.cannot_be_evaded = true;
+
+    let mut env_base = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::default(),
+        ModDB::default(),
+        EvalContext::default(),
+        sk.clone(),
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_base = run_full_calc(&mut env_base);
+    assert!(out_base.total_dps > 50.0);
+
+    // Shattering Palm explosion parity: DPS MORE -50 halves total_dps cleanly
+    let mut env_half = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::from_mods(
+            names.len(),
+            vec![Mod::new(sid(&names, "DPS"), ModType::More, -50.0, 0, 0, 0)],
+            vec![],
+            vec![],
+            vec![],
+        ),
+        ModDB::default(),
+        EvalContext::default(),
+        sk.clone(),
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_half = run_full_calc(&mut env_half);
+    assert!(
+        (out_half.total_dps / out_base.total_dps - 0.50).abs() < 1e-6,
+        "expected 0.50x DPS MORE -50, got {}",
+        out_half.total_dps / out_base.total_dps
+    );
+
+    // Conditional triggered parts parity: DealNoDamage FLAG zeroes hit & combined DPS
+    let mut env_nodmg = CalcEnv::new(
+        &names,
+        ModDB::default(),
+        ModDB::from_mods(
+            names.len(),
+            vec![Mod::new(sid(&names, "DealNoDamage"), ModType::Flag, 1.0, 0, 0, 0)],
+            vec![],
+            vec![],
+            vec![],
+        ),
+        ModDB::default(),
+        EvalContext::default(),
+        sk,
+        RawEnvInputs::default(),
+        vec![],
+    );
+    let out_nodmg = run_full_calc(&mut env_nodmg);
+    assert_eq!(out_nodmg.average_damage, 0.0);
+    assert_eq!(out_nodmg.total_dps, 0.0);
+    assert_eq!(out_nodmg.combined_dps, 0.0);
+}

@@ -33,6 +33,7 @@ from poe2_engine.optimizer import (
     SPIRIT_SUPPORT_MAP,
     _build_spec_dict,
     _compute_main_skill_count,
+    is_usable_detonator,
     _pick_spirit_gems,
     _pick_utility_skill_groups,
     _solve_exact_minion_count,
@@ -3498,7 +3499,7 @@ def optimize_pob_xml(
                             break
                         if ps.name.lower() in existing_low or ps.name.lower() in ("hourglass", "atziri's allure"):
                             continue
-                        if ps.name.lower().startswith(("lifetap", "atalui", "extraction", "elemental focus", "brutality")):
+                        if ps.name.lower().startswith(("lifetap", "atalui", "extraction", "elemental focus", "elemental confluence", "elemental armament iii", "brutality", "planned fuse")):
                             continue
                         pad_lvl = _cap_gem_level_for_attrs(ps, min(20, char_lvl_k), cur_str_k, cur_dex_k, cur_int_k)
                         g_attrs: dict[str, str] = {
@@ -4029,7 +4030,7 @@ def optimize_pob_xml(
                                 ):
                                     if len(cand_p_gems_spec) - 1 >= target_p_sups:
                                         break
-                                    if so_pad.name.lower().startswith(("lifetap", "atalui", "extraction", "elemental focus")):
+                                    if so_pad.name.lower().startswith(("lifetap", "atalui", "extraction", "elemental focus", "elemental confluence", "elemental armament iii", "planned fuse")):
                                         continue
                                     if not gd.can_support_gem(p_gem_t, so_pad):
                                         continue
@@ -4462,7 +4463,16 @@ def optimize_pob_xml(
                     and not (s.name.lower().startswith("concentrated area") and not already_has_conc and not was_hydrated)
                     and not ((is_totem_main or cannot_keep_full_mana) and s.name.lower().startswith("zenith"))
                     and not ((is_ci or low_life_recovery) and _is_ci_banned_support(s))
-                    and not (ailment_dependent and s.name.lower() == "elemental focus")
+                    and not (ailment_dependent and s.name.lower() in ("elemental focus", "elemental confluence", "elemental armament iii", "excoriate"))
+                    and not (s.name.lower() == "planned fuse" and not any(
+                        sg_i != g_i and sg_other.get("enabled", True)
+                        and any(
+                            is_usable_detonator(gd.gems_by_name.get(str(ge.attrib.get("nameSpec", "") or "").strip()))
+                            for ge in sg_other.get("gems", ())
+                            if str(ge.attrib.get("enabled", "true")).lower() != "false"
+                        )
+                        for sg_i, sg_other in enumerate(p_cur["skill_groups"])
+                    ))
                     and not (has_yoke and s.name.lower() == "immolate")
                     and not (is_ranged_main and s.name.lower().startswith("close combat"))
                     and not ((is_minion_main or has_original_sin or chaos_heavy or ailment_dependent) and s.name.lower().startswith("brutality"))
@@ -4615,8 +4625,9 @@ def optimize_pob_xml(
                             continue
                         if _sup_fams(cand.name) & used_other_fams:
                             continue
-                        # Never pair Elemental Focus ("cannot inflict ailments") with Immolate ("vs Ignited")!
-                        if (cand_low == "immolate" and "elemental focus" in used_other) or (cand_low == "elemental focus" and "immolate" in used_other):
+                        # Never pair Elemental Focus / Elemental Confluence ("cannot inflict ailments") with Immolate ("vs Ignited")!
+                        _no_ail_pair = ("elemental focus", "elemental confluence", "elemental armament iii", "excoriate")
+                        if (cand_low == "immolate" and any(x in used_other for x in _no_ail_pair)) or (cand_low in _no_ail_pair and "immolate" in used_other):
                             continue
                         trial_names = [cand.name if j == pos_i else cur_sup_names[j] for j in range(len(cur_sup_names))]
                         group_gems_live[g_pos] = {**orig_slot, "name": cand.name, "id": cand.id or None, "isSupport": True}

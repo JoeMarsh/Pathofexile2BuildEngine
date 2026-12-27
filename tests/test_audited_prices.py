@@ -329,18 +329,19 @@ def test_elemental_sundering_earns_only_the_ailments_it_consumes(gd):
     """"Each Ailment Consumed causes an explosion". The pulse itself deals no damage."""
     gem = gd.find_gem("Elemental Sundering")
     stats = BuildStats.from_dict({"effectiveDPS": 1e6, "speed": 2.0, "mana": 1000.0, "manaRegen": 200.0})
-    main = GroupWitness(index=1, label="Main Skill", gem_name=gem.name, speed=2.0)
+    main = GroupWitness(index=1, label="Main Skill", gem_name=gem.name, speed=2.0, stat_set=2)
 
-    def paid(**orb):
-        orbs = [GroupWitness(index=2, label="Shocks", gem_name="Spark", speed=2.0, **orb)] if orb else []
+    def paid(spd=2.0, **orb):
+        orbs = [GroupWitness(index=2, label="Shocks", gem_name="Spark", speed=spd, **orb)] if orb else []
         return evaluate_paid_boss_cycle(gem, [], stats, [main, *orbs], game_data=gd)
 
     assert paid().realized_paid_dps == 0 and paid().duty_cycle_mult == 0
     assert paid(shock_chance=0.0).realized_paid_dps == 0
     some, more = paid(shock_chance=10.0), paid(shock_chance=40.0)
     assert 0 < some.realized_paid_dps < more.realized_paid_dps < 1e6
+    # Fast primer (speed=4.0 -> 2 casts in 0.5s + 1 Sundering in 0.5s = 1.0s immunity ceiling):
     # An enemy is immune to a consumed Ailment for a second, so one type pays one explosion per second at most.
-    assert paid(shock_chance=100.0).realized_paid_dps == paid(shock_chance=50.0).realized_paid_dps
+    assert paid(spd=4.0, shock_chance=100.0).realized_paid_dps == pytest.approx(paid(spd=4.0, shock_chance=50.0).realized_paid_dps)
 
 
 @pytest.mark.parametrize("name,needs", [
@@ -367,6 +368,8 @@ def test_viper_strike_beside_a_boss_triggers_no_virulent_burst(worker):
 
 
 def test_ice_fragments_need_a_frozen_boss_and_the_backstab_an_engulfed_one(worker):
+    from poe2_engine.research_search import experiment
+
     def paid(name, frozen=False, items=()):
         result = price(worker, group(name), items=items, class_id=1, config={"conditionEnemyFrozen": frozen})
         main = next(g for g in worker.witness_groups() if g.index == 1)
@@ -374,8 +377,12 @@ def test_ice_fragments_need_a_frozen_boss_and_the_backstab_an_engulfed_one(worke
 
     talisman = {"slot": "Weapon 1", "raw": "Rarity: RARE\nTest Talisman\nFamilial Talisman\n--------\nImplicits: 0\nAdds 50 to 90 Physical Damage\n"}
     claws = paid("Shred", items=[talisman])
-    assert paid("Shred", True, [talisman]) > claws * 1.2, "control: a Frozen boss gets the fragments"
     assert claws == pytest.approx(1, rel=.02)
+    # Official mode: zero unverified Ice Fragments credit even if conditionEnemyFrozen=True!
+    assert paid("Shred", True, [talisman]) == pytest.approx(1, rel=.02)
+    with experiment({"conditional_triggered_parts"}):
+        assert paid("Shred", True, [talisman]) > claws * 1.2, "experimental control: a Frozen boss gets the fragments"
+        assert paid("Shred", False, [talisman]) == pytest.approx(1, rel=.02)
     assert paid("Shadow Extraction", items=[DAGGER]) == pytest.approx(2, rel=.02), "two Hits a use, no Backstab"
 
 
@@ -404,15 +411,24 @@ CROSSBOW, TRAP = (f"Rarity: RARE\nTest Weapon\n{base}\n--------\nImplicits: 0\nA
     ("Oil Grenade", CROSSBOW, "Planned Fuse", 1.4, (1,), ()),
     ("Cluster Grenade", CROSSBOW, "Planned Fuse", 1.4, (1, 2), ())])
 def test_fuse_supports_raise_only_parts_that_detonate(worker, name, weapon, support, more, raised, unraised):
-    def hit(part, *supports):
+    def hit(part, *supports, with_detonator=False):
         built = group(name, *supports)
         built["gems"][0]["statSet"] = part
-        return price(worker, built, items=[{"slot": "Weapon 1", "raw": weapon}]).stats.average_damage
+        extra = (group("Explosive Shot"),) if with_detonator else ()
+        return price(worker, built, *extra, items=[{"slot": "Weapon 1", "raw": weapon}]).stats.average_damage
 
+    needs_det = (support == "Planned Fuse")
     for part in raised:
-        assert hit(part, support) == pytest.approx(more * hit(part), rel=.01) and hit(part) > 0
+        base_h = hit(part)
+        assert base_h > 0
+        if needs_det:
+            # Solo Planned Fuse grenades CANNOT detonate without a separate Detonator (`grenade_only_detonate_from_detonators`)!
+            assert hit(part, support, with_detonator=False) == 0.0
+            assert hit(part, support, with_detonator=True) == pytest.approx(more * base_h, rel=.01)
+        else:
+            assert hit(part, support) == pytest.approx(more * base_h, rel=.01)
     for part in unraised:
-        assert hit(part, support) == pytest.approx(hit(part)) and hit(part) > 0
+        assert hit(part, support, with_detonator=needs_det) == pytest.approx(hit(part)) and hit(part) > 0
 
 
 def test_a_fuse_support_does_not_raise_the_poison_of_a_gas_cloud(worker):
@@ -506,23 +522,28 @@ def test_other_casts_fit_into_a_falling_storm(gd):
 
 
 def test_only_splash_and_deadly_poison_spread_a_kill():
+    from poe2_engine.research_search import experiment
     from poe2_engine.sim import PACK_LIFE, POISON_SECONDS, _skill_coverage_factor, _spread_reach
     strike = SimpleNamespace(name="", tags=["strike", "melee", "attack"])
     build = lambda *buffs, **kw: replace(
         stats(physicalDPS=1e6), active_buffs=list(buffs), freeze_buildup_avg=500., shock_chance=100., bleed_chance=100.,
         ignite_chance=100., **kw)
     deadly = PACK_LIFE / POISON_SECONDS
-    for herald in ("Herald of Ice", "Herald of Thunder", "Herald of Ash", "Herald of Blood", "Plague Bearer", "Contagion"):
-        assert _spread_reach(strike, build(herald, poison_dps=deadly), 1.) == 0, herald
     plague = build("Herald of Plague", poison_dps=deadly)
-    assert _spread_reach(strike, plague, 1.) == pytest.approx(1.25 * 1.8)
-    assert _spread_reach(strike, plague, 4.5) == pytest.approx(1.25 * 1.8 / 2), "a wide skill gains less"
-    assert _spread_reach(strike, plague, 9.) == 0
-    assert _spread_reach(strike, build("Herald of Plague", poison_dps=.9 * deadly), 1.) == 0, "the poison has to kill"
     splash = build("Melee Splash")
-    assert _spread_reach(strike, splash, 1.) == pytest.approx(1.25 * 1.5)
-    assert _spread_reach(SimpleNamespace(name="", tags=["slam", "melee"]), splash, 1.) == 0
-    assert _skill_coverage_factor(strike, stats=plague) > _skill_coverage_factor(strike, stats=build("Herald of Ice"))
+    # Official mode: unverified herald_ailment_triggers grants ZERO spread credit!
+    assert _spread_reach(strike, plague, 1.) == 0.0
+    assert _spread_reach(strike, splash, 1.) == 0.0
+    with experiment({"herald_ailment_triggers"}):
+        for herald in ("Herald of Ice", "Herald of Thunder", "Herald of Ash", "Herald of Blood", "Plague Bearer", "Contagion"):
+            assert _spread_reach(strike, build(herald, poison_dps=deadly), 1.) == 0, herald
+        assert _spread_reach(strike, plague, 1.) == pytest.approx(1.25 * 1.8)
+        assert _spread_reach(strike, plague, 4.5) == pytest.approx(1.25 * 1.8 / 2), "a wide skill gains less"
+        assert _spread_reach(strike, plague, 9.) == 0
+        assert _spread_reach(strike, build("Herald of Plague", poison_dps=.9 * deadly), 1.) == 0, "the poison has to kill"
+        assert _spread_reach(strike, splash, 1.) == pytest.approx(1.25 * 1.5)
+        assert _spread_reach(SimpleNamespace(name="", tags=["slam", "melee"]), splash, 1.) == 0
+        assert _skill_coverage_factor(strike, stats=plague) > _skill_coverage_factor(strike, stats=build("Herald of Ice"))
 
 
 def test_the_packs_of_one_button_and_minion_builds_are_no_bosses(gd, monkeypatch):
